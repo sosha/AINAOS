@@ -99,14 +99,9 @@ uart_putc:
     add x3, x3, :lo12:uart_is_pl011
     ldr x3, [x3]
     cbz x3, uart_putc_16550
-    // PL011: wait while TX FIFO full (UARTFR bit7 at 0x18)
-    add x2, x2, #0x18
-1:
-    ldrb w4, [x2]
-    tst w4, #0x80
-    b.ne 1b
-    add x2, x2, #-0x18         // back to UARTDR 0x00
-    strb w1, [x2]
+    // PL011: simple write to UARTDR (0x00), like hello.S.
+    // TX FIFO is empty on reset in QEMU's PL011 model.
+    strb w1, [x2]              // x2 = base → UARTDR 0x00
     ret
 uart_putc_16550:
     add x2, x2, #0x14
