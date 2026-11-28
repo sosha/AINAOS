@@ -49,6 +49,10 @@ _start:
     bl gic_set_base
     bl gic_init
 
+    // Initialize generic timer and print uptime.
+    bl timer_init
+    bl timer_dump
+
     // Announce ourselves.
     adr x0, msg_boot
     bl uart_puts
