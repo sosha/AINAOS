@@ -27,10 +27,12 @@ _start:
     add x1, x1, :lo12:__vectors_start2
     msr vbar_el1, x1
     b 2f
+
 1:
     adrp x1, __vectors_start2
     add x1, x1, :lo12:__vectors_start2
     msr vbar_el2, x1
+
 2:
 
     // Mask all exceptions while we bring up the basics.
@@ -86,6 +88,11 @@ _start:
     // Yield to task 1 so tasks 1 and 2 alternate.
     bl task_yield
 
+    // Unmask IRQs so the generic timer (PPI 30) can preempt via the IRQ
+    // handler, which calls task_yield to switch tasks. Keep Debug/Abort/FIQ
+    // masked; only the IRQ bit is cleared.
+    msr daifclr, #2
+
     // Park main: forever wfi. Main won't reschedule after yielding.
 park_main:
     wfi
@@ -104,7 +111,6 @@ msg_t1:
 msg_t2:
     .asciz "T2 "
 
-.section .text
 task1_entry:
 1:
     adr x0, msg_t1

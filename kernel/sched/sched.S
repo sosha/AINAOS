@@ -305,6 +305,7 @@ task_dump:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
 
     adr x0, msg_task_hdr
     bl uart_puts
@@ -316,9 +317,9 @@ dump_loop:
     cmp x20, #MAX_TASKS
     b.ge dump_done
     mov x0, #TCB_SIZE
-    mul x1, x20, x0
-    add x1, x19, x1
-    ldr w2, [x1, #TCB_STATE]
+    mul x21, x20, x0
+    add x21, x19, x21
+    ldr w2, [x21, #TCB_STATE]
     cbz w2, dump_next
 
     mov x0, x20
@@ -326,17 +327,17 @@ dump_loop:
     adr x0, msg_colon
     bl uart_puts
 
-    ldr x0, [x1, #TCB_STATE]
+    ldr x0, [x21, #TCB_STATE]
     bl uart_puthex
     adr x0, msg_space
     bl uart_puts
 
-    ldr x0, [x1, #TCB_SP]
+    ldr x0, [x21, #TCB_SP]
     bl uart_puthex
     adr x0, msg_space
     bl uart_puts
 
-    ldr x0, [x1, #TCB_STACK]
+    ldr x0, [x21, #TCB_STACK]
     bl uart_puthex
 
     adr x0, msg_nl
@@ -347,6 +348,7 @@ dump_next:
     b dump_loop
 
 dump_done:
+    ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
