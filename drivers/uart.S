@@ -32,8 +32,7 @@ uart_set_base:
     adrp x1, uart_base
     add x1, x1, :lo12:uart_base
     str x0, [x1]
-    movz x1, #0x9000
-    movk x1, #0x0009, lsl #16   // x1 = 0x09000000 (QEMU PL011)
+    movz x1, #0x0900, lsl #16   // x1 = 0x09000000 (QEMU PL011)
     mov x2, x0
     cmp x2, x1
     b.ne 1f
@@ -96,8 +95,7 @@ uart_putc:
     // No register-indirect lookup — avoids adrp mis‑targetting that reads
     // from the wrong page (fault‑message strings) into .bss, causing the
     // observed infinite 0x90 output loop (confirmed by rawtest2.elf).
-    movz x2, #0x9000
-    movk x2, #0x0009, lsl #16   // x2 = 0x09000000 (UARTDR)
+    movz x2, #0x0900, lsl #16   // x2 = 0x09000000 (UARTDR)
     strb w1, [x2]
     ret
 
