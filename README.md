@@ -76,16 +76,16 @@ AINAOS/
   README.md            — this file
   general.md           — unbrick rules, backups
   pitch.md             — why AINAOS exists
-  boot/                — entry, vectors, linker script, stage 1   (planned)
-  kernel/              — mm, irq, sched, syscall, panic, lib      (planned)
-  drivers/             — uart, gic, timer, mmc, i2c, disp, usb     (planned)
-  fs/                  — AINA-FS, archive reader                  (planned)
-  user/                — init, shell, apps                        (planned)
-  platform/            — mt6795 (real) and qemu-virt (test)        (planned)
+  boot/                — entry, vectors, linker script, stage 1   (skeleton)
+  kernel/              — mm, irq, sched, syscall, panic, lib      (skeleton)
+  drivers/             — uart, gic, timer, mmc, i2c, disp, usb     (skeleton)
+  fs/                  — AINA-FS, archive reader                  (skeleton)
+  user/                — init, shell, apps                        (skeleton)
+  platform/            — mt6795 (real) and qemu-virt (test)        (skeleton)
   device/blu-pure-xl/  — correct scatter, partitions, panel notes
-  tools/               — mkbootimg, stage2, log decode, backup    (planned)
-  tests/               — QEMU and unit tests                      (planned)
-  docs/                — bringup log, hardware truth, decisions    (planned)
+  tools/               — build gates, mkbootimg, stage2, backup    (partial)
+  tests/               — toolchain smoke test, QEMU and unit tests
+  docs/                — bringup log, hardware truth, build docs
   reference/           — gitignored blobs and old Linux tree       (local)
   blu-xl/              — FROZEN reference: abandoned Linux port (submodule)
   STUFF/               — local toolkit and ROMs (untracked)
@@ -107,6 +107,17 @@ git submodule update --init
 ```
 
 The AINAOS build does not depend on `blu-xl/`. It is documentation only.
+
+## Build
+
+```bash
+make          # gates, then build the payload if sources exist
+make test     # gates + toolchain smoke test + tests/unit
+make size     # enforce the size budgets
+```
+
+The runtime is AArch64 assembly only; Python is tooling. See `docs/build.md`
+for targets, budgets, and the no-C/no-blob gates.
 
 ## Quick start (safe)
 

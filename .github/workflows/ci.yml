@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            qemu-system-arm qemu-system-data ipxe-qemu \
+            device-tree-compiler \
+            android-sdk-libsparse-utils abootimg \
+            python3
+
+      - name: Gates
+        run: make check
+
+      - name: Gate self-test: no C must fail
+        run: |
+          echo 'int forbidden;' > kernel/_gate_test.c
+          if make check-no-c; then
+            echo "ERROR: no-C gate did not fail on a .c file"
+            exit 1
+          fi
+          rm -f kernel/_gate_test.c
+          echo "no-C gate correctly rejected the file"
+
+      - name: Gate self-test: no blobs must fail
+        run: |
+          echo x > tests/_gate_test.bin
+          git add -f tests/_gate_test.bin
+          if make check-no-blobs; then
+            echo "ERROR: no-blob gate did not fail on a tracked .bin"
+            exit 1
+          fi
+          git rm --cached -f tests/_gate_test.bin >/dev/null
+          rm -f tests/_gate_test.bin
+          echo "no-blob gate correctly rejected the file"
+
+      - name: Build
+        run: make
+
+      - name: Test
+        run: make test
+
+      - name: Size
+        run: make size

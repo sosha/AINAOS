@@ -1,0 +1,90 @@
+# AINAOS top-level build.
+#
+# The runtime is AArch64 assembly only. Python is tooling.
+# See docs/build.md for targets, budgets and gates.
+
+CROSS_COMPILE ?= aarch64-linux-gnu-
+CC            := $(CROSS_COMPILE)gcc
+LD            := $(CROSS_COMPILE)ld
+OBJCOPY       := $(CROSS_COMPILE)objcopy
+PYTHON        ?= python3
+
+BUILD   := build
+TARGET  := $(BUILD)/ainaos.elf
+FLAT    := $(BUILD)/ainaos.bin
+LDS     := boot/linker.ld
+
+RUNTIME_DIRS := boot kernel drivers fs user platform
+PAYLOAD_SRCS := $(shell find $(RUNTIME_DIRS) -type f \( -name '*.S' -o -name '*.s' \) 2>/dev/null)
+
+AARCH64_FLAGS := -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none
+
+.PHONY: all build qemu bootimg test size check check-no-c check-no-blobs clean help
+
+all: check
+	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
+		$(MAKE) --no-print-directory build; \
+	else \
+		echo "AINAOS: no payload sources yet."; \
+		echo "Skeleton is valid. Next: issue #11 (boot/start.S)."; \
+	fi
+
+build: $(TARGET)
+
+$(TARGET): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+	$(OBJCOPY) -O binary $@ $(FLAT)
+	@echo "built $@ and $(FLAT)"
+
+qemu:
+	@if [ -z "$(PAYLOAD_SRCS)" ]; then \
+		echo "No payload yet; running the toolchain smoke test instead."; \
+		bash tests/toolchain/run.sh; \
+	else \
+		$(MAKE) --no-print-directory build; \
+		timeout 10 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
+			-nographic -nic none -kernel $(TARGET); \
+		code=$$?; [ $$code -eq 124 ] || exit $$code; \
+	fi
+
+bootimg:
+	@if [ ! -f tools/mkbootimg.py ]; then \
+		echo "tools/mkbootimg.py is not implemented yet (issue #14)."; \
+		exit 1; \
+	fi
+	@test -f $(FLAT) || { echo "No $(FLAT); run 'make' first."; exit 1; }
+	$(PYTHON) tools/mkbootimg.py --kernel $(FLAT) --out $(BUILD)/boot.img
+
+test: check
+	bash tests/toolchain/run.sh
+	@for t in tests/unit/*.sh; do \
+		[ -e "$$t" ] || continue; \
+		echo "== $$t =="; \
+		bash "$$t"; \
+	done
+
+size:
+	bash tools/check_size.sh
+
+check: check-no-c check-no-blobs
+
+check-no-c:
+	bash tools/check_no_c.sh
+
+check-no-blobs:
+	bash tools/check_no_blobs.sh
+
+clean:
+	rm -rf $(BUILD)
+
+help:
+	@echo "Targets:"
+	@echo "  make            check the tree and build the payload if sources exist"
+	@echo "  make build      build build/ainaos.elf and build/ainaos.bin"
+	@echo "  make qemu       build and run under qemu-system-aarch64 (or smoke test)"
+	@echo "  make bootimg    package build/boot.img (needs tools/mkbootimg.py)"
+	@echo "  make test       checks + toolchain smoke test + tests/unit/*.sh"
+	@echo "  make size       enforce the size budgets"
+	@echo "  make check      no-C and no-blob gates"
+	@echo "  make clean      remove build/"

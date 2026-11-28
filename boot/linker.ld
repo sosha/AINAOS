@@ -1,0 +1,42 @@
+/* AINAOS linker script for the MT6795 payload.
+ *
+ * LK loads the kernel to 0x40080000. The ELF must be a single load region
+ * with no segment at address 0, otherwise QEMU's DTB and some loaders
+ * misbehave. See docs/toolchain.md.
+ */
+
+ENTRY(_start)
+
+SECTIONS
+{
+    . = 0x40080000;
+
+    .text : {
+        KEEP(*(.text.boot))
+        *(.text*)
+    }
+
+    .rodata : {
+        *(.rodata*)
+    }
+
+    .data : {
+        *(.data*)
+    }
+
+    .bss (NOLOAD) : {
+        __bss_start = .;
+        *(.bss*)
+        *(COMMON)
+        __bss_end = .;
+    }
+
+    __aina_end = .;
+
+    /DISCARD/ : {
+        *(.note*)
+        *(.comment)
+        *(.ARM.attributes)
+        *(.eh_frame*)
+    }
+}
