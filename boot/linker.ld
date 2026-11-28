@@ -22,6 +22,11 @@ SECTIONS
         KEEP(*(.vectors))
     }
 
+    .vectors2 : {
+        __vectors_start2 = .;
+        KEEP(*(.vectors2))
+    }
+
     .rodata : {
         *(.rodata*)
     }
