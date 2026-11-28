@@ -121,6 +121,7 @@ uart_puts:
 .global uart_puthex
 .type uart_puthex, @function
 uart_puthex:
+    stp x29, x30, [sp, #-16]!    // save x30 (bl uart_putc clobbers it)
     stp x2, x3, [sp, #-16]!
     mov x2, x0
     mov x3, #8
@@ -139,6 +140,7 @@ hex_store:
     b hex_loop
 hex_done:
     ldp x2, x3, [sp], #16
+    ldp x29, x30, [sp], #16
     ret
 
 .size uart_init, . - uart_init

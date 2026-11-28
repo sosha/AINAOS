@@ -1,58 +1,393 @@
-// kernel/sched/sched.S — Minimal cooperative round-robin scheduler.
+// kernel/sched/sched.S — Round-robin cooperative scheduler with context switch.
+// Implements issue #24 [P2-05]: task_create, task_exit, task_yield,
+// per-task stacks, idle/main task, and an assembly context switch that
+// saves/restores x19-x28, x29, x30, sp, ELR_EL1, SPSR_EL1, TTBR0_EL1,
+// TPIDR_EL0.
 //
-// Phase 2 (issue #24): turn the now-running timer (issue #23) into a scheduler.
-// This module owns task control block metadata and the tick that advances
-// tasks. It is intentionally minimal: a single current task (the kernel
-// scheduler) with an idle task and task_yield().
+// Model: cooperative round-robin. A task calls task_yield() (or the timer
+// IRQ path calls it) to hand control to the next READY task. The switch is
+// a coroutine switch: we save the current task's resume point (x30) and sp
+// into its TCB, then load the next task's resume point and sp and `ret` to
+// it. Newly created tasks have x30 = entry point, so the first switch jumps
+// straight into them.
 //
-// Tasks are represented by Task Context Blocks (TCB):
-//   x19 = task id
-//   x20 = sp
-//   x21 = entry point (lr for context switch)
-//   x22 = state (RUNNING/READY/IDLE/EXITED)
+// TCB layout (160 bytes, 16-byte aligned):
+//   +0   : x19-x28   (10 * 8 = 80 bytes)
+//   +80  : x29
+//   +88  : x30 (resume point)
+//   +96  : sp
+//   +104 : elr_el1
+//   +112 : spsr_el1
+//   +120 : ttbr0_el1
+//   +128 : tpidr_el0
+//   +136 : task_id (4)
+//   +140 : state (4)   // 0=UNUSED 1=RUNNING 2=READY 3=IDLE 4=EXITED
+//   +144 : stack_base (8)
+//   +152 : pad (8)
+
+.equ MAX_TASKS, 8
+
+.equ TCB_X19,     0
+.equ TCB_X29,     80
+.equ TCB_X30,     88
+.equ TCB_SP,      96
+.equ TCB_ELR,     104
+.equ TCB_SPSR,    112
+.equ TCB_TTBR0,   120
+.equ TCB_TPIDR,   128
+.equ TCB_TASK_ID, 136
+.equ TCB_STATE,   140
+.equ TCB_STACK,   144
+.equ TCB_SIZE,    160
+
+.equ ST_UNUSED,  0
+.equ ST_RUNNING, 1
+.equ ST_READY,   2
+.equ ST_IDLE,    3
+.equ ST_EXITED,  4
 
 .section .bss
-.align 8
+.align 12
+
+.global g_tcb_array
+g_tcb_array:
+    .zero TCB_SIZE * MAX_TASKS
+
 .global g_task_count
 g_task_count:
     .zero 8
 
-.align 8
+.global g_current_task
+g_current_task:
+    .zero 8
+
 .global g_task_ticks
 g_task_ticks:
     .zero 8
 
+// Per-task stacks: task 0 (main) uses the boot stack; tasks 1..7 use these.
+.global task_stacks
+task_stacks:
+    .skip 4096 * (MAX_TASKS - 1)
+
+.global idle_stack_top
+idle_stack_top:
+    .skip 4096
+
+
 .section .text
 .align 4
 
-// task_yield — switch from current task to the next ready task.
+// ------------------------------------------------------------
+// task_yield — cooperative context switch to next READY task.
+// ------------------------------------------------------------
 .global task_yield
 .type task_yield, @function
 task_yield:
+    // x30 = resume point in the calling task, sp = its stack. Save both
+    // BEFORE any `bl` (which would clobber x30).
+    adrp x0, g_current_task
+    add x0, x0, :lo12:g_current_task
+    ldr x0, [x0]                     // x0 = current task id
+    adrp x1, g_tcb_array
+    add x1, x1, :lo12:g_tcb_array
+    mov x2, #TCB_SIZE
+    mul x3, x0, x2                   // x3 = current * TCB_SIZE
+    add x9, x1, x3                   // x9 = current TCB base
+
+    // Save callee-saved + frame + resume state.
+    stp x19, x20, [x9, #TCB_X19]
+    stp x21, x22, [x9, #TCB_X19 + 16]
+    stp x23, x24, [x9, #TCB_X19 + 32]
+    stp x25, x26, [x9, #TCB_X19 + 48]
+    stp x27, x28, [x9, #TCB_X19 + 64]
+    str x29, [x9, #TCB_X29]
+    str x30, [x9, #TCB_X30]          // resume point (still intact: no bl yet)
+    mov x10, sp
+    str x10, [x9, #TCB_SP]
+
+    // Save system registers (for future preemptive use; harmless here).
+    mrs x10, elr_el1
+    str x10, [x9, #TCB_ELR]
+    mrs x10, spsr_el1
+    str x10, [x9, #TCB_SPSR]
+    mrs x10, ttbr0_el1
+    str x10, [x9, #TCB_TTBR0]
+    mrs x10, tpidr_el0
+    str x10, [x9, #TCB_TPIDR]
+
+    // Mark the task we are leaving as READY (task 0 -> IDLE so it's not rescheduled by round-robin).
+    ldr w10, [x9, #TCB_STATE]
+    cmp w10, #ST_RUNNING
+    b.ne 1f
+    mov w10, #ST_READY
+    cbnz x0, mark_ready
+    mov w10, #ST_IDLE                 // task 0 (main/idle) -> IDLE
+    str w10, [x9, #TCB_STATE]
+    b 1f
+mark_ready:
+    str w10, [x9, #TCB_STATE]
+1:
+    // Increment tick counter.
+    adrp x10, g_task_ticks
+    add x10, x10, :lo12:g_task_ticks
+    ldr x11, [x10]
+    add x11, x11, #1
+    str x11, [x10]
+
+    // Find next READY task, round-robin starting at current+1.
+    mov x2, #TCB_SIZE
+    add x4, x0, #1                   // candidate index
+    mov x5, #MAX_TASKS
+find_next:
+    cmp x4, x5
+    b.lo 2f
+    mov x4, #0                       // wrap
+2:
+    mul x6, x4, x2                   // x6 = cand * TCB_SIZE
+    add x6, x1, x6                   // x6 = candidate TCB
+    ldr w7, [x6, #TCB_STATE]
+    cmp w7, #ST_READY
+    b.eq found
+    // not ready: advance
+    add x4, x4, #1
+    // if we've come full circle back to current, stop (stay on current)
+    cmp x4, x0
+    b.ne find_next
+    // nobody else ready: resume current task (no switch)
+    b switch_done_noswitch
+
+found:
+    // x4 = next task id, x6 = next TCB base.
+    // Publish new current.
+    adrp x8, g_current_task
+    add x8, x8, :lo12:g_current_task
+    str x4, [x8]
+    // Mark next RUNNING.
+    mov w7, #ST_RUNNING
+    str w7, [x6, #TCB_STATE]
+
+    // Restore next task's context.
+    ldp x19, x20, [x6, #TCB_X19]
+    ldp x21, x22, [x6, #TCB_X19 + 16]
+    ldp x23, x24, [x6, #TCB_X19 + 32]
+    ldp x25, x26, [x6, #TCB_X19 + 48]
+    ldp x27, x28, [x6, #TCB_X19 + 64]
+    ldr x29, [x6, #TCB_X29]
+    ldr x30, [x6, #TCB_X30]          // next resume point
+    ldr x10, [x6, #TCB_SP]
+    mov sp, x10
+    ldr x10, [x6, #TCB_ELR]
+    msr elr_el1, x10
+    ldr x10, [x6, #TCB_SPSR]
+    msr spsr_el1, x10
+    ldr x10, [x6, #TCB_TTBR0]
+    msr ttbr0_el1, x10
+    isb
+    ldr x10, [x6, #TCB_TPIDR]
+    msr tpidr_el0, x10
+
+switch_done_noswitch:
+    ret                              // jump to next task's resume point
+
+
+// ------------------------------------------------------------
+// task_create(entry=x0, stack_top=x1) -> task_id in x0, or -1.
+// ------------------------------------------------------------
+.global task_create
+.type task_create, @function
+task_create:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0                      // entry
+    mov x20, x1                      // stack_top
 
-    // TODO: full TCB walk + context switch (Phase 3/4). For now, no-op
-    // yield — the scheduler is single-task (kernel idle) until task_create
-    // and context switching land.
-    adrp x0, g_task_ticks
-    add x0, x0, :lo12:g_task_ticks
-    ldr x0, [x0]
-    add x0, x0, #1
-    str x0, [x0]
+    adrp x1, g_tcb_array
+    add x1, x1, :lo12:g_tcb_array
+    mov x2, #TCB_SIZE
+    mov x3, #0
+find_free:
+    cmp x3, #MAX_TASKS
+    b.ge create_fail
+    mul x4, x3, x2
+    add x5, x1, x4
+    ldr w6, [x5, #TCB_STATE]
+    cbz w6, found_free
+    add x3, x3, #1
+    b find_free
 
+found_free:
+    // x3 = task_id, x5 = TCB base. Zero the register save area.
+    stp xzr, xzr, [x5, #TCB_X19]
+    stp xzr, xzr, [x5, #TCB_X19 + 16]
+    stp xzr, xzr, [x5, #TCB_X19 + 32]
+    stp xzr, xzr, [x5, #TCB_X19 + 48]
+    stp xzr, xzr, [x5, #TCB_X19 + 64]
+
+    // x30 = entry (resume point for first switch).
+    str x19, [x5, #TCB_X30]
+    // sp = stack_top.
+    str x20, [x5, #TCB_SP]
+    // ELR = entry (for eret-based preemptive resume later).
+    str x19, [x5, #TCB_ELR]
+    // SPSR = EL1h, D/A/I/F masked (0x3c5).
+    mov w6, #0x3c5
+    str w6, [x5, #TCB_SPSR]
+    // TTBR0 = current.
+    mrs x6, ttbr0_el1
+    str x6, [x5, #TCB_TTBR0]
+    // TPIDR = 0.
+    str xzr, [x5, #TCB_TPIDR]
+    // task_id, state = READY, stack_base.
+    str w3, [x5, #TCB_TASK_ID]
+    mov w6, #ST_READY
+    str w6, [x5, #TCB_STATE]
+    str x20, [x5, #TCB_STACK]
+
+    // task_count++.
+    adrp x6, g_task_count
+    add x6, x6, :lo12:g_task_count
+    ldr w7, [x6]
+    add w7, w7, #1
+    str w7, [x6]
+
+    mov x0, x3                       // return task_id
+    ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
 
-// task_set_tick — record the current tick count into the task state.
+create_fail:
+    mov x0, #-1
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+
+// ------------------------------------------------------------
+// task_exit(task_id=x0) — mark EXITED.
+// ------------------------------------------------------------
+.global task_exit
+.type task_exit, @function
+task_exit:
+    cmp x0, #MAX_TASKS
+    b.ge 1f
+    adrp x1, g_tcb_array
+    add x1, x1, :lo12:g_tcb_array
+    mov x2, #TCB_SIZE
+    mul x3, x0, x2
+    add x1, x1, x3
+    mov w3, #ST_EXITED
+    str w3, [x1, #TCB_STATE]
+1:
+    ret
+
+
+// ------------------------------------------------------------
+// task_set_tick — record current tick (compat shim).
+// ------------------------------------------------------------
 .global task_set_tick
 .type task_set_tick, @function
 task_set_tick:
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
     adrp x0, g_task_ticks
     add x0, x0, :lo12:g_task_ticks
     ldr x1, [x0]
     str x1, [x0, #8]
+    ret
+
+
+// ------------------------------------------------------------
+// task_dump — print task table over UART.
+// ------------------------------------------------------------
+.global task_dump
+.type task_dump, @function
+task_dump:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+
+    adr x0, msg_task_hdr
+    bl uart_puts
+
+    adrp x19, g_tcb_array
+    add x19, x19, :lo12:g_tcb_array
+    mov x20, #0
+dump_loop:
+    cmp x20, #MAX_TASKS
+    b.ge dump_done
+    mov x0, #TCB_SIZE
+    mul x1, x20, x0
+    add x1, x19, x1
+    ldr w2, [x1, #TCB_STATE]
+    cbz w2, dump_next
+
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_colon
+    bl uart_puts
+
+    ldr x0, [x1, #TCB_STATE]
+    bl uart_puthex
+    adr x0, msg_space
+    bl uart_puts
+
+    ldr x0, [x1, #TCB_SP]
+    bl uart_puthex
+    adr x0, msg_space
+    bl uart_puts
+
+    ldr x0, [x1, #TCB_STACK]
+    bl uart_puthex
+
+    adr x0, msg_nl
+    bl uart_puts
+
+dump_next:
+    add x20, x20, #1
+    b dump_loop
+
+dump_done:
+    ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
+
+
+// ------------------------------------------------------------
+// sched_init — set up main/idle task 0 as RUNNING, current = 0.
+// ------------------------------------------------------------
+.global sched_init
+.type sched_init, @function
+sched_init:
+    adrp x0, g_tcb_array
+    add x0, x0, :lo12:g_tcb_array
+    // Task 0: state RUNNING, id 0, stack/entry filled on first yield.
+    mov w1, #ST_RUNNING
+    str w1, [x0, #TCB_STATE]
+    str xzr, [x0, #TCB_TASK_ID]
+
+    adrp x1, g_task_count
+    add x1, x1, :lo12:g_task_count
+    mov w2, #1
+    str w2, [x1]
+
+    adrp x1, g_current_task
+    add x1, x1, :lo12:g_current_task
+    str xzr, [x1]
+    ret
+
+
+.size task_yield, . - task_yield
+.size task_create, . - task_create
+.size task_exit, . - task_exit
+.size task_dump, . - task_dump
+.size sched_init, . - sched_init
+
+.section .rodata
+msg_task_hdr:
+    .asciz "Tasks (id:state:sp:stack):\r\n"
+msg_colon:
+    .asciz ":"
+msg_space:
+    .asciz " "
+msg_nl:
+    .asciz "\r\n"

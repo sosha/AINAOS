@@ -147,16 +147,10 @@ timer_selftest:
     bl timer_uptime_ns
     mov x19, x0
 
-    // udelay(1_000_000) = 1e6 ms → 1e6 * 62.5M cycles/s ≈ 62.5G cycles.
-    // Build 1e9 ns from freq via movz/movk like timer_ticks.
-    adrp x9, g_timer_freq
-    add x9, x9, :lo12:g_timer_freq
-    ldr x1, [x9]                      // x1 = freq
-    movz x2, #0xCA00
-    movk x2, #0x3B9A, lsl #16        // x2 = 1e9
-    mul x3, x0, x1                    // x3 = ns * freq
-    udiv x0, x3, x2                   // x0 = cycles
-    b udelay
+    // udelay(1_000_000) = 1 ms.
+    movz x0, #0x4240
+    movk x0, #0x000F, lsl #16
+    bl udelay
 
     // Measure uptime after udelay (store to x20).
     bl timer_uptime_ns

@@ -53,11 +53,7 @@ _start:
     // Initialize MMU + caches (identity map 0x0-0x7FFFFFFF).
     bl mmu_init
 
-    // Dump MMU status for bring-up verification.
-    bl mmu_dump
-
     // Initialize GIC: QEMU virt GIC-400 at 0x08000000/0x08010000.
-    // (MT6795: 0x10221000/0x10222000 — swap bases on real hardware.)
     mov x0, #0x08000000
     mov x1, #0x08010000
     bl gic_set_base
@@ -66,28 +62,62 @@ _start:
     // Initialize generic timer.
     bl timer_init
 
-    // Timer self-test: verify udelay(1_000_000) ≈ 1 second using timer_uptime_ns.
+    // Timer self-test.
     bl timer_selftest
 
-    // Heartbeat: print a dot once per second (simple polling loop).
-    adr x0, msg_heartbeat
-    bl uart_puts
+    // ---- Scheduler bring-up (issue #24) ----
+    // Initialize the scheduler (main/idle = task 0).
+    bl sched_init
 
-    // Trigger panic test.
-    bl panic
+    // Create task 1: prints "T1 " and yields, forever.
+    adr x0, task1_entry
+    adrp x1, task_stacks
+    add x1, x1, :lo12:task_stacks
+    add x1, x1, #4096
+    bl task_create
 
+    // Create task 2: prints "T2 " and yields, forever.
+    adr x0, task2_entry
+    adrp x1, task_stacks
+    add x1, x1, :lo12:task_stacks
+    add x1, x1, #8192
+    bl task_create
+
+    // Yield to task 1 so tasks 1 and 2 alternate.
+    bl task_yield
+
+    // Park main: forever wfi. Main won't reschedule after yielding.
+park_main:
     wfi
-    b 1b
+    b park_main
 
 .section .rodata
 msg_boot:
     .asciz "AINAOS boot/start.S v0.1 — entry OK\r\n"
-
 msg_v01:
     .asciz "AINAOS v0.1\r\n"
 
-msg_heartbeat:
-    .ascii "."
+.section .text
+msg_t1:
+    .asciz "T1 "
+
+msg_t2:
+    .asciz "T2 "
+
+.section .text
+task1_entry:
+1:
+    adr x0, msg_t1
+    bl uart_puts
+    bl task_yield
+    b 1b
+
+task2_entry:
+1:
+    adr x0, msg_t2
+    bl uart_puts
+    bl task_yield
+    b 1b
 
 .section .bss
 .align 12
