@@ -8,12 +8,11 @@
 //    qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
 //        -nographic -nic none -kernel build/ainnakos.elf
 //
-// The QEMU virt PL011 UART data register is at 0x09000000.
+// UART driver in drivers/uart.S provides uart_set_base, uart_init, uart_puts.
 
 .section .text
 .align 4
 .global _start
-.global uart_puts
 .type _start, @function
 _start:
     // Stack: grow down from a private 4 KiB stack in .bss.
@@ -39,7 +38,14 @@ _start:
     // Mask all exceptions while we bring up the basics.
     msr daifset, #0xf
 
-    // Clear UART output then announce ourselves.
+    // Initialize UART: QEMU virt PL011 at 0x09000000, divisor = 1 (placeholder).
+    adr x0, uart_base_qemu
+    bl uart_set_base
+    mov x0, #0x09000000
+    mov x1, #1
+    bl uart_init
+
+    // Announce ourselves.
     adr x0, msg_boot
     bl uart_puts
 
@@ -47,24 +53,10 @@ _start:
     wfi
     b 1b
 
-// uart_puts — print NUL-terminated string from x0 on PL011 UART.
-// Clobbers x0..x2, x9.
-//    x0 -> string
-//    x9 = UART data register address
-.align 2
-.type uart_puts, @function
-uart_puts:
-    mov x9, #0x09000000
-1:
-    ldrb w2, [x0], #1
-    cbz w2, 2f
-    strb w2, [x9]
-    b 1b
-2:
-    ret
-
 .section .rodata
 .align 3
+uart_base_qemu:
+    .quad 0x09000000
 msg_boot:
     .asciz "AINAOS boot/start.S v0.1 — entry OK\r\n"
 
@@ -73,5 +65,3 @@ msg_boot:
 __stack_space:
     .skip 4096
 __stack_top:
-
-
