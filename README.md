@@ -76,7 +76,7 @@ AINAOS/
   README.md            — this file
   general.md           — unbrick rules, backups
   pitch.md             — why AINAOS exists
-  boot/                — entry, vectors, linker script, stage 1   (skeleton)
+  boot/                — entry, vectors, linker script, stage 1   (start.S)
   kernel/              — mm, irq, sched, syscall, panic, lib      (skeleton)
   drivers/             — uart, gic, timer, mmc, i2c, disp, usb     (skeleton)
   fs/                  — AINA-FS, archive reader                  (skeleton)
