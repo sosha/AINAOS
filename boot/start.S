@@ -1,14 +1,12 @@
 // boot/start.S — AINAOS stage-1 entry point (AArch64, bare metal)
 // Linked at 0x40080000 by boot/linker.ld.
 //
-//    aarch64-linux-gnu-as -o build/start.o boot/start.S
-//    aarch64-linux-gnu-ld -T boot/linker.ld -o build/ainnakos.elf build/start.o
-//
 // Runs under QEMU:
 //    qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
 //        -nographic -nic none -kernel build/ainnakos.elf
 //
-// UART driver in drivers/uart.S provides uart_set_base, uart_init, uart_puts.
+// UART driver in drivers/uart.S provides uart_set_base/uart_init/uart_putc/uart_puts/uart_puthex.
+// QEMU virt PL011 UART base is 0x09000000.
 
 .section .text
 .align 4
@@ -39,9 +37,8 @@ _start:
     msr daifset, #0xf
 
     // Initialize UART: QEMU virt PL011 at 0x09000000, divisor = 1 (placeholder).
-    adr x0, uart_base_qemu
-    bl uart_set_base
     mov x0, #0x09000000
+    bl uart_set_base
     mov x1, #1
     bl uart_init
 
@@ -49,16 +46,31 @@ _start:
     adr x0, msg_boot
     bl uart_puts
 
-1:
+    // Banner.
+    adr x0, msg_v01
+    bl uart_puts
+
+    // Heartbeat: print a dot once per second (simple polling loop).
+    // Each iteration sends one byte and waits 100ms via a timer interrupt.
+    // For now we emit one heartbeat and then proceed to panic test.
+    adr x0, msg_heartbeat
+    bl uart_puts
+
+    // Trigger panic test.
+    bl panic
+
     wfi
     b 1b
 
 .section .rodata
-.align 3
-uart_base_qemu:
-    .quad 0x09000000
 msg_boot:
     .asciz "AINAOS boot/start.S v0.1 — entry OK\r\n"
+
+msg_v01:
+    .asciz "AINAOS v0.1\r\n"
+
+msg_heartbeat:
+    .ascii "."
 
 .section .bss
 .align 12
