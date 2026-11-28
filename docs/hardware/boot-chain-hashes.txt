@@ -1,0 +1,18 @@
+# Boot-chain SHA-256 hashes from Gionee_E8_0301_T5391.zip
+# Extracted by tools/extract_rom.py
+
+237b72738cd6e111e2073fe5fb6df06277701a972e2186139c99350f605a59d0       7358464  boot.img
+92de9efdde38a48ba30d90117fbb0f1101a450d53ec5b14b264793c3c68e508d       8710144  recovery.img
+d0cdf0283a02c5719913a4cd417c500da86869ca2e2a8eff22ff9a248bff9653        888807  ramdisk.img
+7e98d37c7f0e6d4b80676a3ae9fc216cc67b39cde0109d043fc8f9846ded8c51       2238548  ramdisk-recovery.img
+bb8822317d4aa48e85281bd0c366dc395113fa918aa35f153bdac459bdf7d183        271128  lk.bin
+360375278d6caee26aa0d7308b4ad3cbe9098e309e01e7cf815aa3c9ef8338e6        165948  preloader_gionee6795_lwt_l1.bin
+6925b14f02189319e68471baf6748bb8bcda81777265154630b98ffe64c92614        408064  trustzone.bin
+76a0a3e526e0620bfcba8e702191babe35cafda32292718805288b3a5a3bf918         46016  mt6795_atf_release_pad.img
+d41aeecdaa7841f441cdde908d7a88f402f6fb77bc949213dbb1baea0ee6fe29        359872  mt6795_tee_release_pad.img
+d269e082e061cbb57cc089f8dd821a5207b9aad63e435cf355ede17898684131       3983427  logo.bin
+173ae00b09999912f9d3e6520540f91e1889fac1e4a8922173577971dbb517aa        135168  secro.img
+b56d88932c6033a95206ca79357c3101d6488657eb360d4696514929af432cb2            34  Gionee_info.ini
+ebbdb47d3206997d594fe88ae6c5fe3acbaff8d8260b1e8f137aa5ce78c33eb9             7  android-info.txt
+acd5e1b9d5847e9119ee3eb697e2facfa4a6b5c1bcd3f436e6e37d9639f74c57        138792  installed-files.txt
+d53ad9b1debbb244dafb65ef9489bcb8bf2ef51beba4cc569bff30d667138ed1          8046  MT6795_Android_scatter.txt
