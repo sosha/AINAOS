@@ -22,6 +22,7 @@ irq_handler:
 
     // Acknowledge: call gic_ack() → x0 = interrupt ID
     bl gic_ack
+    mov x10, x0                       // save IRQ ID
 
     // Increment counter
     adrp x9, g_irq_counter
@@ -30,12 +31,25 @@ irq_handler:
     add x1, x1, #1
     str x1, [x9]
 
-    // End of interrupt: call gic_eoi(x0 = irq id)
+    // Timer PPI (IRQ 30) → scheduler tick / yield.
+    cmp x10, #30
+    b.eq irq_timer_tick
+
+    // Other IRQs: end of interrupt and return.
+    mov x0, x10
+    bl gic_eoi
+    b irq_done
+
+irq_timer_tick:
+    // Record tick in the scheduler and yield to the next task.
+    // For now the scheduler is a single-task stub (task_yield is a no-op);
+    // this is the integration point once context switching lands.
+    bl task_yield
+    mov x0, x10
     bl gic_eoi
 
+irq_done:
     // Print the IRQ count via UART (bring-up debug channel).
-    // We re-read the counter from memory to avoid clobbering x0-x8 before
-    // any future dispatch logic.
     adrp x0, g_irq_counter
     add x0, x0, :lo12:g_irq_counter
     ldr x0, [x0]
