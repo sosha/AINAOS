@@ -53,6 +53,9 @@ _start:
     // Initialize MMU + caches (identity map 0x0-0x7FFFFFFF).
     bl mmu_init
 
+    // Dump MMU status for bring-up verification.
+    bl mmu_dump
+
     // Initialize GIC: QEMU virt GIC-400 at 0x08000000/0x08010000.
     // (MT6795: 0x10221000/0x10222000 — swap bases on real hardware.)
     mov x0, #0x08000000

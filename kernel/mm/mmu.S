@@ -97,21 +97,16 @@ mmu_init:
     adrp x0, mmu_l2_table_1
     add x0, x0, :lo12:mmu_l2_table_1
 
-    // Entry 0 (0x40000000-0x401FFFFF): Device (reserved LK/ATF).
+    // Entries 0-511 (0x40000000-0x7FFFFFFF): Normal WB.
+    // The kernel code/rodata/data all live in 0x40080000+, so this entire
+    // 1 GB region must be Normal WB (executable, cacheable). Mapping it
+    // Device would fault on instruction fetch.
     mov x1, #0
-    movz x3, #0x403               // Device block descriptor (AF + valid/block)
-    str x3, [x0]
-
-    // Entries 1-511 (0x40200000-0x7FFFFFFF): Normal WB.
-    mov x1, #1
     mov x2, #512
 4:
-    // output address = 0x40000000 + (i-1)*2MB? Actually index 1 corresponds to VA 0x40200000.
-    // Since table base is for 0x40000000 region (level-1 entry 1 covers 0x40000000-0x7FFFFFFF),
-    // the index i in this level-2 table corresponds to VA = 0x40000000 + i*2MB.
-    // So for i=1, VA=0x40200000. Output address same (identity).
+    // VA = 0x40000000 + i*2MB; identity-mapped output address.
     lsl x3, x1, #21
-    movz x4, #0x4000
+    movz x4, #0x4000, lsl #16     // x4 = 0x40000000
     add x3, x3, x4
     orr x3, x3, #0x700            // SH=11 (inner shareable) and AttrIndex=1 parts — encodable
     orr x3, x3, #7                // Valid=1, Block=1, AP=00

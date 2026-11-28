@@ -105,14 +105,16 @@ uart_putc:
 .global uart_puts
 .type uart_puts, @function
 uart_puts:
-    mov x2, x0
+    stp x19, x30, [sp, #-16]!
+    mov x19, x0           // x19 = string pointer (callee-saved)
 1:
-    ldrb w3, [x2], #1
+    ldrb w3, [x19], #1
     cbz w3, 2f
     mov w1, w3
     bl uart_putc
     b 1b
 2:
+    ldp x19, x30, [sp], #16
     ret
 
 // uart_puthex - x0 = value, prints 8 hex digits, no newline.
