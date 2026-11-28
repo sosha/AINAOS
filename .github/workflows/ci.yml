@@ -26,7 +26,7 @@ jobs:
       - name: Gates
         run: make check
 
-      - name: Gate self-test: no C must fail
+      - name: "Gate self-test: no C must fail"
         run: |
           echo 'int forbidden;' > kernel/_gate_test.c
           if make check-no-c; then
@@ -36,7 +36,7 @@ jobs:
           rm -f kernel/_gate_test.c
           echo "no-C gate correctly rejected the file"
 
-      - name: Gate self-test: no blobs must fail
+      - name: "Gate self-test: no blobs must fail"
         run: |
           echo x > tests/_gate_test.bin
           git add -f tests/_gate_test.bin
