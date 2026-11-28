@@ -22,6 +22,7 @@ SECTIONS
         KEEP(*(.vectors))
     }
 
+    . = ALIGN(0x800);
     .vectors2 : {
         __vectors_start2 = .;
         KEEP(*(.vectors2))
