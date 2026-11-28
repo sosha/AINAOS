@@ -1,0 +1,33 @@
+diff --git a/include/ui/GraphicBufferMapper.h b/include/ui/GraphicBufferMapper.h
+index da79281..b0bbe0c 100644
+--- a/include/ui/GraphicBufferMapper.h
++++ b/include/ui/GraphicBufferMapper.h
+@@ -40,6 +40,10 @@ public:
+ 
+     status_t unregisterBuffer(buffer_handle_t handle);
+ 
++    // BLU Pure XL V19 blobs import the legacy signed-usage symbol.
++    status_t lock(buffer_handle_t handle,
++            int usage, const Rect& bounds, void** vaddr);
++
+     status_t lock(buffer_handle_t handle,
+             uint32_t usage, const Rect& bounds, void** vaddr);
+ 
+diff --git a/libs/ui/GraphicBufferMapper.cpp b/libs/ui/GraphicBufferMapper.cpp
+index bb86093..1bd6326 100644
+--- a/libs/ui/GraphicBufferMapper.cpp
++++ b/libs/ui/GraphicBufferMapper.cpp
+@@ -91,6 +91,13 @@ static inline gralloc1_rect_t asGralloc1Rect(const Rect& rect) {
+     return outRect;
+ }
+ 
++// Preserve the legacy symbol while forwarding to Nougat's implementation.
++status_t GraphicBufferMapper::lock(buffer_handle_t handle, int usage,
++        const Rect& bounds, void** vaddr)
++{
++    return lock(handle, static_cast<uint32_t>(usage), bounds, vaddr);
++}
++
+ status_t GraphicBufferMapper::lock(buffer_handle_t handle, uint32_t usage,
+         const Rect& bounds, void** vaddr)
+ {

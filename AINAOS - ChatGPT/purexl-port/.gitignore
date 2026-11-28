@@ -1,0 +1,8 @@
+artifacts/
+private/
+*.img
+*.win
+*.bin
+*.so
+*.ko
+*.zip

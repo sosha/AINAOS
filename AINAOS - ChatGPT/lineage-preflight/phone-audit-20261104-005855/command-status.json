@@ -1,0 +1,30 @@
+[
+  {
+    "Check": "identity",
+    "ExitCode": 0
+  },
+  {
+    "Check": "partition-map",
+    "ExitCode": 0
+  },
+  {
+    "Check": "mounts",
+    "ExitCode": 0
+  },
+  {
+    "Check": "memory-display",
+    "ExitCode": 0
+  },
+  {
+    "Check": "kernel-boot",
+    "ExitCode": 0
+  },
+  {
+    "Check": "input-hardware",
+    "ExitCode": 0
+  },
+  {
+    "Check": "vendor-inventory",
+    "ExitCode": 0
+  }
+]

@@ -1,90 +1,132 @@
 # AINAOS
 
-Smallest most capable OS for the **BLU Pure XL** — to prove a 2015 MediaTek flagship can run a modern, minimal, useful system.
+> **Direction change (2026-11-28).** The goal is no longer a Halium / postmarketOS /
+> Lineage port. AINAOS is now **a small OS written in AArch64 assembly that boots
+> and runs on the phone**. The old Linux work in `blu-xl/` is frozen reference.
+> Read **`PLAN.md`** for the step-by-step plan, verified addresses, and safety rules.
+>
+> What changes in practice: we keep the stock boot chain (BROM → preloader → LK),
+> replace only the `boot` partition payload, and build the kernel, drivers,
+> filesystem, shell and userland in assembly. No Linux kernel, no C in the runtime.
 
-Stock: Android 5.1 Lollipop, abandoned. Goal: hack it, replace it, prove the point.
+Target device: **BLU Pure XL** (MediaTek MT6795 Helio X10), a 2015 flagship that
+Android abandoned. It is the tuition device: cheap, fully documented here, and
+hard enough to be honest.
 
 ## Target Device: BLU Pure XL (2015)
 
 | Item | Spec |
 |---|---|
-| Codename / Model | BLU Pure XL |
-| Release | September 2015, Discontinued, $349 unlocked |
+| Codename / Model | BLU Pure XL (P0030WW) / Gionee Elife E8 / Allview X2 Xtreme |
+| Release | September 2015, discontinued, $349 unlocked |
 | SoC | MediaTek MT6795 Helio X10 |
-| CPU | Octa-core 2.0 GHz Cortex-A53 |
+| CPU | Octa-core 2.0 GHz Cortex-A53 (AArch64) |
 | GPU | PowerVR G6200 |
-| RAM | 3 GB |
-| Memory | 64 GB |
-| Camera | 24 MP, 5632 x 4224 pixels, optical image stabilization, phase detection autofocus, dual-LED (dual tone) flash |
+| RAM | 3 GB (spec; **verify on device** — stock DTB says 488 MB, see `PLAN.md`) |
+| Memory | 64 GB (32 GB variants exist) |
+| Camera | 24 MP, 5632 x 4224, OIS, PDAF, dual-LED flash |
 | Secondary Camera | 8 MP |
 | Sensors | Accelerometer, gyro, proximity, compass |
-| Connectivity | Wi-Fi 802.11 a/b/g/n, Wi-Fi hotspot, Bluetooth v4.0 |
+| Connectivity | Wi-Fi 802.11 a/b/g/n, hotspot, Bluetooth 4.0 |
 | Battery | 3500 mAh |
 | Dimensions | 164 x 82.2 x 9.3 mm |
 | Weight | 207 g |
-| Colour Availability | Black |
-| Display | AMOLED, 6.0 inches, 1440 x 2560 pixels (~490 ppi pixel density) |
-| Stock OS | Android 5.1 Lollipop, Kernel 3.10.x MTK |
-| Bootloader / Flash | MediaTek Preloader + SP Flash Tool, scatter-based |
+| Display | AMOLED, 6.0 in, 1440 x 2560 (~490 ppi), **Samsung S6E3HA0, DSI command mode** |
+| Touch | Unknown controller — identify on device (`PLAN.md` §11) |
+| Stock OS | Android 5.1, kernel 3.10.72, build 2015-09-16 |
+| Boot chain | BROM → preloader (eMMC boot0) → LK → `boot` |
 
-Sources: GSMArena, PhoneArena, MediaTek/BLU press (Sep 2015).
-
-Why this phone:
-- True 64-bit octa-core with 3GB/64GB — still usable if we strip bloat.
-- MTK MT6795 = hard to mainline (Preloader, PowerVR Rogue blob, 3.10 kernel) — perfect proof-of-concept target.
-- QHD AMOLED + 3500mAh forces us to be small and power-efficient.
+Sources: GSMArena, PhoneArena, MediaTek/BLU press (Sep 2015), plus the stock
+firmware itself (`boot.img`, `lk.bin`, DTB). Where the marketing spec and the
+firmware disagree, the firmware wins and the discrepancy is recorded.
 
 ## Goal
 
-1. Replace Android 5.1 with smallest capable system that still does: calls/SMS/LTE, Wi-Fi, camera (at least stills), audio, sensors, and a usable UI or shell.
-2. Document every hack so anyone can reproduce with SP Flash Tool + TWRP.
-3. Never hard-brick — see `general.md` golden rule.
+Build a bootable, understandable OS in AArch64 assembly, in layers:
 
-Non-goals (v1): mainline kernel, Android app compat, fancy desktop.
+1. **v0.1** — a payload that boots from `boot` and proves itself on a real
+   hardware channel (UART, LK framebuffer, or LED).
+2. **v0.2** — MMU, exceptions, GIC, timer, scheduler, UART shell.
+3. **v0.3** — eMMC + GPT + stage-2 loading from `cache` (fast dev loop).
+4. **v0.4** — display console on the 1440×2560 AMOLED.
+5. **v0.5** — touch, keys, battery: a usable PDA.
+6. **v0.6+** — EL0 userland, filesystem, USB, WiFi, then the AINA model layer.
 
-## Strategy Candidates
+Non-goals for v1: Android apps, mainline Linux, cellular calls/SMS/LTE, camera,
+a 3B-parameter LLM at 25 tok/s. Those are separate research programmes; see
+`PLAN.md` §3.2 and §10.
 
-- **A: Halium 7.1 + postmarketOS / Ubuntu Touch rootfs** — reuse MTK 3.10 kernel + libhybris, smallest path to LTE/calls.
-- **B: Lineage 12.1/13 (MT6795 ports e.g. Redmi Note 2) adapted** — proven X10 device trees exist.
-- **C: Buildroot minimal Linux + direct framebuffer** — absolute smallest, but modem/GPU/camera = major work.
-- Current lean: **A, fallback B**. C is stretch proof.
+## Safety first
 
-Constraints to design around:
-- PowerVR G6200 needs Rogue blob — no mainline GPU. Must keep Android container or fbdev.
-- MTK Preloader — DO NOT TOUCH. Flash everything else, recover via SP Flash Tool.
-- NVRAM/IMEI lives in mmcblk0p2 — back it up first or phone becomes tablet.
-- TWRP 2.8.6.0 is known-good recovery for this device.
+Read `general.md` before touching the phone. The short version:
 
-## Repo Layout
+- **NEVER flash `preloader`.** It lives in eMMC boot0 and is the only true brick
+  risk. The correct scatter has `preloader is_download: false`.
+- **Back up `nvram` (`mmcblk0p2`)** — it holds IMEI and radio calibration.
+- **Use `device/blu-pure-xl/scatter.txt`**, not the old file in `blu-xl/stock/`.
+  The old one has the wrong `boot`/`system` offsets and omits `lk` and `nvram`.
+- Keep stock `boot.img`, `recovery.img`, `lk.bin`, and a full dump, in two places.
+- Verify restore before every risky change.
+
+## Repository layout
 
 ```
 AINAOS/
-  README.md          — this file
-  general.md         — unbrick golden rules, backup, TWRP (read FIRST)
-  STUFF/             — local toolkit: MTK VCOM/CDC drivers, SP Flash Tool v6.2216/v6.2404, platform-tools, KingoRoot APK, Mtk Droid Tool, TWRP images — NOT tracked, see STUFF/README.md
-  docs/              — (planned) porting notes, partition map, kernel config
-  device/blu-pure-xl/— (planned) scatter, defconfig, device tree, fstab
-  os/                — (planned) minimal rootfs build
+  PLAN.md              — the plan of action (read this)
+  README.md            — this file
+  general.md           — unbrick rules, backups
+  pitch.md             — why AINAOS exists
+  boot/                — entry, vectors, linker script, stage 1   (planned)
+  kernel/              — mm, irq, sched, syscall, panic, lib      (planned)
+  drivers/             — uart, gic, timer, mmc, i2c, disp, usb     (planned)
+  fs/                  — AINA-FS, archive reader                  (planned)
+  user/                — init, shell, apps                        (planned)
+  platform/            — mt6795 (real) and qemu-virt (test)        (planned)
+  device/blu-pure-xl/  — correct scatter, partitions, panel notes
+  tools/               — mkbootimg, stage2, log decode, backup    (planned)
+  tests/               — QEMU and unit tests                      (planned)
+  docs/                — bringup log, hardware truth, decisions    (planned)
+  reference/           — gitignored blobs and old Linux tree       (local)
+  blu-xl/              — FROZEN reference: abandoned Linux port
+  STUFF/               — local toolkit and ROMs (untracked)
 ```
 
-## Quick Start (Safe)
+## Quick start (safe)
 
-1. Read `general.md`.
-2. Install MTK VCOM drivers from `STUFF/` on a Windows box.
-3. Full ROM readback in SP Flash Tool: `0x0` len `0xE9000000`, save as `pure_xl_stock.bin` x2 drives.
-4. `adb shell dd if=/dev/block/mmcblk0p2 of=/sdcard/nvram.img` + `adb pull`.
-5. Flash TWRP 2.8.6.0 to recovery once, test Vol Up + Power.
-6. Never check `preloader` in SP Flash Tool. Ever.
+1. Read `PLAN.md` §5 (week-1 checklist) and `general.md`.
+2. Back up `nvram` and the critical partitions. Verify the hashes.
+3. Confirm the eMMC size and the real partition table; do not trust the old
+   readback length.
+4. Install the toolchain in WSL Ubuntu 22.04 (see `PLAN.md` §5.4).
+5. Build the v0.1 payload, flash **only `boot`**, observe the log.
+6. Restore stock `boot.img`; confirm Android still boots.
 
 ## Roadmap
 
-- [x] Repo + docs skeleton
-- [ ] Partition table dump + scatter file capture
-- [ ] Stock boot.img / recovery.img extraction + kernel version confirm
-- [ ] Pick base: Halium 7.1 vs Lineage 13 port
-- [ ] Minimal boot: kernel + initramfs + telnet, then modem, then UI
-- [ ] Size budget: define "smallest capable" (e.g. <500MB rootfs target)
+- [x] Device research, stock firmware parsing, boot-image contract verified
+- [x] Correct partition table and scatter
+- [x] Panel and console identified from `lk.bin`
+- [x] Plan of action (`PLAN.md`)
+- [ ] Phase 0: backups, ground-truth capture, toolchain
+- [ ] Phase 1: first self-built payload boots
+- [ ] Phase 2: kernel core + shell
+- [ ] Phase 3: eMMC + GPT + stage-2 fast loop
+- [ ] Phase 4: display console
+- [ ] Phase 5: touch, keys, battery
+- [ ] Phase 6: EL0 userland
+- [ ] Phase 7: USB and WiFi
+- [ ] Phase 9: AINA model layer
 
 ## Contributing
 
-PRs welcome. No preloader.bin in PRs. No IMEI/NVRAM dumps in PRs.
+PRs welcome. No `preloader.bin`, no NVRAM/IMEI dumps, no proprietary blobs in
+git. The runtime is assembly; Python is fine for tooling and tests. One hardware
+block per change, and every MMIO address needs a documented source.
+
+## Known-wrong facts in the old tree
+
+The frozen `blu-xl/` tree contains useful research but several errors that could
+cost a device. They are listed in `PLAN.md` §1.2 and `blu-xl/AGENTS.md`. In short:
+wrong scatter, wrong panel guess, wrong TWRP image, wrong readback length, and a
+RAM size that disagrees with the spec. The corrected versions live in
+`device/blu-pure-xl/` and `PLAN.md`.

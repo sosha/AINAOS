@@ -1,0 +1,10 @@
+PURE XL
+BLU_PURE_XL
+mt6795
+5.1
+BLU_P0010UU_V19_GENERIC
+arm64-v8a,armeabi-v7a,armeabi
+Linux localhost 3.10.72+ #1 SMP PREEMPT Wed Aug 17 20:54:26 CST 2016 aarch64 GNU/Linux
+
+STDERR:
+

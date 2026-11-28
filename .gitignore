@@ -6,7 +6,25 @@
 *.exe
 *.bin
 *.scatter
+*.o
+*.elf
+*.dtb
+*.map
 !README.md
+
+# Build output
+/build/
+
+# Local-only firmware, ROM extracts and the frozen Linux tree's blobs.
+# Hashes and extraction scripts may be committed; the blobs may not.
+/reference/
+/blu-xl/firmware/
+/blu-xl/docs/reference/*.so
+
+# Never commit device-unique secrets
+nvram.img
+*imei*
+*.nvdata
 
 # Keep folder structure but ignore toolkit blobs
 STUFF/*
