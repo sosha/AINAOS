@@ -16,6 +16,12 @@ SECTIONS
         *(.text*)
     }
 
+    . = ALIGN(0x800);
+    .vectors : {
+        __vectors_start = .;
+        KEEP(*(.vectors))
+    }
+
     .rodata : {
         *(.rodata*)
     }

@@ -13,11 +13,28 @@
 .section .text
 .align 4
 .global _start
+.global uart_puts
 .type _start, @function
 _start:
     // Stack: grow down from a private 4 KiB stack in .bss.
     adr x1, __stack_top
     mov sp, x1
+
+    // Set exception vector base (VBAR_EL1/EL2) to the vector table at 0x40080000+0x800.
+    mrs x0, CurrentEL
+    lsr x0, x0, #2
+    and x0, x0, #3
+    cmp x0, #2
+    b.eq 1f
+    adrp x1, __vectors_start
+    add x1, x1, :lo12:__vectors_start
+    msr vbar_el1, x1
+    b 2f
+1:
+    adrp x1, __vectors_start
+    add x1, x1, :lo12:__vectors_start
+    msr vbar_el2, x1
+2:
 
     // Mask all exceptions while we bring up the basics.
     msr daifset, #0xf
