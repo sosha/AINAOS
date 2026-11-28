@@ -23,13 +23,13 @@ _start:
     and x0, x0, #3
     cmp x0, #2
     b.eq 1f
-    adrp x1, __vectors_start
-    add x1, x1, :lo12:__vectors_start
+    adrp x1, __vectors_start2
+    add x1, x1, :lo12:__vectors_start2
     msr vbar_el1, x1
     b 2f
 1:
-    adrp x1, __vectors_start
-    add x1, x1, :lo12:__vectors_start
+    adrp x1, __vectors_start2
+    add x1, x1, :lo12:__vectors_start2
     msr vbar_el2, x1
 2:
 
@@ -41,6 +41,13 @@ _start:
     bl uart_set_base
     mov x1, #1
     bl uart_init
+
+    // Initialize GIC: QEMU virt GIC-400 at 0x08000000/0x08010000.
+    // (MT6795: 0x10221000/0x10222000 — swap bases on real hardware.)
+    mov x0, #0x08000000
+    mov x1, #0x08010000
+    bl gic_set_base
+    bl gic_init
 
     // Announce ourselves.
     adr x0, msg_boot
