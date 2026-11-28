@@ -1,30 +1,40 @@
-// kernel/irq/fault.S — Fault handlers with ESR/FAR/ELR/SPSR capture.
+// kernel/irq/fault.S — Fault handlers, frame capture, dispatch, guarded peek/poke.
 //
-// Each handler saves the fault frame into a per-CPU buffer, then calls
-// fault_dispatch which decodes ESR_EL1 and prints a diagnostic via UART.
-// For now we still end in panic(); later the dispatcher will return to
-// the faulting context for SVC or kill the task for user faults.
+// Entry points (reached from the vector table) save ESR/FAR/ELR/SPSR/SP/LR/FP
+// into `fault_frame`, then call fault_dispatch to decode ESR_EL1 and print a
+// diagnostic over UART. data_abort additionally supports guarded peek/poke:
+// if the abort happened inside a peek/poke access it records the fault, loads a
+// return code, advances ELR past the faulting instruction and erets back to the
+// caller instead of panicking.
 //
-// Layout of the fault frame (saved in .bss):
-//   struct fault_frame {
-//       uint64_t esr;
-//       uint64_t far;
-//       uint64_t elr;
-//       uint64_t spsr;
-//       uint64_t sp;       // stack pointer at entry
-//       uint64_t lr;       // x30 at entry
-//       uint64_t fp;       // x29 at entry
-//   };
-//
-// Only one CPU (CPU0) in Phase 2; no per-CPU array yet.
+// All globals are reached via adrp+add (no direct symbol addressing).
 
 .section .bss
 .align 12
 .global fault_frame
 fault_frame:
-    .skip 8 * 7           // 7 x uint64_t
+    .skip 8 * 7           // esr, far, elr, spsr, sp, lr, fp
+
+.align 8
+.global g_fault_status
+g_fault_status:
+    .zero 8              // 0 = ok, 1 = last MMIO access faulted
+
+.align 8
+.global g_peek_poke_active
+g_peek_poke_active:
+    .zero 8              // 0 = idle, 1 = peek, 2 = poke
+
+.align 8
+.global g_peek_poke_fault_ret
+g_peek_poke_fault_ret:
+    .zero 8              // value returned in x0 when a peek/poke faults
 
 .section .text
+
+// ---- fault entry points -------------------------------------------------
+// Each saves the frame then dispatches. data_abort may recover for peek/poke.
+
 .global fault_svc
 .type fault_svc, @function
 fault_svc:
@@ -51,7 +61,27 @@ data_abort:
     mov x7, x29
     bl save_fault_frame
     bl fault_dispatch
+    // Recover if this abort happened inside a guarded peek/poke.
+    adrp x9, g_peek_poke_active
+    add x9, x9, :lo12:g_peek_poke_active
+    ldr x0, [x9]
+    cbnz x0, 1f
     b panic
+1:
+    adrp x9, g_fault_status
+    add x9, x9, :lo12:g_fault_status
+    mov x10, #1
+    str x10, [x9]                       // record fault
+    adrp x9, g_peek_poke_fault_ret
+    add x9, x9, :lo12:g_peek_poke_fault_ret
+    ldr x0, [x9]                        // x0 = fault return code
+    adrp x9, g_peek_poke_active
+    add x9, x9, :lo12:g_peek_poke_active
+    str wzr, [x9]                       // clear active
+    mrs x1, elr_el1
+    add x1, x1, #4                      // skip faulting instruction
+    msr elr_el1, x1
+    eret
 
 .global instruction_abort
 .type instruction_abort, @function
@@ -96,43 +126,74 @@ save_fault_frame:
     str x7, [x0, #48]
     ret
 
-// fault_dispatch — decode ESR_EL1 EC field, print via UART, then return
+// ---- guarded peek / poke ------------------------------------------------
+// peek(x1 = address) -> x0 = value, or 0 on fault
+.global peek
+.type peek, @function
+peek:
+    mov x0, #0                          // success default (overwritten by load)
+    adrp x9, g_peek_poke_active
+    add x9, x9, :lo12:g_peek_poke_active     // mark peek in progress
+    mov x10, #0
+    adrp x9, g_peek_poke_fault_ret
+    add x9, x9, :lo12:g_peek_poke_fault_ret
+    str x10, [x9]                       // on fault, return 0
+    ldr x0, [x1]                     // may fault -> data_abort recovers
+    adrp x9, g_peek_poke_active
+    add x9, x9, :lo12:g_peek_poke_active
+    str wzr, [x9]                       // clear active
+    ret
+
+.global poke
+.type poke, @function
+poke:
+    mov x0, #0                          // success default
+    adrp x9, g_peek_poke_active
+    add x9, x9, :lo12:g_peek_poke_active     // mark poke in progress
+    mov x10, #1
+    adrp x9, g_peek_poke_fault_ret
+    add x9, x9, :lo12:g_peek_poke_fault_ret
+    str x10, [x9]                       // on fault, return 1
+    str x2, [x1]                     // may fault -> data_abort recovers
+    adrp x9, g_peek_poke_active
+    add x9, x9, :lo12:g_peek_poke_active
+    str wzr, [x9]                       // clear active
+    mov x0, #0                       // success
+    ret
+
+// ---- fault_dispatch ---------------------------------------------------
 .global fault_dispatch
 .type fault_dispatch, @function
 fault_dispatch:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
 
-    // Load saved ESR
     adrp x0, fault_frame
     add x0, x0, :lo12:fault_frame
-    ldr x1, [x0, #0]       // x1 = ESR
-
-    // Extract EC (bits 31:26)
+    ldr x1, [x0, #0]       // ESR
     lsr x2, x1, #26
     and x2, x2, #0x3f
 
-    // Route by EC
-    cmp x2, #0x15          // EC = 0x15: SVC (AArch64)
+    cmp x2, #0x15          // SVC
     b.eq dispatch_svc
-    cmp x2, #0x24          // EC = 0x24: Data Abort (current EL)
+    cmp x2, #0x24          // Data Abort
     b.eq dispatch_data_abort
-    cmp x2, #0x20          // EC = 0x20: Instruction Abort (current EL)
+    cmp x2, #0x20          // Instruction Abort
     b.eq dispatch_instr_abort
-    cmp x2, #0x00          // EC = 0x00: Unknown / UNDEFINED
+    cmp x2, #0x00          // Undefined / unknown
     b.eq dispatch_undef
 
-    // Unknown EC — print generic message
+    // Unknown EC
     adr x0, msg_unknown_ec
     bl uart_puts
     mov x0, x1
     bl uart_puthex
     adr x0, msg_newline
     bl uart_puts
-    b dispatch_done
-
-    // Stack dump via unwind (walks FP chain from this handler)
-    bl unwind
+    mov x0, #1
+    adrp x9, g_fault_status
+    add x9, x9, :lo12:g_fault_status
+    str x0, [x9]
     b dispatch_done
 
 dispatch_svc:
@@ -143,13 +204,27 @@ dispatch_svc:
 dispatch_data_abort:
     adr x0, msg_data_abort
     bl uart_puts
-    // Print FAR (fault address)
-    adrp x1, fault_frame
-    add x1, x1, :lo12:fault_frame
-    ldr x1, [x1, #8]
+    adrp x9, fault_frame
+    add x9, x9, :lo12:fault_frame
+    ldr x1, [x9, #8]     // FAR
     bl uart_puthex
     adr x0, msg_newline
     bl uart_puts
+    // If inside peek/poke, record fault and return via ELR fixup
+    adrp x9, g_peek_poke_active
+    add x9, x9, :lo12:g_peek_poke_active
+    ldr x0, [x9]
+    cbnz x0, data_abort_peekpoke
+    b dispatch_done
+
+data_abort_peekpoke:
+    adrp x9, g_fault_status
+    add x9, x9, :lo12:g_fault_status
+    mov x10, #1
+    str x10, [x9]
+    adrp x9, g_peek_poke_active
+    add x9, x9, :lo12:g_peek_poke_active
+    str wzr, [x9]
     b dispatch_done
 
 dispatch_instr_abort:
@@ -163,6 +238,7 @@ dispatch_undef:
     b dispatch_done
 
 dispatch_done:
+    bl unwind
     ldp x29, x30, [sp], #16
     ret
 
@@ -179,3 +255,5 @@ msg_undef:
     .asciz "FAULT: Undefined Instruction\r\n"
 msg_newline:
     .asciz "\r\n"
+msg_unknown_svc:
+    .asciz "FAULT: unknown SVC reason\r\n"

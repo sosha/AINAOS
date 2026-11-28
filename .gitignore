@@ -28,3 +28,6 @@ nvram.img
 # Keep folder structure but ignore toolkit blobs
 STUFF/*
 !STUFF/README.md
+
+# Local QEMU capture
+qemu_out.txt
