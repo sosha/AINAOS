@@ -19,7 +19,7 @@ PAYLOAD_SRCS := $(shell find $(RUNTIME_DIRS) -type f \( -name '*.S' -o -name '*.
 
 AARCH64_FLAGS := -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none
 
-.PHONY: all build qemu bootimg test size check check-no-c check-no-blobs clean help
+.PHONY: all build qemu bootimg test size check check-no-c check-no-blobs clean help selftest
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -63,6 +63,16 @@ test: check
 		echo "== $$t =="; \
 		bash "$$t"; \
 	done
+
+SELFTEST_LOG := /tmp/ainaos_selftest.log
+
+selftest: build
+	@rm -f "$(SELFTEST_LOG)"
+	@timeout 10 script -q -c "qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M -nographic -nic none -kernel $(TARGET)" "$(SELFTEST_LOG)" >/dev/null 2>&1; \
+	code=$$?; \
+	echo "=== selftest serial output (code=$$code; 124 = QEMU timeout expected) ==="; \
+	sed -e '1d' -e '$d' "$(SELFTEST_LOG)" 2>/dev/null || true; \
+	echo "=== end ==="
 
 size:
 	bash tools/check_size.sh

@@ -3,7 +3,7 @@
 //
 // Runs under QEMU:
 //    qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
-//        -nographic -nic none -kernel build/ainnakos.elf
+//        -nographic -nic none -kernel build/ainaos.elf
 //
 // UART driver in drivers/uart.S provides uart_set_base/uart_init/uart_putc/uart_puts/uart_puthex.
 // QEMU virt PL011 UART base is 0x09000000.
@@ -36,7 +36,7 @@ _start:
     // Mask all exceptions while we bring up the basics.
     msr daifset, #0xf
 
-    // Initialize UART: QEMU virt PL011 at 0x09000000, divisor = 1 (placeholder).
+    // Initialize UART: QEMU virt PL011 at 0x09000000.
     mov x0, #0x09000000
     bl uart_set_base
     mov x1, #1
@@ -64,8 +64,6 @@ _start:
     bl timer_selftest
 
     // Heartbeat: print a dot once per second (simple polling loop).
-    // Each iteration sends one byte and waits 100ms via a timer interrupt.
-    // For now we emit one heartbeat and then proceed to panic test.
     adr x0, msg_heartbeat
     bl uart_puts
 
