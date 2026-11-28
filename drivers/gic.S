@@ -225,3 +225,17 @@ gic_eoi:
     ldr x10, [x9]                  // GICC base
     str x0, [x10, #0x010]          // GICC_EOIR
     ret
+
+// gic_route(x0 = irq number, x1 = priority) — enable and prioritise an IRQ.
+// Convenience wrapper around gic_set_priority + gic_enable_irq.
+.global gic_route
+.type gic_route, @function
+gic_route:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x0, x1, [sp, #-16]!       // save irq + priority
+    bl gic_set_priority           // x0=irq, x1=priority
+    ldp x0, x1, [sp], #16
+    bl gic_enable_irq             // x0=irq
+    ldp x29, x30, [sp], #16
+    ret

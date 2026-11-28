@@ -6,10 +6,6 @@
 //
 // Flow:
 //   irq_handler → gic_ack (read IAR) → dispatch/count → gic_eoi → restore → eret
-//
-// For now we only count interrupts and invoke a default sink. Real hardware
-// routing of UART RX / timer PPI will be wired via gic_set_priority + the
-// GIC routing registers once the GIC driver lands.
 
 .section .bss
 .align 8
@@ -36,6 +32,14 @@ irq_handler:
 
     // End of interrupt: call gic_eoi(x0 = irq id)
     bl gic_eoi
+
+    // Print the IRQ count via UART (bring-up debug channel).
+    // We re-read the counter from memory to avoid clobbering x0-x8 before
+    // any future dispatch logic.
+    adrp x0, g_irq_counter
+    add x0, x0, :lo12:g_irq_counter
+    ldr x0, [x0]
+    bl uart_puthex
 
     ldp x29, x30, [sp], #16
     eret
