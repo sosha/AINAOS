@@ -104,13 +104,7 @@ uart_putc:
     strb w1, [x2]              // x2 = base → UARTDR 0x00
     ret
 uart_putc_16550:
-    add x2, x2, #0x14
-    ldrb w3, [x2]
-    tst w3, #0x20
-    b.ne 1f
-    b uart_putc_16550
-1:
-    add x2, x2, #-0x14
+    // PL011: simple write to UARTDR(0x00), like hello.S.
     strb w1, [x2]
     ret
 
