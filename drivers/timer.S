@@ -134,3 +134,62 @@ timer_dump:
     ldp x29, x30, [sp], #16
     ret
 
+// timer_selftest — verify udelay(1_000_000) ≈ 1 s and monotonic time.
+// Prints: "before=<ns>, after=<ns>, freq=<Hz>, delta=<ns>".
+.global timer_selftest
+.type timer_selftest, @function
+timer_selftest:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!       // save before/after
+
+    // Measure uptime before udelay (store to x19).
+    bl timer_uptime_ns
+    mov x19, x0
+
+    // udelay(1_000_000) = 1e6 ms → 1e6 * 62.5M cycles/s ≈ 62.5G cycles.
+    // Build 1e9 ns from freq via movz/movk like timer_ticks.
+    adrp x9, g_timer_freq
+    add x9, x9, :lo12:g_timer_freq
+    ldr x1, [x9]                      // x1 = freq
+    movz x2, #0xCA00
+    movk x2, #0x3B9A, lsl #16        // x2 = 1e9
+    mul x3, x0, x1                    // x3 = ns * freq
+    udiv x0, x3, x2                   // x0 = cycles
+    b udelay
+
+    // Measure uptime after udelay (store to x20).
+    bl timer_uptime_ns
+    mov x20, x0
+
+    // delta = after - before.
+    sub x0, x20, x19
+
+    // Print before (hex).
+    mov x0, x19
+    bl uart_puthex
+
+    // Print after (hex).
+    mov x0, x20
+    bl uart_puthex
+
+    // Print delta (hex).
+    mov x0, x20
+    sub x0, x0, x19
+    bl uart_puthex
+
+    // Print freq (hex).
+    adrp x0, g_timer_freq
+    add x0, x0, :lo12:g_timer_freq
+    ldr x0, [x0]
+    bl uart_puthex
+
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+.section .rodata
+msg_selftest_before: .asciz "before="
+msg_selftest_after: .asciz "after="
+msg_selftest_freq: .asciz "freq="
+

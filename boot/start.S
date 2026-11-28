@@ -42,6 +42,14 @@ _start:
     mov x1, #1
     bl uart_init
 
+    // Announce ourselves immediately so we see output even if later init hangs.
+    adr x0, msg_boot
+    bl uart_puts
+
+    // Banner.
+    adr x0, msg_v01
+    bl uart_puts
+
     // Initialize GIC: QEMU virt GIC-400 at 0x08000000/0x08010000.
     // (MT6795: 0x10221000/0x10222000 — swap bases on real hardware.)
     mov x0, #0x08000000
@@ -49,17 +57,11 @@ _start:
     bl gic_set_base
     bl gic_init
 
-    // Initialize generic timer and print uptime.
+    // Initialize generic timer.
     bl timer_init
-    bl timer_dump
 
-    // Announce ourselves.
-    adr x0, msg_boot
-    bl uart_puts
-
-    // Banner.
-    adr x0, msg_v01
-    bl uart_puts
+    // Timer self-test: verify udelay(1_000_000) ≈ 1 second using timer_uptime_ns.
+    bl timer_selftest
 
     // Heartbeat: print a dot once per second (simple polling loop).
     // Each iteration sends one byte and waits 100ms via a timer interrupt.

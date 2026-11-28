@@ -1,37 +1,73 @@
-// drivers/uart.S — AArch64 polled UART driver (MT6795 UART3/UART0 and QEMU PL011)
+// drivers/uart.S - AArch64 polled UART driver.
+// Supports two layouts, selected at uart_set_base() time:
+//   - QEMU virt PL011:     base 0x09000000,  is_pl011 = 1
+//   - MT6795 real hardware: UART3 0x11005000 / UART0 0x11002000, is_pl011 = 0
 //
-// Text channel for early boot. Depends on a global "uart_base" that is set
-// via uart_set_base before use.
+// PL011 registers:
+//   UARTDR   0x00  data register (write-only for TX)
+//   UARTFR   0x18  flag register: bit7 TXFF (TX FIFO full), bit5 TXFE (empty)
+//   UARTCR   0x30  control: bit0 UARTEN, bit8 TXE
 //
-// Supported register layout: 16550-compatible LSR/FCR/LCR with THRE at bit 5.
-//   - QEMU virt PL011:      UART0 base 0x09000000
-//   - MT6795 real hardware: UART3 base 0x11005000, UART0 base 0x11002000
+// 16550 registers (existing path):
+//   THR      0x00  transmitter holding register
+//   LSR      0x05  line status: bit5 THRE
+//   IER      0x01, LCR 0x0C, FCR 0x08 etc.
 
 .section .data
 .balign 8
 uart_base:
     .quad 0
+.balign 8
+uart_is_pl011:
+    .quad 0
 
 .section .text
 .align 4
 
-// uart_set_base — x0 = base address of the UART to use
+// uart_set_base - x0 = base address of the UART to use.
+// Detects QEMU PL011 at 0x09000000 → is_pl011 = 1.
 .global uart_set_base
 .type uart_set_base, @function
 uart_set_base:
     adrp x1, uart_base
     add x1, x1, :lo12:uart_base
     str x0, [x1]
+    movz x1, #0x9000
+    movk x1, #0x0009, lsl #16   // x1 = 0x09000000 (QEMU PL011)
+    mov x2, x0
+    cmp x2, x1
+    b.ne 1f
+    // QEMU PL011 detected → is_pl011 = 1.
+    adrp x2, uart_is_pl011
+    add x2, x2, :lo12:uart_is_pl011
+    mov w3, #1
+    str w3, [x2]
+    ret
+1:
+    adrp x2, uart_is_pl011
+    add x2, x2, :lo12:uart_is_pl011
+    mov w3, #0
+    str w3, [x2]
     ret
 
-// uart_init — x0 = base, x1 = baud divisor (DLL value)
+// uart_init - x0 = base, x1 = baud divisor (DLL value for 16550; ignored for PL011).
 .global uart_init
 .type uart_init, @function
 uart_init:
     stp x2, x3, [sp, #-16]!
     mov x2, x0
     mov x3, x1
-    // DLAB=1, DLL = divisor low
+    adrp x4, uart_is_pl011
+    add x4, x4, :lo12:uart_is_pl011
+    ldr x4, [x4]
+    cbz x4, uart_init_16550
+    // PL011 path: set UARTCR (0x30) = UARTEN | TXE
+    add x2, x0, #0x30
+    mov w4, #0x101           // UARTEN=1, TXE=1
+    str w4, [x2]
+    b uart_init_done
+uart_init_16550:
+    // DLAB=1, DLL = divisor low (offset 0x0c LCR)
     add x2, x2, #0x0c
     mov w4, #0x80
     str w4, [x2]
@@ -48,27 +84,42 @@ uart_init:
     add x2, x0, #0x08
     mov w4, #0x07
     strb w4, [x2]
+uart_init_done:
     ldp x2, x3, [sp], #16
     ret
 
-// uart_putc — w1 = character to send
+// uart_putc - w1 = character to send
 .global uart_putc
 .type uart_putc, @function
 uart_putc:
     adrp x2, uart_base
     add x2, x2, :lo12:uart_base
     ldr x2, [x2]
+    adrp x3, uart_is_pl011
+    add x3, x3, :lo12:uart_is_pl011
+    ldr x3, [x3]
+    cbz x3, uart_putc_16550
+    // PL011: wait while TX FIFO full (UARTFR bit7 at 0x18)
+    add x2, x2, #0x18
+1:
+    ldrb w4, [x2]
+    tst w4, #0x80
+    b.ne 1b
+    add x2, x2, #-0x18         // back to UARTDR 0x00
+    strb w1, [x2]
+    ret
+uart_putc_16550:
     add x2, x2, #0x14
     ldrb w3, [x2]
     tst w3, #0x20
     b.ne 1f
-    b uart_putc
+    b uart_putc_16550
 1:
     add x2, x2, #-0x14
     strb w1, [x2]
     ret
 
-// uart_puts — x0 = NUL-terminated string
+// uart_puts - x0 = NUL-terminated string
 .global uart_puts
 .type uart_puts, @function
 uart_puts:
@@ -82,7 +133,7 @@ uart_puts:
 2:
     ret
 
-// uart_puthex — x0 = value, prints 8 hex digits, no leading separator logic
+// uart_puthex - x0 = value, prints 8 hex digits, no newline.
 .global uart_puthex
 .type uart_puthex, @function
 uart_puthex:
