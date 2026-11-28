@@ -15,11 +15,10 @@
 # Build output
 /build/
 
-# Local-only firmware, ROM extracts and the frozen Linux tree's blobs.
+# Local-only firmware and ROM extracts.
 # Hashes and extraction scripts may be committed; the blobs may not.
+# blu-xl/ is a submodule, so Git never looks inside it from this repo.
 /reference/
-/blu-xl/firmware/
-/blu-xl/docs/reference/*.so
 
 # Never commit device-unique secrets
 nvram.img

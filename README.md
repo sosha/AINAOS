@@ -87,9 +87,26 @@ AINAOS/
   tests/               — QEMU and unit tests                      (planned)
   docs/                — bringup log, hardware truth, decisions    (planned)
   reference/           — gitignored blobs and old Linux tree       (local)
-  blu-xl/              — FROZEN reference: abandoned Linux port
+  blu-xl/              — FROZEN reference: abandoned Linux port (submodule)
   STUFF/               — local toolkit and ROMs (untracked)
 ```
+
+## Getting the code
+
+`blu-xl/` is a git submodule: the frozen Linux port, kept as hardware reference.
+Clone recursively so it is present:
+
+```bash
+git clone --recurse-submodules https://github.com/sosha/AINAOS.git
+```
+
+If you already cloned without it:
+
+```bash
+git submodule update --init
+```
+
+The AINAOS build does not depend on `blu-xl/`. It is documentation only.
 
 ## Quick start (safe)
 
