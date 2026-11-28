@@ -1,17 +1,58 @@
 // kernel/irq/unwind.S — Frame-pointer based stack unwinder for fault dumps.
 //
-// The unwinder walks the stack using the frame pointer (x29) and
-// returns a NULL-terminated array of function names (symbols) in a
-// static buffer.  It's used by fault_dispatch to show which function
-// was executing when the fault occurred.
+// Walks the frame chain (FP -> previous FP -> ...) starting at the faulting
+// context, printing each frame's LR (return address) via UART. Depth-limited.
 //
-// The unwinder assumes:
-//   - x29 (fp) points to the current stack frame
-//   - each frame has a saved x29 (previous fp) at [fp, #-16]
-//   - function symbols are available via DWARF DWARF_LINE_INFO
-//   - we stop when we reach the entry point of the current EL or
-//     when we hit a known sentinel value.
-//
-// This is a simplified version that works with the current
-// assembly conventions (frame pointer chain, no frame pointer
-// adjustments in leaf functions).
+// Convention: standard AAPCS64 frames. At [fp-8] = saved FP, at [fp] = saved
+// LR. Entry to fault handlers is via branch from vector table, so the first
+// unwind step starts from the current FP/LR of fault_dispatch itself.
+
+    .section .text
+    .global unwind
+    .type unwind, @function
+unwind:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+
+    adr x0, msg_unwind
+    bl uart_puts
+
+    // walk frames: start at current x29 (fault_dispatch frame ptr)
+    mov x19, x29        // fp
+    mov x20, x30        // lr (frame's return address)
+    mov x21, #0         // depth counter
+
+    mov x0, x20
+    bl uart_puthex
+
+    ldr x19, [x19, #-8]   // next fp (previous frame's fp)
+    cbz x19, unwind_done   // NULL -> end of chain
+
+    subs x21, x21, #1
+    cmp x21, #32
+    b.ge unwind_done
+
+    ldr x20, [x19, #0]      // next lr
+    mov x0, x20
+    bl uart_puthex
+
+    ldr x19, [x19, #-8]
+    cbz x19, unwind_done
+
+    subs x21, x21, #1
+    cmp x21, #32
+    b.ge unwind_done
+
+    b unwind
+
+unwind_done:
+    adr x0, msg_unwind_end
+    bl uart_puts
+    ldp x29, x30, [sp], #16
+    ret
+
+    .section .rodata
+msg_unwind:
+    .asciz "STACK:"
+msg_unwind_end:
+    .asciz "\r\n"

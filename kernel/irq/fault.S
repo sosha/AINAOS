@@ -131,6 +131,10 @@ fault_dispatch:
     bl uart_puts
     b dispatch_done
 
+    // Stack dump via unwind (walks FP chain from this handler)
+    bl unwind
+    b dispatch_done
+
 dispatch_svc:
     adr x0, msg_svc
     bl uart_puts
