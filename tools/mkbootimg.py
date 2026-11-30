@@ -1,28 +1,38 @@
 #!/usr/bin/env python3
 """
-tools/mkbootimg.py — Pack a raw AArch64 kernel payload into an Android boot image.
+tools/mkbootimg.py — Pack an AArch64 payload into a classic Android boot image.
 
 Usage:
-    python tools/mkbootimg.py --kernel build/ainaos.bin --out build/boot.img \
-        --kernel_addr 0x40080000 --ramdisk_addr 0x44000000 \
-        --tags_addr 0x4E000000 --page_size 2048
+    python tools/mkbootimg.py --kernel build/ainaos.bin --out build/boot.img
 
-The script mirrors the stock boot header contract verified on the BLU Pure XL:
-  magic          = "ANDROID!"
-  header_size    = 2048 (page_size * 2)
-  kernel_addr    = 0x40080000
-  ramdisk_addr   = 0x44000000
-  tags_addr      = 0x4E000000
-  kernel_size    = payload size (bytes)
-  ramdisk_size   = 0 (no ramdisk)
-  dt_addr        = 0 (DTB appended later, if any)
-  page_size      = 2048
-  header_version = 1
+Header layout (page_size 2048, header_version 0), verified byte-for-byte
+against the stock BLU Pure XL boot.img read back from the device
+(backups/stock-20261130/boot.img):
 
-Output:
-  - build/boot.img with the Android boot image header + payload.
-  - Prints a header summary and SHA-256 of the payload.
-  - Refuses to emit an image larger than 16 MiB (the boot partition limit).
+    offset  size  field            stock value
+    ------  ----  ---------------  --------------
+    0       8     magic            "ANDROID!"
+    8       4     kernel_size      0x0062BCDC
+    12      4     kernel_addr      0x40080000
+    16      4     ramdisk_size     0x00115207
+    20      4     ramdisk_addr     0x44000000
+    24      4     second_size      0
+    28      4     second_addr      0x40F00000
+    32      4     tags_addr        0x4E000000
+    36      4     page_size        0x00000800
+    40      4     header_version   0
+    44      4     os_version       0
+    48      16    name             "1442407219"
+    64      512   cmdline          "bootopt=64S3,32N2,64N2"
+    576     32    id               SHA-1 (legacy, 20 bytes used)
+    608     1024  extra_cmdline    zero
+
+Layout after the header page: kernel (page aligned), ramdisk (page aligned),
+second stage (page aligned).
+
+This is the layout Little Kernel parses. Getting an offset wrong produces an
+image that silently fails to boot, so the packer re-parses its own output and
+checks every field before writing the file.
 """
 
 import argparse
@@ -31,159 +41,234 @@ import os
 import struct
 import sys
 
-# Stock values verified on the device (PLAN.md §2.2, §3.7)
+# Stock values verified on the device (PLAN.md 2.2, 3.7 and the 2026-11-30
+# readback in docs/bringup-log.md).
 MAGIC = b"ANDROID!"
-HEADER_SIZE = 2048  # 2 * page_size
 PAGE_SIZE = 2048
 KERNEL_ADDR = 0x40080000
 RAMDISK_ADDR = 0x44000000
+SECOND_ADDR = 0x40F00000
 TAGS_ADDR = 0x4E000000
-DT_ADDR = 0
-VERSION = 1
+HEADER_VERSION = 0
+STOCK_CMDLINE = "bootopt=64S3,32N2,64N2"
+STOCK_NAME = "1442407219"
+BOOT_PARTITION_LIMIT = 16 * 1024 * 1024
+
+# Field offsets in the classic (header_version 0) boot image header.
+OFF_MAGIC = 0
+OFF_KERNEL_SIZE = 8
+OFF_KERNEL_ADDR = 12
+OFF_RAMDISK_SIZE = 16
+OFF_RAMDISK_ADDR = 20
+OFF_SECOND_SIZE = 24
+OFF_SECOND_ADDR = 28
+OFF_TAGS_ADDR = 32
+OFF_PAGE_SIZE = 36
+OFF_HEADER_VERSION = 40
+OFF_OS_VERSION = 44
+OFF_NAME = 48
+OFF_CMDLINE = 64
+OFF_ID = 576
+OFF_EXTRA_CMDLINE = 608
 
 
-def compute_payload_sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+def align_up(value: int, page: int) -> int:
+    if value % page:
+        return value + (page - value % page)
+    return value
 
 
-def pack_bootimg(payload: bytes, kernel_size: int) -> bytes:
-    if len(payload) > 16 * 1024 * 1024:
-        print("ERROR: payload exceeds 16 MiB boot partition limit", file=sys.stderr)
-        sys.exit(1)
+def legacy_id(kernel: bytes, ramdisk: bytes, second: bytes) -> bytes:
+    """SHA-1 over (data, size) pairs, as the legacy mkbootimg computes it."""
+    sha = hashlib.sha1()
+    for blob in (kernel, ramdisk, second):
+        sha.update(blob)
+        sha.update(struct.pack("<I", len(blob)))
+    return sha.digest()
 
-    # Compute padding to align payload to page boundary
-    payload_len = len(payload)
-    # Android kernel is aligned to kernel_addr; we just ensure total size
-    # does not exceed limits. The kernel_image is placed at offset 0 in the
-    # payload area.
 
-    # Header fields (little-endian 32-bit where appropriate)
-    # See: https://source.android.com/setup/build/soong.html#boot-image
-    # The layout:
-    #   [0..7]  magic "ANDROID!"
-    #   [8..15] kernel_size (32-bit)
-    #   [16..23] page_size (32-bit)
-    #   [24..31] revision (32-bit) = 1
-    #   [32..39] kernel_addr (32-bit)
-    #   [40..47] ramdisk_addr (32-bit)
-    #   [48..55] tags_addr (32-bit)
-    #   [56..63] ramdisk_size (32-bit)
-    #   [64..71] dt_addr (32-bit)
-    #   [72..79] metadata (32-bit) = 0
-    #   [80..?] reserved
+def pack(
+    kernel: bytes,
+    ramdisk: bytes = b"",
+    second: bytes = b"",
+    page_size: int = PAGE_SIZE,
+    kernel_addr: int = KERNEL_ADDR,
+    ramdisk_addr: int = RAMDISK_ADDR,
+    second_addr: int = SECOND_ADDR,
+    tags_addr: int = TAGS_ADDR,
+    cmdline: str = STOCK_CMDLINE,
+    extra_cmdline: str = "",
+    name: str = STOCK_NAME,
+    os_version: int = 0,
+) -> bytes:
+    cmdline_bytes = cmdline.encode("ascii") + b"\x00"
+    extra_bytes = extra_cmdline.encode("ascii") + b"\x00"
+    if len(cmdline_bytes) > 512:
+        raise ValueError("cmdline exceeds 512 bytes")
+    if len(extra_bytes) > 1024:
+        raise ValueError("extra_cmdline exceeds 1024 bytes")
+    if len(name.encode("ascii")) > 16:
+        raise ValueError("name exceeds 16 bytes")
+    if page_size not in (2048, 4096, 8192, 16384, 32768, 65536):
+        raise ValueError(f"unsupported page_size {page_size}")
 
-    # Build header exactly 2048 bytes, then payload.
-    header = bytearray(HEADER_SIZE)
+    header = bytearray(page_size)
+    header[OFF_MAGIC:OFF_MAGIC + 8] = MAGIC
+    struct.pack_into("<I", header, OFF_KERNEL_SIZE, len(kernel))
+    struct.pack_into("<I", header, OFF_KERNEL_ADDR, kernel_addr)
+    struct.pack_into("<I", header, OFF_RAMDISK_SIZE, len(ramdisk))
+    struct.pack_into("<I", header, OFF_RAMDISK_ADDR, ramdisk_addr)
+    struct.pack_into("<I", header, OFF_SECOND_SIZE, len(second))
+    struct.pack_into("<I", header, OFF_SECOND_ADDR, second_addr)
+    struct.pack_into("<I", header, OFF_TAGS_ADDR, tags_addr)
+    struct.pack_into("<I", header, OFF_PAGE_SIZE, page_size)
+    struct.pack_into("<I", header, OFF_HEADER_VERSION, HEADER_VERSION)
+    struct.pack_into("<I", header, OFF_OS_VERSION, os_version)
+    header[OFF_NAME:OFF_NAME + len(name)] = name.encode("ascii")
+    header[OFF_CMDLINE:OFF_CMDLINE + len(cmdline_bytes)] = cmdline_bytes
+    header[OFF_ID:OFF_ID + 20] = legacy_id(kernel, ramdisk, second)
+    header[OFF_EXTRA_CMDLINE:OFF_EXTRA_CMDLINE + len(extra_bytes)] = extra_bytes
 
-    # Magic
-    header[0:8] = MAGIC
+    def page_pad(blob: bytes) -> bytes:
+        return blob + b"\x00" * (align_up(len(blob), page_size) - len(blob))
 
-    # kernel_size
-    struct.pack_into("<I", header, 8, kernel_size)
+    return bytes(header) + page_pad(kernel) + page_pad(ramdisk) + page_pad(second)
 
-    # page_size
-    struct.pack_into("<I", header, 16, PAGE_SIZE)
 
-    # revision
-    struct.pack_into("<I", header, 24, VERSION)
+def parse(img: bytes) -> dict:
+    """Read back the header. Used to self-check what we just packed."""
+    if img[OFF_MAGIC:OFF_MAGIC + 8] != MAGIC:
+        raise ValueError("bad magic")
 
-    # kernel_addr
-    struct.pack_into("<I", header, 32, KERNEL_ADDR)
+    def u32(off: int) -> int:
+        return struct.unpack_from("<I", img, off)[0]
 
-    # ramdisk_addr
-    struct.pack_into("<I", header, 40, RAMDISK_ADDR)
+    def cstr(off: int, size: int) -> str:
+        raw = img[off:off + size].split(b"\x00", 1)[0]
+        return raw.decode("ascii", "replace")
 
-    # tags_addr
-    struct.pack_into("<I", header, 48, TAGS_ADDR)
+    return {
+        "kernel_size": u32(OFF_KERNEL_SIZE),
+        "kernel_addr": u32(OFF_KERNEL_ADDR),
+        "ramdisk_size": u32(OFF_RAMDISK_SIZE),
+        "ramdisk_addr": u32(OFF_RAMDISK_ADDR),
+        "second_size": u32(OFF_SECOND_SIZE),
+        "second_addr": u32(OFF_SECOND_ADDR),
+        "tags_addr": u32(OFF_TAGS_ADDR),
+        "page_size": u32(OFF_PAGE_SIZE),
+        "header_version": u32(OFF_HEADER_VERSION),
+        "os_version": u32(OFF_OS_VERSION),
+        "name": cstr(OFF_NAME, 16),
+        "cmdline": cstr(OFF_CMDLINE, 512),
+        "id": img[OFF_ID:OFF_ID + 20].hex(),
+    }
 
-    # ramdisk_size = 0
-    struct.pack_into("<I", header, 56, 0)
 
-    # dt_addr = 0
-    struct.pack_into("<I", header, 64, DT_ADDR)
-
-    # metadata = 0
-    struct.pack_into("<I", header, 72, 0)
-
-    # Reserved bytes 76..2047 stay zero (already from bytearray init)
-
-    # Concatenate header + payload, then optionally pad to page boundary
-    img = bytes(header) + payload
-
-    # Pad to page boundary (optional; Android expects payload aligned)
-    total = len(img)
-    remainder = total % PAGE_SIZE
-    if remainder != 0:
-        img += b"\x00" * (PAGE_SIZE - remainder)
-
-    return img
+def self_check(img: bytes, expect: dict) -> None:
+    got = parse(img)
+    problems = []
+    for key, want in expect.items():
+        if got[key] != want:
+            problems.append(f"{key}: header has {got[key]!r}, expected {want!r}")
+    if problems:
+        raise SystemExit("mkbootimg self-check failed:\n  " + "\n  ".join(problems))
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Pack a raw AArch64 kernel payload into an Android boot image."
+        description="Pack an AArch64 payload into a classic Android boot image."
     )
-    parser.add_argument(
-        "--kernel", required=True, help="Path to the flat kernel binary (build/ainaos.bin)"
-    )
-    parser.add_argument(
-        "--out", required=True, help="Path to output boot.img"
-    )
-    parser.add_argument(
-        "--kernel_addr", type=lambda x: int(x, 0), default=KERNEL_ADDR,
-        help="Kernel load address (default 0x40080000)"
-    )
-    parser.add_argument(
-        "--ramdisk_addr", type=lambda x: int(x, 0), default=RAMDISK_ADDR,
-        help="Ramdisk load address (default 0x44000000)"
-    )
-    parser.add_argument(
-        "--tags_addr", type=lambda x: int(x, 0), default=TAGS_ADDR,
-        help="Tags load address (default 0x4E000000)"
-    )
-    parser.add_argument(
-        "--page_size", type=int, default=PAGE_SIZE,
-        help="Flash page size (default 2048)"
-    )
-    parser.add_argument(
-        "--header_size", type=int, default=HEADER_SIZE,
-        help="Header size in bytes (default 2048)"
-    )
-
+    parser.add_argument("--kernel", required=True, help="flat payload (build/ainaos.bin)")
+    parser.add_argument("--out", required=True, help="output boot image")
+    parser.add_argument("--ramdisk", help="optional ramdisk image")
+    parser.add_argument("--second", help="optional second stage image")
+    parser.add_argument("--kernel_addr", type=lambda x: int(x, 0), default=KERNEL_ADDR)
+    parser.add_argument("--ramdisk_addr", type=lambda x: int(x, 0), default=RAMDISK_ADDR)
+    parser.add_argument("--second_addr", type=lambda x: int(x, 0), default=SECOND_ADDR)
+    parser.add_argument("--tags_addr", type=lambda x: int(x, 0), default=TAGS_ADDR)
+    parser.add_argument("--page_size", type=int, default=PAGE_SIZE)
+    parser.add_argument("--cmdline", default=STOCK_CMDLINE)
+    parser.add_argument("--extra_cmdline", default="")
+    parser.add_argument("--name", default=STOCK_NAME)
+    parser.add_argument("--os_version", type=lambda x: int(x, 0), default=0)
     args = parser.parse_args()
 
-    # Read payload
-    if not os.path.isfile(args.kernel):
-        print(f"ERROR: kernel file not found: {args.kernel}", file=sys.stderr)
+    with open(args.kernel, "rb") as f:
+        kernel = f.read()
+    ramdisk = b""
+    if args.ramdisk:
+        with open(args.ramdisk, "rb") as f:
+            ramdisk = f.read()
+    second = b""
+    if args.second:
+        with open(args.second, "rb") as f:
+            second = f.read()
+
+    if not kernel:
+        print(f"ERROR: empty kernel payload: {args.kernel}", file=sys.stderr)
         return 1
 
-    with open(args.kernel, "rb") as f:
-        payload = f.read()
+    img = pack(
+        kernel,
+        ramdisk,
+        second,
+        page_size=args.page_size,
+        kernel_addr=args.kernel_addr,
+        ramdisk_addr=args.ramdisk_addr,
+        second_addr=args.second_addr,
+        tags_addr=args.tags_addr,
+        cmdline=args.cmdline,
+        extra_cmdline=args.extra_cmdline,
+        name=args.name,
+        os_version=args.os_version,
+    )
 
-    kernel_size = len(payload)
+    if len(img) > BOOT_PARTITION_LIMIT:
+        print(
+            f"ERROR: boot image {len(img)} bytes exceeds the 16 MiB boot partition",
+            file=sys.stderr,
+        )
+        return 1
 
-    # Pack
-    img = pack_bootimg(payload, kernel_size)
+    # Re-parse the finished image so a wrong offset can never ship silently.
+    self_check(
+        img,
+        {
+            "kernel_size": len(kernel),
+            "kernel_addr": args.kernel_addr,
+            "ramdisk_size": len(ramdisk),
+            "ramdisk_addr": args.ramdisk_addr,
+            "second_size": len(second),
+            "second_addr": args.second_addr,
+            "tags_addr": args.tags_addr,
+            "page_size": args.page_size,
+            "header_version": HEADER_VERSION,
+            "os_version": args.os_version,
+            "name": args.name,
+            "cmdline": args.cmdline,
+        },
+    )
 
-    # Write output
     out_dir = os.path.dirname(args.out)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
     with open(args.out, "wb") as f:
         f.write(img)
 
-    # Summary
-    sha = compute_payload_sha256(payload)
-    print(f"boot.img generated")
-    print(f"  kernel_size : {kernel_size} bytes")
-    print(f"  kernel_addr : 0x{args.kernel_addr:08X}")
-    print(f"  ramdisk_addr: 0x{args.ramdisk_addr:08X}")
-    print(f"  tags_addr   : 0x{args.tags_addr:08X}")
-    print(f"  page_size   : {args.page_size}")
-    print(f"  header_size : {args.header_size}")
-    print(f"  payload SHA-256: {sha}")
-    print(f"  output      : {args.out}")
-
+    hdr = parse(img)
+    print("boot.img generated")
+    print(f"  total size   : {len(img)} bytes (limit {BOOT_PARTITION_LIMIT})")
+    print(f"  kernel       : {hdr['kernel_size']} bytes @ 0x{hdr['kernel_addr']:08X}")
+    print(f"  ramdisk      : {hdr['ramdisk_size']} bytes @ 0x{hdr['ramdisk_addr']:08X}")
+    print(f"  second       : {hdr['second_size']} bytes @ 0x{hdr['second_addr']:08X}")
+    print(f"  tags         : 0x{hdr['tags_addr']:08X}")
+    print(f"  page_size    : {hdr['page_size']}")
+    print(f"  header_ver   : {hdr['header_version']}")
+    print(f"  name         : {hdr['name']!r}")
+    print(f"  cmdline      : {hdr['cmdline']!r}")
+    print(f"  payload sha256: {hashlib.sha256(kernel).hexdigest()}")
+    print(f"  image sha256  : {hashlib.sha256(img).hexdigest()}")
+    print(f"  output       : {args.out}")
     return 0
 
 
