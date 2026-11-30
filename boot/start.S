@@ -66,9 +66,17 @@ bss_zero_done:
     // Initialize MMU + caches (identity map 0x0-0x7FFFFFFF).
     bl mmu_init
 
-    // Initialize GIC: QEMU virt GIC-400 at 0x08000000/0x08010000.
+    // Initialize GIC: QEMU virt GIC-400 at 0x08000000/0x08010000,
+// MT6795 GIC-400 at 0x10221000/0x10222000.
+#ifdef UART_QEMU
     mov x0, #0x08000000
     mov x1, #0x08010000
+#else
+    movz x0, #0x1022, lsl #16   // 0x10220000
+    movk x0, #0x1000            // 0x10221000 (GICD)
+    movz x1, #0x1022, lsl #16   // 0x10220000
+    movk x1, #0x2000            // 0x10222000 (GICC)
+#endif
     bl gic_set_base
     bl gic_init
 
@@ -85,6 +93,11 @@ bss_zero_done:
 
     // Timer self-test.
     bl timer_selftest
+
+    // Platform-specific init (eMMC, PMIC, etc. on MT6795).
+#ifdef UART_MT6795
+    bl platform_init
+#endif
 
     // ---- LED heartbeat bring-up (Phase 1 "Hello silicon") ----
     // Initialize LED GPIO for visible heartbeat debug output beyond UART.
