@@ -44,8 +44,13 @@ bss_zero_done:
     // Mask all exceptions while we bring up the basics.
     msr daifset, #0xf
 
-    // Initialize UART: QEMU virt PL011 at 0x09000000.
-    mov x0, #0x09000000
+    // Initialize UART: QEMU PL011 at 0x09000000, MT6795 UART0 at 0x11002000.
+#ifdef UART_QEMU
+    movz x0, #0x0900, lsl #16
+#else
+    movz x0, #0x1100, lsl #16   // 0x11000000
+    movk x0, #0x2000            // 0x11002000
+#endif
     bl uart_set_base
     mov x1, #1
     bl uart_init

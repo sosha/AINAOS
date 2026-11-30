@@ -8,6 +8,14 @@ CC            := $(CROSS_COMPILE)gcc
 LD            := $(CROSS_COMPILE)ld
 OBJCOPY       := $(CROSS_COMPILE)objcopy
 PYTHON        ?= python3
+PLATFORM      ?= qemu
+UART_QEMU := 1
+UART_MT6795 := 0
+
+ifneq ($(PLATFORM),qemu)
+    UART_QEMU := 0
+    UART_MT6795 := 1
+endif
 
 BUILD   := build
 TARGET  := $(BUILD)/ainaos.elf
@@ -18,6 +26,12 @@ RUNTIME_DIRS := boot kernel drivers fs user platform
 PAYLOAD_SRCS := $(shell find $(RUNTIME_DIRS) -type f \( -name '*.S' -o -name '*.s' \) 2>/dev/null)
 
 AARCH64_FLAGS := -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none
+ifeq ($(UART_QEMU),1)
+    AARCH64_FLAGS += -DUART_QEMU
+endif
+ifeq ($(UART_MT6795),1)
+    AARCH64_FLAGS += -DUART_MT6795
+endif
 
 .PHONY: all build qemu bootimg test size check check-no-c check-no-blobs clean help selftest
 

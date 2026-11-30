@@ -87,15 +87,17 @@ uart_init_done:
     ldp x2, x3, [sp], #16
     ret
 
-// uart_putc - w1 = character to send
+// uart_putc - w1 = character to send.
+// Writes to the data register at uart_base+0x00 (PL011 UARTDR and 16550 THR
+// are both at offset 0x00). uart_base / uart_is_pl011 are set by uart_set_base
+// so one call site works for QEMU PL011 at 0x09000000 and MT6795 UART0 at
+// 0x11002000.
 .global uart_putc
 .type uart_putc, @function
 uart_putc:
-    // QEMU virt PL011: write directly to UARTDR (0x09000000).
-    // No register-indirect lookup — avoids adrp mis‑targetting that reads
-    // from the wrong page (fault‑message strings) into .bss, causing the
-    // observed infinite 0x90 output loop (confirmed by rawtest2.elf).
-    movz x2, #0x0900, lsl #16   // x2 = 0x09000000 (UARTDR)
+    adrp x2, uart_base
+    add x2, x2, :lo12:uart_base
+    ldr x2, [x2]
     strb w1, [x2]
     ret
 
