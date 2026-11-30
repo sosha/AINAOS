@@ -8,10 +8,10 @@
 //   UARTFR   0x18  flag register: bit7 TXFF (TX FIFO full), bit5 TXFE (empty)
 //   UARTCR   0x30  control: bit0 UARTEN, bit8 TXE
 //
-// 16550 registers (existing path):
+// 16550 registers (MT6795 8250-compatible, 4-byte-aligned layout):
 //   THR      0x00  transmitter holding register
-//   LSR      0x05  line status: bit5 THRE
-//   IER      0x01, LCR 0x0C, FCR 0x08 etc.
+//   LSR      0x14  line status: bit5 THRE
+//   IER      0x04, LCR 0x0C, FCR 0x08, DLL 0x00, DLM 0x04
 
 .section .data
 .balign 8
@@ -92,13 +92,34 @@ uart_init_done:
 // are both at offset 0x00). uart_base / uart_is_pl011 are set by uart_set_base
 // so one call site works for QEMU PL011 at 0x09000000 and MT6795 UART0 at
 // 0x11002000.
+//
+// Transmit flow control (issue #79): on real hardware the UART has a finite
+// transmit FIFO; writing faster than the line drains silently drops bytes.
+// For the MT6795 16550 path we poll LSR bit 5 (THRE) before writing so the
+// FIFO never overflows. The QEMU PL011 path writes directly (its FIFO is
+// effectively unbounded in nographic mode).
 .global uart_putc
 .type uart_putc, @function
 uart_putc:
     adrp x2, uart_base
     add x2, x2, :lo12:uart_base
-    ldr x2, [x2]
+    ldr x2, [x2]                     // x2 = uart_base
+    cbz x2, uart_putc_done           // base not set yet: drop the char
+    adrp x1, uart_is_pl011
+    add x1, x1, :lo12:uart_is_pl011
+    ldr x1, [x1]                     // x1 = is_pl011 flag
+    cbz x1, path_16550               // 16550/MT6795 needs flow control
+    // QEMU PL011: write directly.
     strb w1, [x2]
+    b uart_putc_done
+path_16550:
+    // Poll LSR (offset 0x14, bit 5 = THRE) until TX holding reg is empty.
+1:
+    ldrb w0, [x2, #0x14]             // read LSR
+    tst w0, #0x20                     // test bit 5 = THRE
+    b.eq 1b                           // spin until THRE set
+    strb w1, [x2]                     // TX holding reg empty: write char
+uart_putc_done:
     ret
 
 // uart_puts - ...
