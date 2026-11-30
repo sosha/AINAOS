@@ -33,7 +33,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795
 endif
 
-.PHONY: all build qemu bootimg test size check check-no-c check-no-blobs clean help selftest
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -69,6 +69,10 @@ bootimg:
 	fi
 	@test -f $(FLAT) || { echo "No $(FLAT); run 'make' first."; exit 1; }
 	$(PYTHON) tools/mkbootimg.py --kernel $(FLAT) --out $(BUILD)/boot.img
+
+stage2:
+	@test -f tools/stage2.py || { echo "tools/stage2.py is not implemented yet (issue #12)."; exit 1; }
+	$(PYTHON) tools/stage2.py --out $(BUILD)/stage2.bin
 
 test: check
 	bash tests/toolchain/run.sh

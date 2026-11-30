@@ -94,6 +94,10 @@ bss_zero_done:
     // Timer self-test.
     bl timer_selftest
 
+    // Try to load stage-2 from cache partition.
+    bl load_stage2_from_cache
+    // If it returns, load failed → fall through to built-in payload
+
     // Platform-specific init (eMMC, PMIC, etc. on MT6795).
 #ifdef UART_MT6795
     bl platform_init
