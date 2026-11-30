@@ -52,7 +52,8 @@ movz x0, #0x1100, lsl #16   // 0x11000000
 movk x0, #0x2000// 0x11002000
 #endif
 bl uart_set_base
-mov x1, #1
+bl uart_calc_divisor        // x0 = CNTFRQ / (16 * 921600), not a hardcoded guess
+mov x1, x0
 bl uart_init
 
 // Announce ourselves immediately so we see output even if later init hangs.

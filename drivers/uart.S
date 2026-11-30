@@ -49,13 +49,32 @@ uart_set_base:
     str w3, [x2]
     ret
 
-// uart_init - x0 = base, x1 = baud divisor (DLL value for 16550; ignored for PL011).
+// uart_calc_divisor - compute the 16550/PL011 baud divisor from the system
+// counter frequency (CNTFRQ_EL0) instead of using a hardcoded guess.
+//   divisor = CNTFRQ_EL0 / (16 * BAUD)   with BAUD = 921600 (MT6795 console)
+// Returns x0 = divisor (or 0 if CNTFRQ is unavailable).
+.global uart_calc_divisor
+.type uart_calc_divisor, @function
+uart_calc_divisor:
+    adrp x4, g_timer_freq
+    add x4, x4, :lo12:g_timer_freq
+    ldr x4, [x4]                     // x4 = CNTFRQ_EL0 (Hz)
+    cbz x4, 1f
+    movz x5, #0x0E10, lsl #16        // 16 * 921600 = 14,745,600 = 0xE10000
+    udiv x0, x4, x5                  // x0 = CNTFRQ / (16 * BAUD)
+    cbnz x0, 2f                      // nonzero divisor: done
+1:
+    mov x0, #1                       // fallback
+2:
+    ret
+
+// uart_init - x0 = base, x1 = baud divisor (computed by uart_calc_divisor).
 .global uart_init
 .type uart_init, @function
 uart_init:
     stp x2, x3, [sp, #-16]!
-    mov x2, x0
-    mov x3, x1
+    mov x2, x0          // base address
+    mov x3, x1          // baud divisor (computed below)
     adrp x4, uart_is_pl011
     add x4, x4, :lo12:uart_is_pl011
     ldr x4, [x4]
