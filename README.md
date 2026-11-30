@@ -22,8 +22,8 @@ hard enough to be honest.
 | SoC | MediaTek MT6795 Helio X10 |
 | CPU | Octa-core 2.0 GHz Cortex-A53 (AArch64) |
 | GPU | PowerVR G6200 |
-| RAM | 3 GB (spec; **verify on device** — stock DTB says 488 MB, see `PLAN.md`) |
-| Memory | 64 GB (32 GB variants exist) |
+| RAM | 3 GB nominal — **verified on device 2026-11-30**: System RAM `0x40000000–0xEBFFFFFF`, `MemTotal` 2,775,776 kB (2.65 GiB usable). The 2 GB claim is wrong; see `PLAN.md` §1.2 and §3.5 |
+| Memory | 64 GB (32 GB variants exist) — this unit: 122,142,720 sectors = 62,537,072,640 B (~58.2 GiB) |
 | Camera | 24 MP, 5632 x 4224, OIS, PDAF, dual-LED flash |
 | Secondary Camera | 8 MP |
 | Sensors | Accelerometer, gyro, proximity, compass |
@@ -156,5 +156,7 @@ block per change, and every MMIO address needs a documented source.
 The frozen `blu-xl/` tree contains useful research but several errors that could
 cost a device. They are listed in `PLAN.md` §1.2 and `blu-xl/AGENTS.md`. In short:
 wrong scatter, wrong panel guess, wrong TWRP image, wrong readback length, and a
-RAM size that disagrees with the spec. The corrected versions live in
-`device/blu-pure-xl/` and `PLAN.md`.
+RAM size that disagrees with the spec: `blu-xl/README.md` says 2 GB, but the
+device reports 2,775,776 kB of usable RAM across `0x40000000–0xEBFFFFFF`, i.e.
+the 3 GB variant. The corrected versions live in `device/blu-pure-xl/`,
+`PLAN.md` and `docs/hardware/device-backup-manifest.txt`.

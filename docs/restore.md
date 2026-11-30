@@ -64,6 +64,13 @@ Two valid images:
 
 Prefer the first: it restores root and therefore the `dd`/backup workflow.
 
+Root tooling is in `backups/stock-20261130/root/`: **Magisk 20.4 (20400)**
+(`magisk`, `magiskboot`, `magiskinit`, `busybox`, `boot_patch.sh`,
+`util_functions.sh`, `addon.d.sh`) plus `mtk-su`, the MediaTek temporary-root
+tool found in `/data/local/tmp`. If a restored `boot.img` somehow boots without
+root, `mtk-su` is the fallback for this kernel, and Magisk can be re-applied to
+the stock image with `magiskboot` + `boot_patch.sh` from the same folder.
+
 On-device restore (only while Android with root is still running):
 
 ```bash

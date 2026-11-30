@@ -62,7 +62,7 @@ The first 12 weeks should produce the three artifacts promised in `pitch.md`:
 | Panel is `r63417_fhd_dsi_vdo` | LK and stock kernel contain only `gn_smd_s6e3ha0_wqhd`; the phone is 1440×2560 QHD AMOLED | **Fixed:** `lk_missing.txt` rewritten; target S6E3HA0 |
 | Readback length `0xE9000000` is "all 64GB" | That is ~3.9 GB. The partition table ends near `0xE8F800000` (~62.5 GB) | Compute the real eMMC size; dump in chunks or use `mtkclient rf` |
 | TWRP 2.8.6.0 (`d802`) is known-good | `d802` is LG G2 | Do not flash; test `twrp-3.1.0-0-x2xtreme.img` or build TWRP for this board |
-| RAM is 2 GB | Spec says 3 GB; DTB says 488 MB (placeholder) | Verify with `/proc/meminfo` and mtkclient |
+| RAM is 2 GB | **Resolved on device 2026-11-30:** `/proc/iomem` shows System RAM `0x40000000–0xEBFFFFFF` (2.69 GiB visible), which is past the 2 GiB boundary at `0xC0000000`; `MemTotal` is 2,775,776 kB (2.65 GiB usable). This is the **3 GB** variant. The "488 MB" DTB value is a placeholder | Corrected: 3 GB nominal, ~2.69 GiB visible to Linux; treat `0x40000000+` as DRAM, but only use memory confirmed free (see §2.5) |
 | `blu-xl` kernel source is the board source | Zip is `lcsh6795_lwt_cu`; stock kernel is `gionee6795_lwt_l1` and uses a panel driver absent from the zip | Treat as reference; find the exact tree or reverse the stock binary |
 | `AGENTS.md`: goal is mainline Linux + Alpine | Superseded | Archive; update instructions |
 | Blobs and IMEIs are safe to commit | `blu-xl/firmware`, `docs/reference/*.so`, `STUFF/vivo2027_specs.md` | Keep proprietary blobs and IMEIs out of git |
@@ -336,9 +336,19 @@ Proposed layout for v0.1–v0.3 (all physical, identity-mapped):
 | `0x44800000–0x47FFFFFF` | Reserved for CCCI/modem | **Discover actual range** |
 | `0x48000000–0x4FFFFFFF` | Framebuffer (single/double) | 1440×2560×4 ≈ 14.7 MB each |
 | `0x50000000–0x5FFFFFFF` | Userland / page cache | Later |
-| `0x60000000+` | Free / future | Verify actual RAM top |
+| `0x60000000+` | Free / future | RAM extends to `0xEBFFFFFF` (see below) |
 
-The exact top of RAM and the modem reservation must be discovered in Phase 0. Until then, stay below `0x48000000` and do not write above `0x44000000` except for the stage-2 archive.
+The RAM size is now known from the device (`/proc/iomem`, 2026-11-30):
+
+- `System RAM` `0x40000000–0xEBFFFFFF` — 2.69 GiB visible to Linux.
+- `System RAM` `0xF0200000–0xF1FBFFFF` — a further ~30 MiB above the reserved gap.
+- `MemTotal` 2,775,776 kB (2.65 GiB) — the rest is kernel/reserved overhead.
+- Nominal DRAM is 3 GB: the map extends past the 2 GiB boundary at `0xC0000000`.
+  MTK reserves the top of DRAM (modem, TEE, and the `0xEC000000–0xF01FFFFF` gap)
+  before Linux sees it.
+
+Until the exact modem/TEE carve-out is known, stay below `0x48000000` and do
+not write above `0x44000000` except for the stage-2 archive.
 
 **SMP:** start single-core. Use PSCI `CPU_ON` for secondaries; if it fails, use the `mt-boot` release address `0x40000200`. Secondary stacks at `0x40E00000`, `0x40D00000`, etc. Keep secondaries parked until the scheduler is ready.
 

@@ -50,6 +50,37 @@ root. Prefer `boot.img` above to keep root.
 | userdata (p18, ~55 GB) | user data; not needed to recover the boot chain |
 | rpmb (4 MB) | cannot be read without the RPMB key; not restorable by design |
 
+## Root tooling (from `/data/local/tmp` and `/data/adb/magisk`)
+
+The device was already rooted with **Magisk 20.4 (20400)**. `su` is a symlink to
+`/sbin/magisk`. Captured so the root workflow can be reproduced if `boot.img`
+is replaced:
+
+| sha256 | bytes | file | source |
+|---|---|---|---|
+| 328632e853ff6427af9f35cb83a91d9e960f35d01188ee66d46ae9c7ce7c7827 | 65144 | mtk-su | `/data/local/tmp/mtk-su` — MediaTek temp-root tool (CVE-2020-0069 class), for kernels where it still works |
+| d2a883752701d0a47c08b5c6605f8d69188cdaa4069691dd308c8bf481c4eb92 | 153960 | magisk | `/sbin/magisk` (also `/data/adb/magisk/magisk`) |
+| 68b4a73db631e987ae8a34af1f0ffc0cf76ce3e63e55af8df87e21fa22229216 | 303160 | magiskboot | `/data/adb/magisk/magiskboot` |
+| a5a15a12f8b4f2e1669b081ed64bb4b94571685049fc0febc2beb6c992013909 | 353736 | magiskinit | `/data/adb/magisk/magiskinit` |
+| eca74459d426174620d38370ab8573e2a682a1f64fb79f2948f31f55671476f4 | 1443916 | busybox | `/data/adb/magisk/busybox` |
+| ffa6054267c74eb357347f3c74a20196429b9ae83919aaa835ace9bb5cb80729 | 3367 | addon.d.sh | `/data/adb/magisk/addon.d.sh` |
+| 1827cb04206ede30271124cd656ca2cddbc88dffe9e51279b1ec66f4074451d4 | 4884 | boot_patch.sh | `/data/adb/magisk/boot_patch.sh` |
+| a98149dbc3dd561da70a84b5961743858d0dcd5939ada4fce2f2df4959d78258 | 20585 | util_functions.sh | `/data/adb/magisk/util_functions.sh` |
+| b86014a01e6ee710d6ae350cfc14325568810e8713b20a9dde1c59aa5568c74b | 18 | MAGISK_VERSION.txt | output of `magisk -v` / `-V` |
+
+Stored in `backups/stock-20261130/root/`. MD5 matches device↔PC for all nine.
+
+## Verified hardware facts (2026-11-30)
+
+| Fact | Value | Source |
+|---|---|---|
+| RAM | 3 GB nominal; System RAM `0x40000000–0xEBFFFFFF` (2.69 GiB) + `0xF0200000–0xF1FBFFFF`; `MemTotal` 2,775,776 kB (2.65 GiB) | `/proc/iomem`, `/proc/meminfo` |
+| eMMC | 122,142,720 sectors = 62,537,072,640 B (~58.2 GiB) | `/proc/partitions` |
+| SoC / build | mt6795, `BLU/BLU_PURE_XL/BLU_PURE_XL:5.1/P0010UU/1442407219:user/release-keys` | `getprop` |
+| Panel | S6E3HA0 QHD 1440×2560 (`lcm=1-gn_smd_s6e3ha0_wqhd`) | `/proc/cmdline` |
+| Touch | `mtk-tpd`, ABS_X 0..1440, ABS_Y 0..2560, 10 slots | `getevent -pl` |
+| Console | `ttyMT0` = UART0 `0x11002000` @ 921600 8N1 | `/proc/cmdline` |
+
 ## Preloader location
 
 There is no `preloader` entry in the GPT. On this platform it is stored inside

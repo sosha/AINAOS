@@ -124,6 +124,16 @@ the gaps that the first one missed:
   record) and `md/NVRAM/CALIBRAT/*`.
 - `system`, `cache`, `userdata` and `rpmb` are intentionally excluded; see
   `docs/hardware/device-backup-manifest.txt` for why.
+- **Root tooling**: the device is rooted with Magisk 20.4 (20400) and also
+  carries `mtk-su` (65,144 B) in `/data/local/tmp`. `mtk-su`, `magisk`,
+  `magiskboot`, `magiskinit`, `busybox` and the Magisk scripts were copied to
+  `backups/stock-20261130/root/`; MD5 matches device↔PC for all nine files.
+- **RAM settled**: `/proc/iomem` reports System RAM
+  `0x40000000–0xEBFFFFFF` (2.69 GiB) plus `0xF0200000–0xF1FBFFFF`, and
+  `MemTotal` is 2,775,776 kB (2.65 GiB). The map extends past the 2 GiB
+  boundary at `0xC0000000`, so this is the **3 GB** variant. The "RAM is 2 GB"
+  claim in `blu-xl/README.md` is wrong; `PLAN.md` §1.2 and §3.5 and `README.md`
+  are corrected.
 - Manifest: `docs/hardware/device-backup-manifest.txt` (tracked) and
   `backups/stock-20261130/MANIFEST.sha256` (`sha256sum -c` compatible).
 - Runbook: `docs/restore.md`.
