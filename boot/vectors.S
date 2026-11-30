@@ -33,7 +33,7 @@ __vectors_start:
 __vectors_start2:
     b panic                       // slot 0: sync (SP0)  → panic
     .balign 128
-    b panic                       // slot 1: IRQ   (SP0) → panic
+    b irq_handler                 // slot 1: IRQ   (SP0) → IRQ dispatcher
     .balign 128
     b panic                       // slot 2: FIQ   (SP0) → panic
     .balign 128

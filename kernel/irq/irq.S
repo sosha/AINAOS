@@ -20,6 +20,21 @@ irq_handler:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
 
+    // Save the interrupted context (caller-saved x0-x18). Every helper we
+    // call below (gic_ack, gic_eoi, task_yield, uart_puthex) clobbers these,
+    // so without saving them the interrupted task would resume with garbage
+    // registers (issue #77).
+    stp x0, x1, [sp, #-16]!
+    stp x2, x3, [sp, #-16]!
+    stp x4, x5, [sp, #-16]!
+    stp x6, x7, [sp, #-16]!
+    stp x8, x9, [sp, #-16]!
+    stp x10, x11, [sp, #-16]!
+    stp x12, x13, [sp, #-16]!
+    stp x14, x15, [sp, #-16]!
+    stp x16, x17, [sp, #-16]!
+    str x18, [sp, #-16]!
+
     // Acknowledge: call gic_ack() → x0 = interrupt ID
     bl gic_ack
     mov x10, x0                       // save IRQ ID
@@ -55,5 +70,16 @@ irq_done:
     ldr x0, [x0]
     bl uart_puthex
 
+    // Restore the interrupted context (reverse of the entry saves).
+    ldr x18, [sp], #16
+    ldp x16, x17, [sp], #16
+    ldp x14, x15, [sp], #16
+    ldp x12, x13, [sp], #16
+    ldp x10, x11, [sp], #16
+    ldp x8, x9, [sp], #16
+    ldp x6, x7, [sp], #16
+    ldp x4, x5, [sp], #16
+    ldp x2, x3, [sp], #16
+    ldp x0, x1, [sp], #16
     ldp x29, x30, [sp], #16
     eret
