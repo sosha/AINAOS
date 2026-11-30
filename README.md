@@ -160,3 +160,15 @@ RAM size that disagrees with the spec: `blu-xl/README.md` says 2 GB, but the
 device reports 2,775,776 kB of usable RAM across `0x40000000–0xEBFFFFFF`, i.e.
 the 3 GB variant. The corrected versions live in `device/blu-pure-xl/`,
 `PLAN.md` and `docs/hardware/device-backup-manifest.txt`.
+
+## Environment notes
+
+- **GitHub CLI / `gh` and credential helpers are Windows-only in this setup.** The
+  WSL Ubuntu 22.04 shell has no GitHub token or SSH key, and
+  `credential.helper=libsecret` is broken there (`git: 'credential-libsecret'
+  is not a git command`). Do all `git push` / `gh` work from Windows
+  (`git -C D:\Documents\AINAOS ...`), never from WSL.
+- **Platform tools** (adb/fastboot) live at
+  `C:\Program Files\platform-tools\` on Windows (also mirrored under
+  `STUFF/TOOLS/platform-tools-latest-windows/platform-tools/`). The device
+  serial is `FAQCJZGYSGQW6HEA`.
