@@ -47,3 +47,72 @@ Format:
 - [ ] `/proc/cmdline`, `/proc/meminfo`, `/proc/device-tree`, `dmesg`
 - [ ] `getevent -l` touch identification
 - [ ] restore test: stock boot.img → Android boots
+
+## 2026-11-30 — Device online: rooted, full safety backup verified
+
+- Device: BLU Pure XL, serial `<redacted>`, stock build
+  `BLU/BLU_PURE_XL/BLU_PURE_XL:5.1/P0010UU/1442407219:user/release-keys`, mt6795.
+- Access: USB ADB (VID 271D / Gionee). Device is rooted via **Magisk**
+  (`su -> ./magisk`, `context=u:r:magisk:s0`), so full partition readback works.
+- Method: `adb shell su -c 'dd if=/dev/block/platform/mtk-msdc.0/by-name/<p>
+  of=/sdcard/ainaos-backup/<p>.img bs=4096'` then `adb pull`. Read-only; nothing
+  was written to any critical area.
+- Integrity: MD5 identical device↔PC for all 16 partitions. NVRAM second copy
+  SHA-256 identical. SHA-256 recorded below.
+- Backups: `backups/stock-20261130/` (git-ignored via `/backups/`) plus a second
+  copy of nvram/protect1/protect2/seccfg in `%USERPROFILE%\AINAOS-nvram-second-copy\`.
+- **No flash performed. Boot chain (BROM → preloader → LK) untouched.**
+
+| Partition | Bytes | SHA-256 |
+|---|---|---|
+| proinfo | 3145728 | e15d3df7133fe35716b713ddab6d3f2acdaff172ac82912c329e2f1eb9296196 |
+| nvram | 5242880 | 458decd56bb91835b4802b4fa01b8486853758e264ffffc7fc227fd86c2d8e24 |
+| protect1 | 10485760 | ce671cd601b3d4ed06ac462cd74ae21911df4d8f835028ce70abcf4804a4bcd4 |
+| protect2 | 10485760 | 0155a3cdca4398e3ca52d95a9169462b206b933fcda21ae9bedbb98c1319063a |
+| seccfg | 262144 | 8a39d2abd3999ab73c34db2476849cddf303ce389b35826850f9a700589b4a90 |
+| lk | 393216 | 1e336dcbdf2a9f9bd15c3766e8d7d4d0f9f95fd9813b2b19d83036ef7a580cc6 |
+| boot | 16777216 | cf2b71c189bdff37da6a46dc9f115481b950142946069fe3f292627e8b2e47e4 |
+| recovery | 16777216 | 76023e073bf5266e3b3edf83094154317f971f46f65f96528e5fc1477d727aab |
+| secro | 6291456 | a01c6c6cf2f98f87644509cd7fc796df79f49b2f49ad2d0ce40ac41d772ed7ce |
+| para | 524288 | d482f77e3f4f35298d6e30a03de2ca566b047769a733185ad35d8393b4ef3282 |
+| logo | 8388608 | dbef688215262b8448376b75e92bff59d62f5a22712cb4f96b5a9d1401d9e03f |
+| frp | 1048576 | ba05940669a37332ac6a826ec41ede495183ac3e8f5c22e912f32e4976b9d689 |
+| expdb | 10485760 | 64387547180dce694850e527c25ad1bcf10cecc0c7a5cbaf7a960c47166400c8 |
+| tee1 | 5242880 | 46b1afd797b82c99518c6ab6f25f160117879153789febf8cc418215c55b7b5f |
+| tee2 | 12976128 | a704b2773547a8ebdb003f88d308a00572fdf44a2582348469825a72d3040e90 |
+| flashinfo | 16777216 | 9b9477c846a9e36cec0c110198133b932f47b34688261906712d91853b7a2064 |
+
+Live facts captured from the running stock system:
+
+- `/proc/cmdline`: `console=tty0 console=ttyMT0,921600n1 root=/dev/ram
+  vmalloc=496M slub_max_order=0 slub_debug=O androidboot.hardware=mt6795
+  bootopt=64S3,32N2,64N2 lcm=1-gn_smd_s6e3ha0_wqhd fps=5886 vram=67108864
+  sbc_flag=0 printk.disable_uart=1 ... androidboot.serialno=<redacted>
+  androidboot.bootreason=power_key gpt=1`
+  - **Correction:** the boot console is `ttyMT0` (UART0 `0x11002000`) at 921600
+    8N1, not `ttyMT3`. UART0 is therefore the primary hardware debug candidate
+    for the payload; keep UART3 `0x11005000` as a fallback.
+  - `lcm=1-gn_smd_s6e3ha0_wqhd` confirms the S6E3HA0 QHD panel (1440×2560).
+  - `vram=67108864` (64 MiB), `fps=5886`, `printk.disable_uart=1`.
+- `MemTotal` = 2,775,776 kB (~2.65 GiB usable of the nominal 3 GB).
+- eMMC `mmcblk0` = 122,142,720 × 512 B = 62,537,072,640 B (~58.2 GiB).
+- Touch: `mtk-tpd` on `/dev/input/event4`; ABS_X 0..1440, ABS_Y 0..2560,
+  tracking IDs 0..10 — confirms 1440×2560 and 10-point multitouch.
+- Other input nodes: `fpc1020` (fingerprint), `gn-focus-key`, `gn_hall_key`
+  (hall sensor), `ACCDET` (headset).
+- i2c buses: bus0 {0x18,0x22,0x28,0x38,0x48,0x60,0x6c,0x6d,0x7f},
+  bus1 {0x68,0x75}, bus2 {0x20,0x6b,0x7f}, bus3 {0x28,0x34,0x3a},
+  bus4 {0x10 = AK4375 codec}.
+- Live partition map matches `PLAN.md` §2.4 exactly (nvram=p2, boot=p7 16 MiB,
+  recovery=p8, system=p16, cache=p17, userdata=p18).
+
+Next:
+
+- Reboot the host to clear a stale WSL `ext4.vhdx` lock (`ERROR_SHARING_VIOLATION`,
+  held by `vmmemWSL`, not killable without admin). Then `make build` in WSL.
+- Build `boot.img` with `tools/mkbootimg.py` using the stock header contract
+  (kernel @ `0x40080000`, ramdisk @ `0x44000000`, tags @ `0x4E000000`, page 2048).
+- Point the hardware UART driver at UART0 `0x11002000` @ 921600 and add an LED
+  heartbeat for the no-console case.
+- Enter fastboot (LK `DOWNLOAD_BOOT`), flash **boot only**, and keep the stock
+  `boot.img` + `recovery` for restore. Restore test still pending.

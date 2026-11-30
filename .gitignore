@@ -31,3 +31,6 @@ STUFF/*
 
 # Local QEMU capture
 qemu_out.txt
+
+# Device backups (NVRAM/IMEI/partition dumps) — never commit
+/backups/
