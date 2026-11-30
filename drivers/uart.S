@@ -117,16 +117,19 @@ uart_puts:
     ldp x19, x30, [sp], #16
     ret
 
-// uart_puthex - x0 = value, prints 8 hex digits, no newline.
+// uart_puthex - x0 = value, prints 16 hex digits (full 64-bit), MSB first.
+// NOTE: uart_putc clobbers x2, so keep the value/count in callee-saved regs.
 .global uart_puthex
 .type uart_puthex, @function
 uart_puthex:
-    stp x29, x30, [sp, #-16]!    // save x30 (bl uart_putc clobbers it)
-    stp x2, x3, [sp, #-16]!
-    mov x2, x0
-    mov x3, #8
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0                      // value
+    mov x20, #60                     // shift: 60, 56, ..., 0 (MSB first)
 hex_loop:
-    and w4, w2, #0xf
+    lsr x4, x19, x20
+    and w4, w4, #0xf
     add w4, w4, #0x30
     cmp w4, #0x3a
     blt hex_store
@@ -134,12 +137,9 @@ hex_loop:
 hex_store:
     mov w1, w4
     bl uart_putc
-    lsr w2, w2, #4
-    subs x3, x3, #1
-    cbz x3, hex_done
-    b hex_loop
-hex_done:
-    ldp x2, x3, [sp], #16
+    subs x20, x20, #4
+    b.ge hex_loop
+    ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
 

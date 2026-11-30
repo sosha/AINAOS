@@ -10,6 +10,19 @@ _start:
     adr x1, __stack_top
     mov sp, x1
 
+    // Zero .bss. The linker marks it NOLOAD, so the loader may leave it
+    // uninitialized (LK does on hardware). Do this before any .bss use.
+    adrp x1, __bss_start
+    add x1, x1, :lo12:__bss_start
+    adrp x2, __bss_end
+    add x2, x2, :lo12:__bss_end
+bss_zero_loop:
+    cmp x1, x2
+    b.hs bss_zero_done
+    str xzr, [x1], #8
+    b bss_zero_loop
+bss_zero_done:
+
     // Set exception vector base (VBAR_EL1/EL2) to the vector table at 0x40080000+0x800.
     mrs x0, CurrentEL
     lsr x0, x0, #2

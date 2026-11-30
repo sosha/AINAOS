@@ -15,6 +15,10 @@
 # Build output
 /build/
 
+# Python tooling caches
+__pycache__/
+*.pyc
+
 # Local-only firmware and ROM extracts.
 # Hashes and extraction scripts may be committed; the blobs may not.
 # blu-xl/ is a submodule, so Git never looks inside it from this repo.

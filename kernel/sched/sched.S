@@ -135,34 +135,26 @@ mark_ready:
     add x11, x11, #1
     str x11, [x10]
 
-    // 2-task alternation: current=0->next=1, current=1->next=2, current=2->next=1, other->next=1
-    cbz x0, 2f                       // if current == 0
+    // 2-task alternation: 0 -> 1, 1 -> 2, anything else -> 1.
+    // (Task 0 is the boot/idle task; it hands off to task 1 once and then
+    // stays IDLE, so the steady state alternates 1 <-> 2.)
+    mov x4, #1
     cmp x0, #1
-    beq 3f                           // if current == 1
-    // current is 2 or other, next = 1
-    mov x4, #1
-    b 4f
-2:
-    // current == 0, next = 1
-    mov x4, #1
-3:
-    // current == 1, next = 2
+    b.ne 4f
+    mov x4, #2
 4:
     // Publish new current task id.
     adrp x8, g_current_task
     add x8, x8, :lo12:g_current_task
     str x4, [x8]
-    // Mark next RUNNING.
-    // Get next TCB base: offset from g_tcb_array
-    // next task id in x4 (1 or 2), TCB_SIZE = 160
+
+    // Get the next TCB base: 160 * next id (next is always 1 or 2).
     cmp x4, #1
     beq 5f
-    // next is task 2, offset = 320 (2 * 160)
-    add x6, x1, #320                 // x6 = g_tcb_array + 320
+    add x6, x1, #320                 // next = 2: g_tcb_array + 2*160
     b 6f
 5:
-    // next is task 1, offset = 160 (1 * 160)
-    add x6, x1, #160                 // x6 = g_tcb_array + 160
+    add x6, x1, #160                 // next = 1: g_tcb_array + 1*160
 6:
     // Mark next task as RUNNING.
     mov w7, #ST_RUNNING
@@ -369,7 +361,7 @@ sched_init:
     // Task 0: state RUNNING, id 0, stack/entry filled on first yield.
     mov w1, #ST_RUNNING
     str w1, [x0, #TCB_STATE]
-    str xzr, [x0, #TCB_TASK_ID]
+    str wzr, [x0, #TCB_TASK_ID]      // 4-byte: must not overlap state at +140
 
     adrp x1, g_task_count
     add x1, x1, :lo12:g_task_count

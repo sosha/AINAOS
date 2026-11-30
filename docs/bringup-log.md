@@ -159,6 +159,30 @@ flashed; this only proves the restore path exists.
 Fastboot is therefore a valid restore channel. LK took ~15 s to enumerate, so
 scripts must poll rather than assume instant presence.
 
+### First QEMU boot — five real bugs, scheduler now alternates
+
+The stage-1 payload ran to completion in QEMU for the first time and printed
+`T1 T2 T1 T2 …` (10,985 of each in 4 s). Getting there required fixing five
+defects that only a real run could expose. No hardware was touched.
+
+| # | Symptom | Root cause | Fix |
+|---|---|---|---|
+| 1 | Boot stopped after the banner | `led_heartbeat` ended in `b 1b` (infinite loop) and `_start` called it with `bl` before `sched_init` | `led_heartbeat` is now a bounded busy-wait that returns; blinking belongs in the timer IRQ |
+| 2 | Timer self-test printed 32 zeros | `uart_puthex` kept its value in `x2`, which `uart_putc` clobbers (`movz x2, #0x0900`), and printed LSB-first | value/count now live in callee-saved `x19`/`x20`; digits print MSB-first, 16 digits |
+| 3 | `.bss` undefined on hardware | linker marks `.bss` `NOLOAD`, so LK leaves it uninitialized | `_start` zeroes `__bss_start..__bss_end` before any `.bss` use |
+| 4 | `T2` once, then hang | `sched_init` used `str xzr, [x0, #TCB_TASK_ID]` — an 8-byte store at +136 that overwrote the 4-byte `state` field at +140 | `str wzr` (4-byte) at +136 |
+| 5 | Alternation never switched back to 1 | `task_yield`'s `next = current == 1 ? 2 : 1` block had no `mov x4, #2` (label fall-through) | rewritten as `mov x4, #1; cmp x0, #1; b.ne 4f; mov x4, #2` |
+
+Bug 4 was the subtle one: after `sched_init` zeroed the state, `task_create` saw
+slot 0 as free, so task1 got TCB[0] and task2 got TCB[1]. The first yield then
+"switched to task 1" — which was really task 2 — printing `T2`, and the next
+switch restored TCB[1] (main's `park_main`, parked in `wfi`) and hung. The fix
+makes task 0 stay `RUNNING` (then `IDLE` after its one handoff), so task1=TCB[1],
+task2=TCB[2], and the steady state alternates 1↔2.
+
+Timer, once the hex printer was fixed: `CNTFRQ_EL0 = 0x03B9ACA0` (62.5 MHz),
+`udelay(1 ms)` measured ~1.14 ms — correct within polling granularity.
+
 Next:
 
 - Reboot the host to clear a stale WSL `ext4.vhdx` lock (`ERROR_SHARING_VIOLATION`,

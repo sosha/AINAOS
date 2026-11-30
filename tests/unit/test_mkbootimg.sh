@@ -43,7 +43,8 @@ for name, (off, want) in checks.items():
     assert got == want, f"{name}: header has 0x{got:X}, expected 0x{want:X}"
 
 assert img[48:58] == b"1442407219", img[48:58]
-assert img[64:64 + 24] == b"bootopt=64S3,32N2,64N2", img[64:88]
+cmdline = b"bootopt=64S3,32N2,64N2"
+assert img[64:64 + len(cmdline)] == cmdline, img[64:64 + len(cmdline)]
 assert img[2048:2048 + 4096] == b"K" * 4096, "kernel not at page 1"
 print("mkbootimg header layout OK")
 PY
