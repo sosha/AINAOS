@@ -1,12 +1,6 @@
 // boot/stage2.S — Minimal stage-2 payload loaded from cache partition.
-// Self-contained: uses its own UART globals and stack. Assumes stage-1
-// initialised MMU/GIC/timer before jumping here.
-
-    .text
-    .align 4
-    .global stage2_entry
-    .type stage2_entry, @function
-
+// Self-contained: writes 'H', 'I' via UART then loops forever.
+// Entry is stage2_entry to avoid clashing with stage-1's _start.
 stage2_entry:
     // Stack
     adr x1, __stage2_stack_top

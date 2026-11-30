@@ -11,8 +11,10 @@ SECTIONS
 {
     . = 0x40080000;
 
-    .text : {
+    .text.boot : {
         KEEP(*(.text.boot))
+    }
+    .text : {
         *(.text*)
     }
 

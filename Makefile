@@ -24,6 +24,8 @@ LDS     := boot/linker.ld
 
 RUNTIME_DIRS := boot kernel drivers fs user platform
 PAYLOAD_SRCS := $(shell find $(RUNTIME_DIRS) -type f \( -name '*.S' -o -name '*.s' \) 2>/dev/null)
+# Ensure start.S (entry point) is linked first so the flat binary starts at _start, not panic
+PAYLOAD_SRCS := boot/start.S $(sort $(filter-out boot/start.S,$(PAYLOAD_SRCS)))
 
 AARCH64_FLAGS := -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none
 ifeq ($(UART_QEMU),1)
