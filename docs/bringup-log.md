@@ -142,6 +142,23 @@ Important consequence recorded there: the current `boot.img` is
 Magisk-patched, so flashing replaces the only source of `su`. The on-device
 `dd` restore path dies with it. **Prove fastboot works before the first flash.**
 
+### Fastboot pre-flight — PASS (2026-11-30)
+
+Run before any flash, while Magisk root is still available. Nothing was
+flashed; this only proves the restore path exists.
+
+- `adb reboot bootloader` → `fastboot devices` listed `FAQCJZGYSGQW6HEA`
+  on the third poll (~15 s).
+- `fastboot getvar product` → `GIONEE6795_LWT_L1` — matches the
+  `preloader_gionee6795_lwt_l1.bin` name and confirms the board.
+- `fastboot getvar version` → `0.5`.
+- `fastboot reboot` → Android booted in ~40 s; `su -c id` still returns
+  `uid=0(root) context=u:r:magisk:s0`; fingerprint unchanged
+  (`BLU/BLU_PURE_XL/BLU_PURE_XL:5.1/P0010UU/1442407219:user/release-keys`).
+
+Fastboot is therefore a valid restore channel. LK took ~15 s to enumerate, so
+scripts must poll rather than assume instant presence.
+
 Next:
 
 - Reboot the host to clear a stale WSL `ext4.vhdx` lock (`ERROR_SHARING_VIOLATION`,

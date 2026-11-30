@@ -23,6 +23,11 @@ fastboot devices          # must list the serial
 fastboot reboot           # back to Android, root still intact
 ```
 
+**Status: verified 2026-11-30.** `fastboot devices` listed the device after
+~15 s (LK is slow to enumerate — poll, don't assume), `getvar product`
+returned `GIONEE6795_LWT_L1`, and `fastboot reboot` came back to Android with
+root intact. See `docs/bringup-log.md`.
+
 If `fastboot devices` is empty, do **not** flash anything until an alternative
 (BROM/mtkclient) is confirmed.
 
