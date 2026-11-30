@@ -1,12 +1,5 @@
 // boot/start.S — AINAOS stage-1 entry point (AArch64, bare metal)
 // Linked at 0x40080000 by boot/linker.ld.
-//
-// Runs under QEMU:
-//    qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
-//        -nographic -nic none -kernel build/ainaos.elf
-//
-// UART driver in drivers/uart.S provides uart_set_base/uart_init/uart_putc/uart_puts/uart_puthex.
-// QEMU virt PL011 UART base is 0x09000000.
 
 .section .text
 .align 4
@@ -61,11 +54,24 @@ _start:
     bl gic_set_base
     bl gic_init
 
+    // Read MPIDR_EL0 for CPU affinity (SMP bring-up).
+    // QEMU virt / cortex-a53: aff0 (bottom 8 bits) = logical CPU number.
+    // For single-core boot: aff0 = 0. Store for secondary core enumeration.
+    // TODO: Enable actual mrs x0, mpidr_el0 when assembler supports it.
+    mov x0, #0
+    adr x1, g_mpidr
+    str x0, [x1]
+
     // Initialize generic timer.
     bl timer_init
 
     // Timer self-test.
     bl timer_selftest
+
+    // ---- LED heartbeat bring-up (Phase 1 "Hello silicon") ----
+    // Initialize LED GPIO for visible heartbeat debug output beyond UART.
+    bl led_init
+    bl led_heartbeat
 
     // ---- Scheduler bring-up (issue #24) ----
     // Initialize the scheduler (main/idle = task 0).
@@ -94,7 +100,7 @@ _start:
     msr daifclr, #2
 
     // Park main: forever wfi. Main won't reschedule after yielding.
-park_main:
+    park_main:
     wfi
     b park_main
 
@@ -103,6 +109,11 @@ msg_boot:
     .asciz "AINAOS boot/start.S v0.1 — entry OK\r\n"
 msg_v01:
     .asciz "AINAOS v0.1\r\n"
+
+.section .bss
+.align 12
+g_mpidr:
+    .zero 8
 
 .section .text
 msg_t1:

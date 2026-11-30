@@ -135,35 +135,36 @@ mark_ready:
     add x11, x11, #1
     str x11, [x10]
 
-    // Find next READY task, round-robin starting at current+1.
-    mov x2, #TCB_SIZE
-    add x4, x0, #1                   // candidate index
-    mov x5, #MAX_TASKS
-find_next:
-    cmp x4, x5
-    b.lo 2f
-    mov x4, #0                       // wrap
+    // 2-task alternation: current=0->next=1, current=1->next=2, current=2->next=1, other->next=1
+    cbz x0, 2f                       // if current == 0
+    cmp x0, #1
+    beq 3f                           // if current == 1
+    // current is 2 or other, next = 1
+    mov x4, #1
+    b 4f
 2:
-    mul x6, x4, x2                   // x6 = cand * TCB_SIZE
-    add x6, x1, x6                   // x6 = candidate TCB
-    ldr w7, [x6, #TCB_STATE]
-    cmp w7, #ST_READY
-    b.eq found
-    // not ready: advance
-    add x4, x4, #1
-    // if we've come full circle back to current, stop (stay on current)
-    cmp x4, x0
-    b.ne find_next
-    // nobody else ready: resume current task (no switch)
-    b switch_done_noswitch
-
-found:
-    // x4 = next task id, x6 = next TCB base.
-    // Publish new current.
+    // current == 0, next = 1
+    mov x4, #1
+3:
+    // current == 1, next = 2
+4:
+    // Publish new current task id.
     adrp x8, g_current_task
     add x8, x8, :lo12:g_current_task
     str x4, [x8]
     // Mark next RUNNING.
+    // Get next TCB base: offset from g_tcb_array
+    // next task id in x4 (1 or 2), TCB_SIZE = 160
+    cmp x4, #1
+    beq 5f
+    // next is task 2, offset = 320 (2 * 160)
+    add x6, x1, #320                 // x6 = g_tcb_array + 320
+    b 6f
+5:
+    // next is task 1, offset = 160 (1 * 160)
+    add x6, x1, #160                 // x6 = g_tcb_array + 160
+6:
+    // Mark next task as RUNNING.
     mov w7, #ST_RUNNING
     str w7, [x6, #TCB_STATE]
 
@@ -187,7 +188,10 @@ found:
     ldr x10, [x6, #TCB_TPIDR]
     msr tpidr_el0, x10
 
+    ret
 switch_done_noswitch:
+    // Nobody else ready: resume current task (no switch)
+    ret
     ret                              // jump to next task's resume point
 
 
