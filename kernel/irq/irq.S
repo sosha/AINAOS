@@ -60,6 +60,14 @@ irq_timer_tick:
     // For now the scheduler is a single-task stub (task_yield is a no-op);
     // this is the integration point once context switching lands.
     bl task_yield
+
+    // Re-arm the timer for the next periodic tick. The generic timer is
+    // level-sensitive: once it fires the condition stays asserted until a
+    // future compare value is programmed. Without reloading CNTP_TVAL_EL0
+    // the GIC re-asserts immediately after EOI, producing an interrupt
+    // storm (issue #78). timer_rearm computes freq/TIMER_HZ and reloads.
+    bl timer_rearm
+
     mov x0, x10
     bl gic_eoi
 

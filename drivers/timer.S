@@ -52,8 +52,8 @@ timer_default_freq:
 
 timer_start:
     // Program CNTP_TVAL_EL0 = 0 (reload value; first fire after wrap).
-    mov x0, #0
-    msr cntp_tval_el0, x0
+    // Replaced with timer_rearm to set proper periodic reload value.
+    bl timer_rearm
 
     // Enable CNTP_CTL_EL0 (bit 0 = ENABLE).
     mov x0, #1
@@ -112,6 +112,27 @@ udelay:
     mrs x5, cntpct_el0
     cmp x5, x4
     b.lo 1b
+    ret
+
+// timer_rearm — reload CNTP_TVAL_EL0 for the next periodic tick.
+// The generic timer is level-sensitive: once it fires, the condition stays
+// asserted until a future compare value is programmed. Reloading TVAL here
+// keeps the tick periodic (100 Hz) instead of storming (issue #78).
+//   reload = CNTFRQ / TIMER_HZ
+.global timer_rearm
+.type timer_rearm, @function
+timer_rearm:
+    adrp x9, g_timer_freq
+    add x9, x9, :lo12:g_timer_freq
+    ldr x1, [x9]                      // x1 = freq (Hz)
+    cbz x1, 1f
+    mov x2, #100                     // TIMER_HZ = 100 Hz
+    udiv x3, x1, x2                  // reload = freq / 100
+    msr cntp_tval_el0, x3
+    ret
+1:
+    mov x3, #0
+    msr cntp_tval_el0, x3
     ret
 
 // msleep — busy-wait x0 milliseconds.
