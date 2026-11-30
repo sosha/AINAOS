@@ -106,12 +106,38 @@ Live facts captured from the running stock system:
 - Live partition map matches `PLAN.md` §2.4 exactly (nvram=p2, boot=p7 16 MiB,
   recovery=p8, system=p16, cache=p17, userdata=p18).
 
+### Backup completeness pass
+
+A first pass covered the 16 GPT partitions needed to boot. A second pass closed
+the gaps that the first one missed:
+
+- **GPT itself**: `pgpt.img` (MBR + header + 32 entries, 17,408 B) and
+  `sgpt.img` (backup entries + header, 16,896 B). `EFI PART` and the `0x55AA`
+  MBR signature verified.
+- **eMMC boot partitions**: `boot0.img` and `boot1.img` (4 MiB each). There is
+  no `preloader` entry in the GPT; the preloader lives in `boot0` at offset
+  2560 and matches `reference/firmware/preloader_gionee6795_lwt_l1.bin`
+  (payload after its 512-byte `FILE_INFO` header) byte-for-byte until one
+  build-string byte near the end. `boot1` is empty.
+- **`/data/nvram`** (2.2 MiB, `data-nvram.tar.gz`): MTK radio data that is not
+  in the `nvram` partition, including `md/NVRAM/NVD_IMEI/MP0B_001` (the IMEI
+  record) and `md/NVRAM/CALIBRAT/*`.
+- `system`, `cache`, `userdata` and `rpmb` are intentionally excluded; see
+  `docs/hardware/device-backup-manifest.txt` for why.
+- Manifest: `docs/hardware/device-backup-manifest.txt` (tracked) and
+  `backups/stock-20261130/MANIFEST.sha256` (`sha256sum -c` compatible).
+- Runbook: `docs/restore.md`.
+
+Important consequence recorded there: the current `boot.img` is
+Magisk-patched, so flashing replaces the only source of `su`. The on-device
+`dd` restore path dies with it. **Prove fastboot works before the first flash.**
+
 Next:
 
 - Reboot the host to clear a stale WSL `ext4.vhdx` lock (`ERROR_SHARING_VIOLATION`,
   held by `vmmemWSL`, not killable without admin). Then `make build` in WSL.
-- Build `boot.img` with `tools/mkbootimg.py` using the stock header contract
-  (kernel @ `0x40080000`, ramdisk @ `0x44000000`, tags @ `0x4E000000`, page 2048).
+- Pre-flight: `adb reboot bootloader` → `fastboot devices` → `fastboot reboot`.
+  Do this before any flash, while root is still available.
 - Point the hardware UART driver at UART0 `0x11002000` @ 921600 and add an LED
   heartbeat for the no-console case.
 - Enter fastboot (LK `DOWNLOAD_BOOT`), flash **boot only**, and keep the stock

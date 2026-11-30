@@ -1,0 +1,60 @@
+# Device backup manifest — BLU Pure XL (mt6795)
+
+- Captured: 2026-11-30, over USB ADB as root (Magisk).
+- Method: read-only `dd` from `/dev/block/...` plus `tar` of `/data/nvram`.
+  **No partition was written. The boot chain is untouched.**
+- Blobs: `backups/stock-20261130/` (git-ignored via `/backups/`).
+- Second copy: `%USERPROFILE%\AINAOS-nvram-second-copy\` holds nvram,
+  protect1, protect2 and seccfg (verified SHA-256 identical).
+- Integrity: MD5 identical device-side and PC-side for all 16 GPT partitions.
+
+## What is backed up
+
+| sha256 | bytes | file | contents |
+|---|---|---|---|
+| cf2b71c189bdff37da6a46dc9f115481b950142946069fe3f292627e8b2e47e4 | 16777216 | boot.img | device boot, Magisk-patched (restores root) |
+| d794bf1d79ea4a388479be4a15c98dd769ad5885d838d463f973cce252d2171f | 4194304 | boot0.img | eMMC boot0 — contains the preloader at offset 2560 |
+| bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8 | 4194304 | boot1.img | eMMC boot1 (empty on this device) |
+| 30308540069d3d02e6c60e0e04ae7a0807c3a73a3ca5e3b0d2e57c78ac849971 | 49844 | data-nvram.tar.gz | `/data/nvram` incl. `md/NVRAM/NVD_IMEI/MP0B_001` (IMEI) and CALIBRAT |
+| 64387547180dce694850e527c25ad1bcf10cecc0c7a5cbaf7a960c47166400c8 | 10485760 | expdb.img | exception/boot log area |
+| 9b9477c846a9e36cec0c110198133b932f47b34688261906712d91853b7a2064 | 16777216 | flashinfo.img | flash info |
+| ba05940669a37332ac6a826ec41ede495183ac3e8f5c22e912f32e4976b9d689 | 1048576 | frp.img | factory reset protection |
+| 1e336dcbdf2a9f9bd15c3766e8d7d4d0f9f95fd9813b2b19d83036ef7a580cc6 | 393216 | lk.img | Little Kernel bootloader |
+| dbef688215262b8448376b75e92bff59d62f5a22712cb4f96b5a9d1401d9e03f | 8388608 | logo.img | boot logo |
+| 458decd56bb91835b4802b4fa01b8486853758e264ffffc7fc227fd86c2d8e24 | 5242880 | nvram.img | NVRAM partition (IMEI / radio calibration) |
+| d482f77e3f4f35298d6e30a03de2ca566b047769a733185ad35d8393b4ef3282 | 524288 | para.img | boot parameters |
+| cb470930d419cefa80ccd7ebfdbdb98ea811f63d3ee4bde575d0db74653558cd | 17408 | pgpt.img | primary GPT (MBR + header + 32 entries) |
+| e15d3df7133fe35716b713ddab6d3f2acdaff172ac82912c329e2f1eb9296196 | 3145728 | proinfo.img | product info / serial |
+| ce671cd601b3d4ed06ac462cd74ae21911df4d8f835028ce70abcf4804a4bcd4 | 10485760 | protect1.img | protected region |
+| 0155a3cdca4398e3ca52d95a9169462b206b933fcda21ae9bedbb98c1319063a | 10485760 | protect2.img | protected region |
+| 76023e073bf5266e3b3edf83094154317f971f46f65f96528e5fc1477d727aab | 16777216 | recovery.img | stock recovery |
+| 8a39d2abd3999ab73c34db2476849cddf303ce389b35826850f9a700589b4a90 | 262144 | seccfg.img | bootloader lock state |
+| a01c6c6cf2f98f87644509cd7fc796df79f49b2f49ad2d0ce40ac41d772ed7ce | 6291456 | secro.img | security region |
+| 4de20f8f870205f10bdfec2857589b003401a90e43f9afb3351b2e400f8474e7 | 16896 | sgpt.img | backup GPT (32 entries + header) |
+| 46b1afd797b82c99518c6ab6f25f160117879153789febf8cc418215c55b7b5f | 5242880 | tee1.img | TEE |
+| a704b2773547a8ebdb003f88d308a00572fdf44a2582348469825a72d3040e90 | 12976128 | tee2.img | TEE |
+
+## Stock restore target from the ROM
+
+`reference/firmware/boot.img`, sha256
+`237b72738cd6e111e2073fe5fb6df06277701a972e2186139c99350f605a59d0`,
+7,358,464 bytes — unpatched stock boot. Booting it reverts to Android without
+root. Prefer `boot.img` above to keep root.
+
+## Deliberately not backed up
+
+| Partition | Why |
+|---|---|
+| system (p16, 2.9 GB) | never written by this project; reinstallable from the ROM zip |
+| cache (p17, 424 MB) | disposable |
+| userdata (p18, ~55 GB) | user data; not needed to recover the boot chain |
+| rpmb (4 MB) | cannot be read without the RPMB key; not restorable by design |
+
+## Preloader location
+
+There is no `preloader` entry in the GPT. On this platform it is stored inside
+the eMMC **boot0** partition. `boot0.img` offset 2560 holds a 165,436-byte
+image that matches `reference/firmware/preloader_gionee6795_lwt_l1.bin`
+(payload after its 512-byte FILE_INFO header) byte-for-byte until one build
+string byte near the end, i.e. same platform, different build. `boot0.img` is
+therefore a complete copy of the preloader as shipped on this device.
