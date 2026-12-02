@@ -34,10 +34,12 @@ t2=$(grep -o 'T2 ' "$log" | wc -l)
 irqs=$(grep -c 'Taking exception 5' "$ilog" || true)
 aborts=$(grep -c 'Data Abort' "$ilog" || true)
 
-# >50 ticks in ~3 s proves the timer is periodic (a one-shot handler gives 1);
-# >100 T1/T2 each proves the interrupted tasks resumed correctly rather than
-# being corrupted or abandoned by the ISR.
-if [ "$irqs" -gt 50 ] && [ "$t1" -gt 100 ] && [ "$t2" -gt 100 ] && [ "$aborts" -eq 0 ]; then
+# >50 ticks in ~3 s proves the timer is periodic (a one-shot handler gives 1,
+# issue #97); <2000 rules out an interrupt storm (issue #78 — 100 Hz is ~300 in
+# 3 s). >100 T1/T2 each proves the interrupted tasks resumed correctly rather
+# than being corrupted or abandoned by the ISR.
+if [ "$irqs" -gt 50 ] && [ "$irqs" -lt 2000 ] && \
+        [ "$t1" -gt 100 ] && [ "$t2" -gt 100 ] && [ "$aborts" -eq 0 ]; then
     echo "RESULT: PASS (IRQs=$irqs T1=$t1 T2=$t2 aborts=$aborts)"
     exit 0
 fi
