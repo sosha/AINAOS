@@ -135,49 +135,54 @@ mark_ready:
     add x11, x11, #1
     str x11, [x10]
 
-    // 2-task alternation: 0 -> 1, 1 -> 2, anything else -> 1.
-    // (Task 0 is the boot/idle task; it hands off to task 1 once and then
-    // stays IDLE, so the steady state alternates 1 <-> 2.)
-    mov x4, #1
-    cmp x0, #1
-    b.ne 4f
-    mov x4, #2
-4:
+    // Round-robin: find next READY task starting from (current+1) % MAX_TASKS.
+    ldr x0, [x9, #TCB_TASK_ID]     // x0 = current task id
+    add x6, x1, #160               // x6 = g_tcb_array (TCB base of task 1)
+2:
+    add x0, x0, #1                 // advance to next task id
+    cmp x0, #MAX_TASKS
+    b.ge 3f                        // wrapped around; try task 0? (but task 0 is IDLE)
+    // If task 0 is RUNNING (first time), we should not skip it. But task 0 becomes IDLE after first yield.
+    // So we scan tasks 1..MAX_TASKS-1 for READY.
+    mul x7, x0, #TCB_SIZE
+    add x7, x1, x7                 // x7 = next TCB base
+    ldr w8, [x7, #TCB_STATE]
+    cmp w8, #ST_READY
+    beq found_ready
+    b 2b
+
+3:
+    // No other READY task found. Resume current task (no switch).
+    b switch_done_noswitch
+
+found_ready:
     // Publish new current task id.
     adrp x8, g_current_task
     add x8, x8, :lo12:g_current_task
-    str x4, [x8]
+    str x0, [x8]
 
-    // Get the next TCB base: 160 * next id (next is always 1 or 2).
-    cmp x4, #1
-    beq 5f
-    add x6, x1, #320                 // next = 2: g_tcb_array + 2*160
-    b 6f
-5:
-    add x6, x1, #160                 // next = 1: g_tcb_array + 1*160
-6:
     // Mark next task as RUNNING.
     mov w7, #ST_RUNNING
-    str w7, [x6, #TCB_STATE]
+    str w7, [x7, #TCB_STATE]
 
     // Restore next task's context.
-    ldp x19, x20, [x6, #TCB_X19]
-    ldp x21, x22, [x6, #TCB_X19 + 16]
-    ldp x23, x24, [x6, #TCB_X19 + 32]
-    ldp x25, x26, [x6, #TCB_X19 + 48]
-    ldp x27, x28, [x6, #TCB_X19 + 64]
-    ldr x29, [x6, #TCB_X29]
-    ldr x30, [x6, #TCB_X30]          // next resume point
-    ldr x10, [x6, #TCB_SP]
+    ldp x19, x20, [x7, #TCB_X19]
+    ldp x21, x22, [x7, #TCB_X19 + 16]
+    ldp x23, x24, [x7, #TCB_X19 + 32]
+    ldp x25, x26, [x7, #TCB_X19 + 48]
+    ldp x27, x28, [x7, #TCB_X19 + 64]
+    ldr x29, [x7, #TCB_X29]
+    ldr x30, [x7, #TCB_X30]
+    ldr x10, [x7, #TCB_SP]
     mov sp, x10
-    ldr x10, [x6, #TCB_ELR]
+    ldr x10, [x7, #TCB_ELR]
     msr elr_el1, x10
-    ldr x10, [x6, #TCB_SPSR]
+    ldr x10, [x7, #TCB_SPSR]
     msr spsr_el1, x10
-    ldr x10, [x6, #TCB_TTBR0]
+    ldr x10, [x7, #TCB_TTBR0]
     msr ttbr0_el1, x10
     isb
-    ldr x10, [x6, #TCB_TPIDR]
+    ldr x10, [x7, #TCB_TPIDR]
     msr tpidr_el0, x10
 
     ret
