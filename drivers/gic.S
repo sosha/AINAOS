@@ -103,8 +103,11 @@ gic_init:
     // [Removed: writing 0x80808080 per-register is not encodable as a single immediate.
     // Hardware defaults + GICC_PMR=0xFF are sufficient for bring-up.]
     // (Revisit when per-IRQ priority configuration is needed.)
-    // Enable GICD: group 0 + group 1 (bits 0 and 1 of GICD_CTLR)
-    // GICD_CTLR: bit0 = EnableGrp0, bit1 = EnableGrp1
+    // Enable GICD. Single-security-state GICv2 uses bit0 (EnableGrp0) only,
+    // while the non-secure view maps bit0 onto the secure EnableGrp1 bit; bit1
+    // is reserved/WI there. Writing 3 therefore works in both views.
+    // With security extensions, PPI 30 (Group 1) and the secure GICC_PMR are
+    // configured at EL3 in boot/start.S before the drop to EL1 NS (#98).
     mov x12, #3
     str x12, [x10, #0x000]
 
@@ -113,7 +116,9 @@ gic_init:
     add x9, x9, :lo12:gicc_base
     ldr x10, [x9]                  // x10 = GICC base
 
-    // Enable GICC (GICC_CTLR bit0 = Enable)
+    // Enable GICC. With security extensions the non-secure view maps bit0
+    // onto the secure EnableGrp1 bit, so this enables the timer's group;
+    // in a single-security-state GIC bit0 is the only Enable bit.
     mov x11, #1
     str x11, [x10, #0x000]
 

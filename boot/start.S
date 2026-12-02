@@ -6,6 +6,62 @@
 .global _start
 .type _start, @function
 _start:
+// If we were entered at EL3 (QEMU virt,secure=on, or a secure firmware that
+// hands over before dropping), move to non-secure EL1 before touching the EL1
+// timer/GIC interface. LK on the phone hands over at EL1 NS, so this is a
+// no-op there. The stack must be set after the drop: SP_EL1 is separate from
+// SP_EL3 and starts undefined.
+mrs x0, CurrentEL
+lsr x0, x0, #2
+cmp x0, #3
+b.ne 1f
+
+// PPI 30 (non-secure physical timer) must be Group 1 in a security-aware GIC.
+// GICD_IGROUPR is writable only from the secure side, so program just that bit
+// here; the rest of the GIC init runs later in non-secure EL1 (issue #98).
+#ifdef UART_MT6795
+movz x0, #0x1022, lsl #16
+movk x0, #0x1000            // GICD at 0x10221000
+#else
+movz x0, #0x0800, lsl #16   // GICD at 0x08000000
+#endif
+mov w1, #1
+lsl w1, w1, #30
+str w1, [x0, #0x080]        // GICD_IGROUPR0: PPI 30 -> Group 1
+
+// Allow all priorities on the (secure-owned) CPU interface. The non-secure
+// view of GICC_PMR only covers the upper half and reads as 0 (all masked)
+// until the secure side sets it, and non-secure writes are ignored while the
+// secure value is in the lower half.
+#ifdef UART_MT6795
+movz x0, #0x1022, lsl #16
+movk x0, #0x2000            // GICC at 0x10222000
+#else
+movz x0, #0x0801, lsl #16   // GICC at 0x08010000
+#endif
+mov w1, #0xff
+str w1, [x0, #0x004]        // GICC_PMR = 0xFF
+
+// SCR_EL3: non-secure (bit0) and AArch64 at EL2 (bit10).
+movz x0, #0x0401
+msr scr_el3, x0
+isb
+
+// EL2: AArch64 at EL1, IRQs routed to EL1, and no timer traps for EL1.
+movz x0, #0x8000, lsl #16   // HCR_EL2.RW = 1
+msr hcr_el2, x0
+mov x0, #3                  // CNTHCTL_EL2.EL1PCTEN | EL1PCEN
+msr cnthctl_el2, x0
+isb
+
+// Return to EL1h with all exceptions masked.
+adr x0, 1f
+msr elr_el3, x0
+mov x0, #0x3c5              // EL1h, DAIF all set
+msr spsr_el3, x0
+eret
+
+1:
 // Stack: grow down from a private 4 KiB stack in .bss.
 adr x1, __stack_top
 mov sp, x1

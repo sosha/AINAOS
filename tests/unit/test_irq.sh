@@ -1,9 +1,9 @@
 #!/bin/bash
-# Unit test: IRQ handler safety (regression test for issues #96, #97 and #76).
+# Unit test: IRQ handler safety (regression test for issues #96, #97, #76, #98).
 #
-# Boots the QEMU payload under both GIC configurations named in issue #76
-# (default `virt` and `virt,gic-version=2`) with exception logging and checks
-# that for each one:
+# Boots the QEMU payload under the GIC configurations named in issues #76/#98
+# (default `virt`, `virt,gic-version=2` and the security-aware `virt,secure=on`)
+# with exception logging and checks that for each one:
 #   - the timer PPI keeps firing (periodic tick, not just one interrupt),
 #   - the interrupted tasks keep running with intact registers (T1/T2 output
 #     continues through every IRQ), and
@@ -11,6 +11,8 @@
 #
 # A handler that switched tasks with task_yield inside the ISR, or that failed
 # to save/restore the full context, corrupts or stops the task stream.
+# `secure=on` boots at EL3; the payload must drop to non-secure EL1 and program
+# the secure-owned GIC group/PMR state, or the PPI is never delivered (#98).
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -58,6 +60,7 @@ run_case() {
 
 run_case "virt"
 run_case "virt,gic-version=2"
+run_case "virt,secure=on"
 
 if [ "$fail" -eq 0 ]; then
     echo "RESULT: PASS (periodic timer on every GIC configuration)"
