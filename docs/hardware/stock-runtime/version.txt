@@ -1,0 +1,2 @@
+Linux version 3.10.72+ (android@BIANYI-8) (gcc version 4.9 20140514 (mtk-20150408) (GCC) ) #1 SMP PREEMPT Wed Aug 17 20:54:26 CST 2016
+

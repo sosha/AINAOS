@@ -1,0 +1,2 @@
+GPIOs 0-212, mtk-gpio:
+

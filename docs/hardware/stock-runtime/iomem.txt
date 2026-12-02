@@ -1,0 +1,24 @@
+11007000-11007fff : 11007000.I2C0
+
+11008000-11008fff : 11008000.I2C1
+
+11009000-11009fff : 11009000.I2C2
+
+11010000-11010fff : 11010000.I2C3
+
+11011000-11011fff : 11011000.I2C4
+
+11270000-1127ffff : ssusb_base
+
+11280000-1128ffff : ssusb_sif
+
+11290000-1129ffff : ssusb_sif2
+
+40000000-ebffffff : System RAM
+
+  40080000-40d68fff : Kernel code
+
+  40dd0000-41150857 : Kernel data
+
+f0200000-f1fbffff : System RAM
+

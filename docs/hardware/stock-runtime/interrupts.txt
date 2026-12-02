@@ -1,0 +1,160 @@
+           CPU0       CPU1       CPU2       
+
+  0:          0          0          0  CwMcuSensor-dev0  CwMcuSensor_consumer0
+
+ 29:          0          0          0       GIC  arch_timer
+
+ 30:   13264666    1759601     353817       GIC  arch_timer
+
+ 96:          0          0          0       GIC  mtk_cpuxgpt0
+
+ 97:          0          0          0       GIC  mtk_cpuxgpt1
+
+ 98:          0          0          0       GIC  mtk_cpuxgpt2
+
+ 99:          0          0          0       GIC  mtk_cpuxgpt3
+
+100:          0          0          0       GIC  mtk_cpuxgpt4
+
+101:          0          0          0       GIC  mtk_cpuxgpt5
+
+102:          0          0          0       GIC  mtk_cpuxgpt6
+
+103:          0          0          0       GIC  mtk_cpuxgpt7
+
+110:          0          0          0       GIC  mtk-thermal
+
+111:    2228042          0          0       GIC  mtk-msdc
+
+112:          0          0          0       GIC  mtk-msdc
+
+114:      57164          0          0       GIC  mtk-msdc
+
+116:      35248          0          0       GIC  mt-i2c
+
+117:     910591          0          0       GIC  mt-i2c
+
+118:     685147          0          0       GIC  mt-i2c
+
+119:    2891131          0          0       GIC  mt-i2c
+
+120:        668          0          0       GIC  mt-i2c
+
+123:          1          0          0       GIC
+
+150:         88          0          0       GIC  1100a000.SPI1
+
+154:      61897          0          0       GIC  musb-hdrc
+
+157:       5458          0          0       GIC  ptp
+
+160:          0          0          0       GIC  mtk_watchdog
+
+166:          0          0          0       GIC  mt_emi_mpu, devapc
+
+172:      41812          0          0       GIC  CCIF0_AP
+
+174:     486363          0          0       GIC  Afe_ISR_Handle
+
+175:     247942          0          0       GIC  mtk_cmdq, CQDMA
+
+177:          0          0          0       GIC  m4u
+
+179:          0          0          0       GIC  m4u
+
+182:          0          0          0       GIC  gcpu
+
+184:        536          0          0       GIC  mt-gpt
+
+193:          0          0          0       GIC  pmic_wrap
+
+194:         18          0          0       GIC  mtk-kpd
+
+195:          0          0          0       GIC  SPM
+
+196:          0          0          0       GIC  SPM
+
+197:          0          0          0       GIC  SPM
+
+198:          0          0          0       GIC  SPM
+
+199:          0          0          0       GIC  SPM
+
+200:          0          0          0       GIC  SPM
+
+201:          0          0          0       GIC  SPM
+
+202:          0          0          0       GIC  SPM
+
+206:          2          0          0       GIC  MD32 IPC_MD2HOST
+
+209:     169512          0          0       GIC  MM_MUTEX
+
+220:     169512          0          0       GIC  OVL0
+
+221:          0          0          0       GIC  OVL1
+
+222:     338669          0          0       GIC  RDMA0
+
+223:          0          0          0       GIC  RDMA1
+
+224:          0          0          0       GIC  RDMA2
+
+225:          0          0          0       GIC  WDMA0
+
+226:          0          0          0       GIC  WDMA1
+
+229:          0          0          0       GIC  AAL
+
+232:    1341804          0          0       GIC  DSI0
+
+233:     171039          0          0       GIC  DSI1
+
+238:          0          0          0       GIC  Vcodec
+
+240:          0          0          0       GIC  jpeg_enc_driver
+
+243:          0          0          0       GIC  jpeg_dec_driver
+
+244:      77415          0          0       GIC  Vcodec
+
+247:          0          0          0       GIC  MJC
+
+251:          0          0          0       GIC  ISP
+
+254:          0          0          0       GIC  ISP
+
+255:          0          0          0       GIC  ISP
+
+256:          0          0          0       GIC  camera-fdvt
+
+257:    1154909          0          0       GIC  RGX
+
+265:          0          0          0       GIC  MD_WDT
+
+266:     179843          0          0       GIC  CLDMA_AP
+
+272:          0          0          0       GIC  CIRQ
+
+280:          0          0          0       GIC  mobicore
+
+281:          0          0          0       GIC  ATF_irq
+
+288:         21          0          0   mt-eint  ACCDET-eint
+
+304:          0          0          0   mt-eint  iddig_eint
+
+309:        305          0          0   mt-eint  mt6331-eint
+
+310:       2882          0          0   mt-eint  mt6332-eint
+
+IPI0:   5339967    7562857    2361426    1497854    1129409     566736     309095     161634       Rescheduling interrupts
+
+IPI1:      9016       9003       8870       7653       6255       4986       3751       2793       Function call interrupts
+
+IPI2:    161525      81539      10251       7884      17284       9264       7782       6263       Single function call interrupts
+
+IPI3:         0          0          0          0          0          0          0          0       CPU stop interrupts
+
+Err:          0
+

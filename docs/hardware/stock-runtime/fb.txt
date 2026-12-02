@@ -1,0 +1,5 @@
+name=mtkfb
+virtual_size=1440,10240
+stride=5760
+bits_per_pixel=32
+modes=U:1440x2560p-0
