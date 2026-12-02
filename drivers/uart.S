@@ -49,10 +49,15 @@ uart_set_base:
     str w3, [x2]
     ret
 
-// uart_calc_divisor - compute the 16550/PL011 baud divisor from the system
-// counter frequency (CNTFRQ_EL0) instead of using a hardcoded guess.
+// uart_calc_divisor - approximate the 16550/PL011 baud divisor.
 //   divisor = CNTFRQ_EL0 / (16 * BAUD)   with BAUD = 921600 (MT6795 console)
-// Returns x0 = divisor (or 0 if CNTFRQ is unavailable).
+//
+// NOTE: a real 16550 divisor is derived from the UART reference clock, not the
+// system counter (CNTFRQ_EL0). CNTFRQ is used here as a stand-in; the result
+// must be validated against the actual MT6795 UART clock on hardware. The QEMU
+// PL011 path ignores the divisor entirely.
+//
+// Returns x0 = divisor, or 1 if CNTFRQ is unavailable / too small.
 .global uart_calc_divisor
 .type uart_calc_divisor, @function
 uart_calc_divisor:
@@ -60,7 +65,7 @@ uart_calc_divisor:
     add x4, x4, :lo12:g_timer_freq
     ldr x4, [x4]                     // x4 = CNTFRQ_EL0 (Hz)
     cbz x4, 1f
-    movz x5, #0x0E10, lsl #16        // 16 * 921600 = 14,745,600 = 0xE10000
+    movz x5, #0x00E1, lsl #16        // 16 * 921600 = 14,745,600 = 0xE10000
     udiv x0, x4, x5                  // x0 = CNTFRQ / (16 * BAUD)
     cbnz x0, 2f                      // nonzero divisor: done
 1:
