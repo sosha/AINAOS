@@ -123,7 +123,10 @@ adr x0, msg_v01
 bl uart_puts
 
 // Initialize MMU + caches (identity map 0x0-0x7FFFFFFFFF = 512 GB, 39-bit VA).
+// UART, GIC and timer MMIO must keep working after this point: the identity
+// map marks the first 1 GB Device-nGnRnE (issue #20).
 bl mmu_init
+bl mmu_dump
 
 // Initialize GIC: QEMU virt GIC-400 at 0x08000000/0x08010000, MT6795 GIC-400 at 0x10221000/0x10222000.
 // 32-bit addresses need movz+movk: a plain `mov` cannot encode them in one instruction.
