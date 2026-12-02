@@ -4,12 +4,13 @@
 // saves/restores x19-x28, x29, x30, sp, ELR_EL1, SPSR_EL1, TTBR0_EL1,
 // TPIDR_EL0.
 //
-// Model: cooperative round-robin. A task calls task_yield() (or the timer
-// IRQ path calls it) to hand control to the next READY task. The switch is
-// a coroutine switch: we save the current task's resume point (x30) and sp
-// into its TCB, then load the next task's resume point and sp and `ret` to
-// it. Newly created tasks have x30 = entry point, so the first switch jumps
-// straight into them.
+// Model: cooperative round-robin. A task calls task_yield() to hand control to
+// the next READY task. The switch is a coroutine switch: we save the current
+// task's resume point (x30) and sp into its TCB, then load the next task's
+// resume point and sp and `ret` to it. Newly created tasks have x30 = entry
+// point, so the first switch jumps straight into them. The timer IRQ does not
+// call task_yield: it only ticks/re-arms and eret's back, so the coroutine
+// switch is never mixed with an ISR return (issue #96).
 //
 // TCB layout (160 bytes, 16-byte aligned):
 //   +0   : x19-x28   (10 * 8 = 80 bytes)

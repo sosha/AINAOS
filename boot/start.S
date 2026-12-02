@@ -129,13 +129,13 @@ add x1, x1, :lo12:task_stacks
 add x1, x1, #8192
 bl task_create
 
+// Unmask IRQs before the first yield so the tasks run with the generic timer
+// (PPI 30) enabled. The IRQ handler ticks/re-arms and returns to the same task;
+// it does not switch tasks (issue #96). Keep Debug/Abort/FIQ masked.
+msr daifclr, #2
+
 // Yield to task 1 so tasks 1 and 2 alternate.
 bl task_yield
-
-// Unmask IRQs so the generic timer (PPI 30) can preempt via the IRQ
-// handler, which calls task_yield to switch tasks. Keep Debug/Abort/FIQ
-// masked; only the IRQ bit is cleared.
-msr daifclr, #2
 
 // Park main: forever wfi. Main won't reschedule after yielding.
 park_main:

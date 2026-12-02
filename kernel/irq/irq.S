@@ -1,29 +1,63 @@
 // kernel/irq/irq.S — AArch64 IRQ dispatcher (EL1, GIC-400).
 //
-// Entry is vector slot 5 (offset 0x280, IRQ from current EL SPx). The GIC
-// delivers the interrupt by writing the interrupt ID to the running priority
-// (RPR) at GICC+0x018; the handler reads IAR (GICC+0x00C) to acknowledge.
+// Entry is vector slot 5 (offset 0x280, IRQ from current EL SPx). The hardware
+// has already saved the interrupted PC/PSTATE in ELR_EL1/SPSR_EL1 and masked
+// IRQs (PSTATE.I = 1), so the handler runs with IRQs disabled and cannot nest.
+//
+// Policy (issue #96): IRQs do NOT preempt the cooperative scheduler. The
+// handler runs to completion on a dedicated IRQ stack, saves and restores the
+// FULL interrupted context, acknowledges, re-arms the timer, EOIs and eret's
+// back to the exact interrupted instruction. task_yield is never called from
+// the ISR, so the coroutine (ret-based) switch and the exception (eret-based)
+// return are never mixed. Preemption stays cooperative: tasks yield themselves.
 //
 // Flow:
-//   irq_handler → gic_ack (read IAR) → dispatch/count → gic_eoi → restore → eret
+//   save x29/x30/x9 on the interrupted stack, switch to irq_stack
+//   save x0-x28 on irq_stack
+//   gic_ack -> count -> (timer? timer_rearm) -> gic_eoi
+//   restore x0-x28, restore interrupted SP + x9/x29/x30, eret
+
+.equ IRQ_STACK_SIZE, 4096
 
 .section .bss
+.align 12
+irq_stack_base:
+    .skip IRQ_STACK_SIZE
+irq_stack_top:
+
+.align 8
+// Interrupted SP saved across the stack switch. IRQs are masked for the whole
+// handler and this is a single-core bring-up, so a plain global is enough.
+irq_saved_sp:
+    .zero 8
+
 .align 8
 .global g_irq_counter
 g_irq_counter:
     .zero 8
 
 .section .text
+.align 4
 .global irq_handler
 .type irq_handler, @function
 irq_handler:
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
+    // ---- switch to the dedicated IRQ stack ----
+    // All general-purpose registers belong to the interrupted task. Save the
+    // three we need as scratch on its stack first: x29/x30, plus x9 (the
+    // register later used to compute the interrupted SP).
+    stp x29, x30, [sp, #-16]!        // [sp] = x29, [sp+8] = x30
+    str x9, [sp, #-16]!              // [sp] = x9  (frame base = old_sp - 32)
 
-    // Save the interrupted context (caller-saved x0-x18). Every helper we
-    // call below (gic_ack, gic_eoi, task_yield, uart_puthex) clobbers these,
-    // so without saving them the interrupted task would resume with garbage
-    // registers (issue #77).
+    mov x29, sp                      // x29 = task frame base
+    adrp x30, irq_saved_sp
+    add x30, x30, :lo12:irq_saved_sp
+    str x29, [x30]                   // remember the interrupted SP
+
+    adrp x30, irq_stack_top
+    add x30, x30, :lo12:irq_stack_top
+    mov sp, x30                      // switch to the dedicated IRQ stack
+
+    // ---- save the full interrupted context (x0-x28) ----
     stp x0, x1, [sp, #-16]!
     stp x2, x3, [sp, #-16]!
     stp x4, x5, [sp, #-16]!
@@ -33,53 +67,39 @@ irq_handler:
     stp x12, x13, [sp, #-16]!
     stp x14, x15, [sp, #-16]!
     stp x16, x17, [sp, #-16]!
-    str x18, [sp, #-16]!
+    stp x18, x19, [sp, #-16]!
+    stp x20, x21, [sp, #-16]!
+    stp x22, x23, [sp, #-16]!
+    stp x24, x25, [sp, #-16]!
+    stp x26, x27, [sp, #-16]!
+    str x28, [sp, #-16]!
 
-    // Acknowledge: call gic_ack() → x0 = interrupt ID
-    bl gic_ack
-    mov x10, x0                       // save IRQ ID
+    // ---- acknowledge and dispatch ----
+    bl gic_ack                       // x0 = interrupt ID (GICC_IAR)
+    mov x19, x0                      // x19 = IRQ ID (callee-saved)
 
-    // Increment counter
     adrp x9, g_irq_counter
     add x9, x9, :lo12:g_irq_counter
-    ldr x1, [x9]
-    add x1, x1, #1
-    str x1, [x9]
+    ldr x10, [x9]
+    add x10, x10, #1
+    str x10, [x9]
 
-    // Timer PPI (IRQ 30) → scheduler tick / yield.
-    cmp x10, #30
-    b.eq irq_timer_tick
-
-    // Other IRQs: end of interrupt and return.
-    mov x0, x10
-    bl gic_eoi
-    b irq_done
-
-irq_timer_tick:
-    // Record tick in the scheduler and yield to the next task.
-    // For now the scheduler is a single-task stub (task_yield is a no-op);
-    // this is the integration point once context switching lands.
-    bl task_yield
-
-    // Re-arm the timer for the next periodic tick. The generic timer is
-    // level-sensitive: once it fires the condition stays asserted until a
-    // future compare value is programmed. Without reloading CNTP_TVAL_EL0
-    // the GIC re-asserts immediately after EOI, producing an interrupt
-    // storm (issue #78). timer_rearm computes freq/TIMER_HZ and reloads.
+    cmp x19, #30                     // timer PPI 30
+    b.ne 1f
+    // Re-arm before EOI: the generic timer is level-sensitive, so programming
+    // the next compare value drops the line before we signal the GIC.
     bl timer_rearm
-
-    mov x0, x10
+1:
+    mov x0, x19
     bl gic_eoi
 
-irq_done:
-    // Print the IRQ count via UART (bring-up debug channel).
-    adrp x0, g_irq_counter
-    add x0, x0, :lo12:g_irq_counter
-    ldr x0, [x0]
-    bl uart_puthex
-
-    // Restore the interrupted context (reverse of the entry saves).
-    ldr x18, [sp], #16
+    // ---- restore the full interrupted context ----
+    ldr x28, [sp], #16
+    ldp x26, x27, [sp], #16
+    ldp x24, x25, [sp], #16
+    ldp x22, x23, [sp], #16
+    ldp x20, x21, [sp], #16
+    ldp x18, x19, [sp], #16
     ldp x16, x17, [sp], #16
     ldp x14, x15, [sp], #16
     ldp x12, x13, [sp], #16
@@ -88,6 +108,20 @@ irq_done:
     ldp x6, x7, [sp], #16
     ldp x4, x5, [sp], #16
     ldp x2, x3, [sp], #16
-    ldp x0, x1, [sp], #16
-    ldp x29, x30, [sp], #16
+    ldp x0, x1, [sp], #16            // SP is back at irq_stack_top
+
+    // Restore the interrupted SP, then x29/x30 and finally x9.
+    // Frame layout at the task frame base: +0 x9, +16 x29, +24 x30.
+    adrp x9, irq_saved_sp
+    add x9, x9, :lo12:irq_saved_sp
+    ldr x9, [x9]                     // x9 = task frame base (old_sp - 32)
+    ldr x29, [x9, #16]               // interrupted x29
+    ldr x30, [x9, #24]               // interrupted x30
+    add x9, x9, #32                  // x9 = old_sp
+    mov sp, x9                       // restore the interrupted stack pointer
+    ldr x9, [sp, #-32]               // interrupted x9
+
+    // ELR_EL1 / SPSR_EL1 are untouched from exception entry: return exactly to
+    // the interrupted instruction with its original PSTATE.
     eret
+.size irq_handler, . - irq_handler
