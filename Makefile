@@ -95,12 +95,16 @@ test: check build
 
 SELFTEST_LOG := /tmp/ainaos_selftest.log
 
+# Capture QEMU output through a file rather than command substitution, which
+# newer QEMU versions fail to fill even though the guest writes the serial port
+# (issue #95).
 selftest: build
 	@rm -f "$(SELFTEST_LOG)"
-	@timeout 10 script -q -c "qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M -nographic -nic none -kernel $(TARGET)" "$(SELFTEST_LOG)" >/dev/null 2>&1; \
+	@timeout 10 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
+		-nographic -nic none -kernel $(TARGET) >"$(SELFTEST_LOG)" 2>&1; \
 	code=$$?; \
 	echo "=== selftest serial output (code=$$code; 124 = QEMU timeout expected) ==="; \
-	sed -e '1d' -e '$d' "$(SELFTEST_LOG)" 2>/dev/null || true; \
+	cat "$(SELFTEST_LOG)" 2>/dev/null || true; \
 	echo "=== end ==="
 
 size:

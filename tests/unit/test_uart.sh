@@ -17,19 +17,23 @@ echo "== test_uart_putc =="
 # even when the outer `make test` was invoked with PLATFORM=mt6795.
 make --no-print-directory PLATFORM=qemu build >/dev/null
 
+# Capture through a file, not command substitution (issue #95): newer QEMU
+# returns nothing through `$(...)` even though the guest writes the serial port.
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
 set +e
-out=$(timeout 5 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
-    -display none -serial stdio -nic none \
-    -kernel build/ainaos.qemu.elf 2>&1)
+timeout 5 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
+    -nographic -nic none \
+    -kernel build/ainaos.qemu.elf >"$log" 2>&1
 code=$?
 set -e
 
-if printf '%s' "$out" | grep -q "AINAOS boot/start.S v0.1"; then
+if grep -q "AINAOS boot/start.S v0.1" "$log"; then
     echo "RESULT: PASS (boot banner received verbatim)"
     exit 0
 fi
 
 # Show what actually came out to make the failure diagnosable.
 echo "RESULT: FAIL (no readable banner; qemu exit $code)"
-printf '%s' "$out" | head -c 64 | od -An -tx1
+head -c 64 "$log" | od -An -tx1
 exit 1
