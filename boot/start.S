@@ -68,12 +68,15 @@ bl uart_puts
 bl mmu_init
 
 // Initialize GIC: QEMU virt GIC-400 at 0x08000000/0x08010000, MT6795 GIC-400 at 0x10221000/0x10222000.
+// 32-bit addresses need movz+movk: a plain `mov` cannot encode them in one instruction.
 #ifdef UART_MT6795
-mov x0, #0x10221000   // GICD (MT6795)
-mov x1, #0x10222000   // GICC (MT6795)
+movz x0, #0x1022, lsl #16   // 0x10220000
+movk x0, #0x1000            // 0x10221000 (GICD)
+movz x1, #0x1022, lsl #16   // 0x10220000
+movk x1, #0x2000            // 0x10222000 (GICC)
 #else
-mov x0, #0x08000000   // GICD (QEMU)
-mov x1, #0x08010000   // GICC (QEMU)
+movz x0, #0x0800, lsl #16   // 0x08000000 (GICD)
+movz x1, #0x0801, lsl #16   // 0x08010000 (GICC)
 #endif
 bl gic_set_base
 bl gic_init

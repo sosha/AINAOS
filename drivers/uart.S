@@ -124,10 +124,12 @@ uart_putc:
     add x2, x2, :lo12:uart_base
     ldr x2, [x2]                     // x2 = uart_base
     cbz x2, uart_putc_done           // base not set yet: drop the char
-    adrp x1, uart_is_pl011
-    add x1, x1, :lo12:uart_is_pl011
-    ldr x1, [x1]                     // x1 = is_pl011 flag
-    cbz x1, path_16550               // 16550/MT6795 needs flow control
+    // NOTE: the character arrives in w1. Use x4 for the flag so the character
+    // is not clobbered (regression #90: loading into x1 overwrote the char).
+    adrp x4, uart_is_pl011
+    add x4, x4, :lo12:uart_is_pl011
+    ldr x4, [x4]                     // x4 = is_pl011 flag
+    cbz x4, path_16550               // 16550/MT6795 needs flow control
     // QEMU PL011: write directly.
     strb w1, [x2]
     b uart_putc_done
@@ -160,7 +162,8 @@ uart_puts:
     ret
 
 // uart_puthex - x0 = value, prints 16 hex digits (full 64-bit), MSB first.
-// NOTE: uart_putc clobbers x2, so keep the value/count in callee-saved regs.
+// NOTE: uart_putc clobbers x2/x4 (and x0 on the 16550 path), so keep the
+// value/count in callee-saved regs.
 .global uart_puthex
 .type uart_puthex, @function
 uart_puthex:

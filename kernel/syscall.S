@@ -75,8 +75,10 @@ sys_write:
     // fd = x1, buf start = x2, count = x3
     cmp x1, #1
     bne .not_stdout
-    // Output characters to UART until count exhausted
-    mov x0, #0            // bytes written counter
+    // Output characters to UART until count exhausted.
+    // Keep the counter in a callee-saved register: uart_putc clobbers x0 on the
+    // 16550 path (it polls LSR into w0), so x0 cannot hold the byte count.
+    mov x21, #0           // x21 = bytes written counter
     mov x19, x2           // x19 = buf (callee-saved)
     mov x20, x3           // x20 = count (callee-saved)
 
@@ -84,12 +86,13 @@ sys_write:
     cbz x20, .write_done  // count == 0 -> done
     ldrb w1, [x19], #1    // load byte, post-increment buf
     cbz w1, .write_done   // NULL byte -> done
-    bl uart_putc          // w1 = char, uart_putc clobbers x0,x2
-    add x0, x0, #1        // increment written count
+    bl uart_putc          // w1 = char, uart_putc clobbers x0,x2,x4
+    add x21, x21, #1      // increment written count
     sub x20, x20, #1      // decrement remaining count
     b .write_loop
 
 .write_done:
+    mov x0, x21           // return bytes written in x0
     b sys_return
 
 .not_stdout:

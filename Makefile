@@ -83,7 +83,9 @@ stage2:
 	@test -f tools/stage2.py || { echo "tools/stage2.py is not implemented yet (issue #12)."; exit 1; }
 	$(PYTHON) tools/stage2.py --out $(BUILD)/stage2.bin
 
-test: check
+# Build the selected platform flavor first: this catches assembler/linker
+# regressions (e.g. an unencodable immediate) that a smoke-only run misses.
+test: check build
 	bash tests/toolchain/run.sh
 	@for t in tests/unit/*.sh; do \
 		[ -e "$$t" ] || continue; \
