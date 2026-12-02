@@ -20,7 +20,7 @@ aarch64-linux-gnu-gcc -nostdlib -nostartfiles -static -no-pie \
 echo "== run =="
 set +e
 out=$(timeout 5 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
-    -nographic -nic none -kernel hello.elf 2>&1)
+    -display none -serial stdio -nic none -kernel hello.elf 2>&1)
 code=$?
 set -e
 echo "$out"
