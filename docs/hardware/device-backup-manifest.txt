@@ -34,6 +34,14 @@
 | 46b1afd797b82c99518c6ab6f25f160117879153789febf8cc418215c55b7b5f | 5242880 | tee1.img | TEE |
 | a704b2773547a8ebdb003f88d308a00572fdf44a2582348469825a72d3040e90 | 12976128 | tee2.img | TEE |
 
+## NVRAM sanity (2026-12-03)
+
+`nvram.img` is `5,242,880` bytes, one full partition. It is not erased: all 256
+byte values occur, with `4,951,157` bytes `0x00` and `196,454` bytes `0xFF`.
+The first bytes are `7c a1 00 00 94 74 04 00 ff ff ff ff ...`, an MTK NVRAM
+record header rather than a blank partition. The second copy in
+`%USERPROFILE%\AINAOS-nvram-second-copy\` is SHA-256 identical.
+
 ## Stock restore target from the ROM
 
 `reference/firmware/boot.img`, sha256
