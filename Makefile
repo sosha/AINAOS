@@ -18,8 +18,8 @@ ifneq ($(PLATFORM),qemu)
 endif
 
 BUILD   := build
-TARGET  := $(BUILD)/ainaos.elf
-FLAT    := $(BUILD)/ainaos.bin
+TARGET  := $(BUILD)/ainaos.$(PLATFORM).elf
+FLAT    := $(BUILD)/ainaos.$(PLATFORM).bin
 LDS     := boot/linker.ld
 
 RUNTIME_DIRS := boot kernel drivers fs user platform
@@ -102,7 +102,7 @@ selftest: build
 	echo "=== end ==="
 
 size:
-	bash tools/check_size.sh
+	bash tools/check_size.sh "$(FLAT)"
 
 check: check-no-c check-no-blobs
 

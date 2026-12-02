@@ -8,7 +8,7 @@ entry point; see `docs/toolchain.md` for the pinned environment.
 | Target | What it does |
 |---|---|
 | `make` | Runs the gates, then builds the payload if any `.S` sources exist |
-| `make build` | Links `build/ainaos.elf` and emits `build/ainaos.bin` |
+| `make build` | Links `build/ainaos.$(PLATFORM).elf` and emits `build/ainaos.$(PLATFORM).bin` |
 | `make qemu` | Builds and runs under `qemu-system-aarch64 -M virt` (smoke test if no payload) |
 | `make bootimg` | Packages `build/boot.img` with the classic Android header |
 | `make test` | Gates, toolchain smoke test, and `tests/unit/*.sh` |
@@ -97,5 +97,6 @@ the same offsets in CI.
 ## Adding the first payload
 
 Issue #11 adds `boot/start.S` with a `.text.boot` section and a `_start`
-symbol. `make` then produces `build/ainaos.elf` and `build/ainaos.bin`
-automatically. Issue #14 adds `tools/mkbootimg.py` and enables `make bootimg`.
+symbol. `make` then produces `build/ainaos.$(PLATFORM).elf` and
+`build/ainaos.$(PLATFORM).bin` automatically for the current platform.
+Issue #14 adds `tools/mkbootimg.py` and enables `make bootimg`.

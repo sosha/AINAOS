@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 
 fail=0
 
+target="${1:-build/ainaos.bin}"
+
 check() {
     file=$1
     limit=$2
@@ -26,7 +28,7 @@ check() {
 }
 
 check build/stage1.bin 1048576  "stage 1"
-check build/ainaos.bin 8388608  "full payload"
+check "$target" 8388608  "full payload"
 check build/boot.img   16777216 "boot.img (partition)"
 
 if [ "$fail" -ne 0 ]; then
