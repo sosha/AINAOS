@@ -142,9 +142,8 @@ mark_ready:
     add x0, x0, #1                 // advance to next task id
     cmp x0, #MAX_TASKS
     b.ge 3f                        // wrapped around; try task 0? (but task 0 is IDLE)
-    // If task 0 is RUNNING (first time), we should not skip it. But task 0 becomes IDLE after first yield.
-    // So we scan tasks 1..MAX_TASKS-1 for READY.
-    mul x7, x0, #TCB_SIZE
+    mov x8, #TCB_SIZE
+    mul x7, x0, x8               // x7 = x0 * x8 (TCB_SIZE)
     add x7, x1, x7                 // x7 = next TCB base
     ldr w8, [x7, #TCB_STATE]
     cmp w8, #ST_READY
