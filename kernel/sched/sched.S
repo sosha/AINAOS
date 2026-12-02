@@ -135,23 +135,36 @@ mark_ready:
     add x11, x11, #1
     str x11, [x10]
 
-    // Round-robin: find next READY task starting from (current+1) % MAX_TASKS.
-    ldr x0, [x9, #TCB_TASK_ID]     // x0 = current task id
-    add x6, x1, #160               // x6 = g_tcb_array (TCB base of task 1)
-2:
-    add x0, x0, #1                 // advance to next task id
+    // Round-robin: scan all tasks starting at (current+1) % MAX_TASKS, wrapping,
+    // for the first READY task. Task 0 is IDLE after its first yield, so the
+    // wrap never schedules it. Use a 32-bit load for TCB_TASK_ID: the field is
+    // 4 bytes and the adjacent state field lives at +140 (issue #93).
+    ldr w0, [x9, #TCB_TASK_ID]     // x0 = current task id (32-bit only)
+    add x0, x0, #1                 // start at current + 1
     cmp x0, #MAX_TASKS
-    b.ge 3f                        // wrapped around; try task 0? (but task 0 is IDLE)
+    b.lt 2f
+    mov x0, #0                     // wrap to task 0
+2:
+    mov x10, #0                    // candidates examined
+scan_loop:
+    cmp x10, #MAX_TASKS
+    b.ge 3f                        // full wrap with no READY task
     mov x8, #TCB_SIZE
-    mul x7, x0, x8               // x7 = x0 * x8 (TCB_SIZE)
-    add x7, x1, x7                 // x7 = next TCB base
+    mul x7, x0, x8                 // x7 = x0 * TCB_SIZE
+    add x7, x1, x7                 // x7 = candidate TCB base
     ldr w8, [x7, #TCB_STATE]
     cmp w8, #ST_READY
     beq found_ready
-    b 2b
+    add x0, x0, #1                 // advance to next task id
+    cmp x0, #MAX_TASKS
+    b.lt 4f
+    mov x0, #0                     // wrap
+4:
+    add x10, x10, #1
+    b scan_loop
 
 3:
-    // No other READY task found. Resume current task (no switch).
+    // No READY task found. Resume current task (no switch).
     b switch_done_noswitch
 
 found_ready:
@@ -160,9 +173,10 @@ found_ready:
     add x8, x8, :lo12:g_current_task
     str x0, [x8]
 
-    // Mark next task as RUNNING.
-    mov w7, #ST_RUNNING
-    str w7, [x7, #TCB_STATE]
+    // Mark next task as RUNNING. Use w10: x7 holds the next TCB base and must
+    // survive until the context restore below.
+    mov w10, #ST_RUNNING
+    str w10, [x7, #TCB_STATE]
 
     // Restore next task's context.
     ldp x19, x20, [x7, #TCB_X19]
