@@ -133,10 +133,12 @@ save_fault_frame:
 peek:
     mov x0, #0                          // success default (overwritten by load)
     adrp x9, g_peek_poke_active
-    add x9, x9, :lo12:g_peek_poke_active     // mark peek in progress
-    mov x10, #0
+    add x9, x9, :lo12:g_peek_poke_active
+    mov x10, #1                         // active = 1 (peek)
+    str x10, [x9]                       // mark peek in progress
     adrp x9, g_peek_poke_fault_ret
     add x9, x9, :lo12:g_peek_poke_fault_ret
+    mov x10, #0
     str x10, [x9]                       // on fault, return 0
     ldr x0, [x1]                     // may fault -> data_abort recovers
     adrp x9, g_peek_poke_active
@@ -149,10 +151,12 @@ peek:
 poke:
     mov x0, #0                          // success default
     adrp x9, g_peek_poke_active
-    add x9, x9, :lo12:g_peek_poke_active     // mark poke in progress
-    mov x10, #1
+    add x9, x9, :lo12:g_peek_poke_active
+    mov x10, #2                         // active = 2 (poke)
+    str x10, [x9]                       // mark poke in progress
     adrp x9, g_peek_poke_fault_ret
     add x9, x9, :lo12:g_peek_poke_fault_ret
+    mov x10, #1
     str x10, [x9]                       // on fault, return 1
     str x2, [x1]                     // may fault -> data_abort recovers
     adrp x9, g_peek_poke_active
