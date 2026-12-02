@@ -180,24 +180,40 @@ timer_selftest:
     // delta = after - before.
     sub x0, x20, x19
 
-    // Print before (hex).
+    // Print before (hex) with label.
+    adr x0, msg_selftest_before
+    bl uart_puts
     mov x0, x19
     bl uart_puthex
+    adr x0, msg_newline
+    bl uart_puts
 
-    // Print after (hex).
+    // Print after (hex) with label.
+    adr x0, msg_selftest_after
+    bl uart_puts
     mov x0, x20
     bl uart_puthex
+    adr x0, msg_newline
+    bl uart_puts
 
-    // Print delta (hex).
+    // Print delta (hex) with label.
+    adr x0, msg_selftest_delta
+    bl uart_puts
     mov x0, x20
     sub x0, x0, x19
     bl uart_puthex
+    adr x0, msg_newline
+    bl uart_puts
 
-    // Print freq (hex).
+    // Print freq (hex) with label.
+    adr x0, msg_selftest_freq
+    bl uart_puts
     adrp x0, g_timer_freq
     add x0, x0, :lo12:g_timer_freq
     ldr x0, [x0]
     bl uart_puthex
+    adr x0, msg_newline
+    bl uart_puts
 
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
@@ -207,4 +223,7 @@ timer_selftest:
 msg_selftest_before: .asciz "before="
 msg_selftest_after: .asciz "after="
 msg_selftest_freq: .asciz "freq="
+msg_selftest_delta: .asciz "delta="
+msg_newline: .asciz "\r\n"
+
 
