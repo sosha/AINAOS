@@ -54,23 +54,19 @@ syscall_dispatch:
     mov x0, #0xffffffff
     b sys_return
 
-// exit(x0 = exit code) — mark current task as EXITED and loop
+// exit(x0 = exit code) — mark current task as EXITED and yield away
 sys_exit:
-    // Mark current task as EXITED
-    // Current task ID from g_current_task
+    // Save exit code in x19 (callee-saved, survives task_exit/task_yield calls)
+    mov x19, x0
+    // Get current task ID
     adrp x1, g_current_task
     add x1, x1, :lo12:g_current_task
-    ldr x1, [x1]           // x1 = current task id
-    adrp x2, g_tcb_array
-    add x2, x2, :lo12:g_tcb_array
-    // TCB_STATE is at offset 140 within 160-byte TCB
-    // But we need to compute: TCB_base + (task_id * 160) + 140
-    // Since we can't do 64-bit multiply easily, let us use a simpler approach:
-    // Just mark task 0 (main) as exited for now, or loop.
-    // Actually, for the shell syscall, let us just exit the kernel cleanly.
-    // Mark task 0 as EXITED:
-    mov x2, #0             // task 0
-    // We'll keep it simple: just loop forever (reset expected)
+    ldr x0, [x1]           // x0 = current task id
+    // Mark it EXITED
+    bl task_exit
+    // Yield to next task (will never come back to this EXITED task)
+    bl task_yield
+    // Should never reach here
     b .
 
 // write(x1 = fd, x2 = buf, x3 = count) -> x0 = bytes written
@@ -79,16 +75,26 @@ sys_write:
     // fd = x1, buf start = x2, count = x3
     cmp x1, #1
     bne .not_stdout
-    // Output characters to UART until count exhausted or NULL
+    // Output characters to UART until count exhausted
     mov x0, #0            // bytes written counter
-    mov x0, x3            // return count (simple)
-    b .done_write
+    mov x19, x2           // x19 = buf (callee-saved)
+    mov x20, x3           // x20 = count (callee-saved)
+
+.write_loop:
+    cbz x20, .write_done  // count == 0 -> done
+    ldrb w1, [x19], #1    // load byte, post-increment buf
+    cbz w1, .write_done   // NULL byte -> done
+    bl uart_putc          // w1 = char, uart_putc clobbers x0,x2
+    add x0, x0, #1        // increment written count
+    sub x20, x20, #1      // decrement remaining count
+    b .write_loop
+
+.write_done:
+    b sys_return
 
 .not_stdout:
     mov x0, #0
-    b .done_write
-
-.done_write:
+    b sys_return
 
 // yield() -> performs task yield
 sys_yield:
