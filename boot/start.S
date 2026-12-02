@@ -67,16 +67,13 @@ bl uart_puts
 // Initialize MMU + caches (identity map 0x0-0x7FFFFFFFFF = 512 GB, 39-bit VA).
 bl mmu_init
 
-// Initialize GIC: QEMU virt GIC-400 at 0x08000000/0x08010000,
-// MT6795 GIC-400 at 0x10221000/0x10222000.
-#ifdef UART_QEMU
-mov x0, #0x08000000
-mov x1, #0x08010000
+// Initialize GIC: QEMU virt GIC-400 at 0x08000000/0x08010000, MT6795 GIC-400 at 0x10221000/0x10222000.
+#ifdef UART_MT6795
+mov x0, #0x10221000   // GICD (MT6795)
+mov x1, #0x10222000   // GICC (MT6795)
 #else
-movz x0, #0x1022, lsl #16   // 0x10220000
-movk x0, #0x1000// 0x10221000 (GICD)
-movz x1, #0x1022, lsl #16   // 0x10220000
-movk x1, #0x2000// 0x10222000 (GICC)
+mov x0, #0x08000000   // GICD (QEMU)
+mov x1, #0x08010000   // GICC (QEMU)
 #endif
 bl gic_set_base
 bl gic_init
