@@ -3,13 +3,13 @@
 // Implements issue #20 [P2-01]: build page tables, configure MAIR/TCR,
 // enable SCTLR_EL1.M/C/I with TLB invalidation, and provide mmu_dump.
 //
-// We use a single 4 KB-granule, 39-bit VA, TTBR0 identity map built from
-// 1 GB block descriptors at level 1 (512 entries). This is deliberately
-// simple and robust for QEMU virt, where all RAM lives at 0x40000000+:
+// We use a single 4 KB-granule, 39-bit VA (512 GB), TTBR0 identity map built from
+// 1 GB block descriptors at level 1 (512 entries). All 512 entries are populated:
+// entry 0 maps device MMIO, entries 1-511 map Normal WB RAM.
 //
 //   VA 0x00000000-0x3FFFFFFF  Device-nGnRnE  (GIC, UART, MMIO)
-//   VA 0x40000000-0x7FFFFFFF  Normal WB      (kernel + RAM, executable)
-//   VA 0x80000000-...         Normal WB      (future)
+//   VA 0x40000000-0x7FFFFFFF  Normal WB      (kernel + RAM, first 1 GB of RAM)
+//   VA 0x80000000-0x7FFFFFFFFF Normal WB      (remaining RAM, up to 512 GB)
 //
 // Level-1 block descriptor encoding (ARM ARM D5-2509):
 //   bits[1:0]   = 0b01 (Block)

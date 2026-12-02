@@ -64,7 +64,7 @@ bl uart_puts
 adr x0, msg_v01
 bl uart_puts
 
-// Initialize MMU + caches (identity map 0x0-0x7FFFFFFF).
+// Initialize MMU + caches (identity map 0x0-0x7FFFFFFFFF = 512 GB, 39-bit VA).
 bl mmu_init
 
 // Initialize GIC: QEMU virt GIC-400 at 0x08000000/0x08010000,
