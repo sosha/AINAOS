@@ -101,7 +101,7 @@ SELFTEST_LOG := /tmp/ainaos_selftest.log
 selftest: build
 	@rm -f "$(SELFTEST_LOG)"
 	@timeout 10 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
-		-nographic -nic none -kernel $(TARGET) >"$(SELFTEST_LOG)" 2>&1; \
+		-nographic -nic none -kernel $(TARGET) </dev/null >"$(SELFTEST_LOG)" 2>&1; \
 	code=$$?; \
 	echo "=== selftest serial output (code=$$code; 124 = QEMU timeout expected) ==="; \
 	cat "$(SELFTEST_LOG)" 2>/dev/null || true; \

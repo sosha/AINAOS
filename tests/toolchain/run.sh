@@ -25,7 +25,7 @@ log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 set +e
 timeout 5 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
-    -nographic -nic none -kernel hello.elf >"$log" 2>&1
+    -nographic -nic none -kernel hello.elf </dev/null >"$log" 2>&1
 code=$?
 set -e
 out="$(cat "$log")"
