@@ -157,8 +157,10 @@ str x0, [x1]
 // Initialize generic timer.
 bl timer_init
 
-// Timer self-test.
-bl timer_selftest
+// Timer self-test (acceptance build only: it waits one second).
+#ifdef CORE_SELFTEST
+    bl timer_selftest
+#endif
 
 // Try to load stage-2 from cache partition.
 
@@ -178,32 +180,53 @@ bl led_heartbeat
 // Initialize the scheduler (main/idle = task 0).
 bl sched_init
 
-// Create task 1: prints "T1 " and yields, forever.
-adr x0, task1_entry
-adrp x1, task_stacks
-add x1, x1, :lo12:task_stacks
-add x1, x1, #4096
-bl task_create
+#ifdef CORE_SELFTEST
+    // Core acceptance self-test (#23 timer, #24 scheduler). IRQs must be on
+    // for the tick counter and for sleep/wake.
+    msr daifclr, #2
+    bl timer_tick_test
+#ifdef TIMER_SOAK
+    b park_main
+#endif
+    bl sched_selftest_setup
+    b sched_idle
+#else
+    // Create task 1: prints "T1 " and yields, forever.
+    adr x0, task1_entry
+    adrp x1, task_stacks
+    add x1, x1, :lo12:task_stacks
+    add x1, x1, #4096
+    bl task_create
 
-// Create task 2: prints "T2 " and yields, forever.
-adr x0, task2_entry
-adrp x1, task_stacks
-add x1, x1, :lo12:task_stacks
-add x1, x1, #8192
-bl task_create
+    // Create task 2: prints "T2 " and yields, forever.
+    adr x0, task2_entry
+    adrp x1, task_stacks
+    add x1, x1, :lo12:task_stacks
+    add x1, x1, #8192
+    bl task_create
 
-// Unmask IRQs before the first yield so the tasks run with the generic timer
-// (PPI 30) enabled. The IRQ handler ticks/re-arms and returns to the same task;
-// it does not switch tasks (issue #96). Keep Debug/Abort/FIQ masked.
-msr daifclr, #2
+    // Unmask IRQs before the first yield so the tasks run with the generic
+    // timer (PPI 30) enabled. The IRQ handler ticks/re-arms and returns to the
+    // same task; it does not switch tasks (issue #96). Keep D/A/F masked.
+    msr daifclr, #2
 
-// Yield to task 1 so tasks 1 and 2 alternate.
-bl task_yield
+    // Yield to task 1 so tasks 1 and 2 alternate.
+    bl task_yield
+    b park_main
+#endif
 
-// Park main: forever wfi. Main won't reschedule after yielding.
+// Park main/idle: wfi until an IRQ, then loop.
 park_main:
-wfi
-b park_main
+    wfi
+    b park_main
+
+#ifdef CORE_SELFTEST
+// Idle loop for the self-test: dispatch a woken task, then wait for the timer.
+sched_idle:
+    bl task_yield
+    wfi
+    b sched_idle
+#endif
 
 .section .rodata
 msg_boot:
@@ -239,6 +262,8 @@ b 1b
 
 .section .bss
 .align 12
+.global __stack_space
+.global __stack_top
 __stack_space:
 .skip 4096
 __stack_top:
@@ -344,4 +369,264 @@ msg_st_no_fault:
     .asciz "FAULT-SELFTEST: FAIL (no fault taken)\r\n"
 msg_st_crlf:
     .asciz "\r\n"
+#endif
+
+#ifdef CORE_SELFTEST
+// ---- core acceptance self-test (#23 timer, #24 scheduler) ---------------
+// Built with -DCORE_SELFTEST (make coreelf). Two kernel tasks:
+//   - hold distinct values in x19-x28 across 500 cooperative switches,
+//   - verify uptime never goes backwards across a switch,
+//   - sleep 50 ms and verify the timer IRQ woke them.
+// The last one prints the task table and PASS/FAIL.
+.section .bss
+.align 8
+g_sched_remaining:
+    .zero 8
+.align 8
+g_sched_fail:
+    .zero 8
+
+.section .text
+.global sched_selftest_setup
+.type sched_selftest_setup, @function
+sched_selftest_setup:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+
+    adr x0, stress_task_a
+    adrp x1, task_stacks
+    add x1, x1, :lo12:task_stacks
+    add x1, x1, #4096
+    bl task_create
+
+    adr x0, stress_task_b
+    adrp x1, task_stacks
+    add x1, x1, :lo12:task_stacks
+    add x1, x1, #8192
+    bl task_create
+
+    adrp x9, g_sched_remaining
+    add x9, x9, :lo12:g_sched_remaining
+    mov x10, #2
+    str x10, [x9]
+
+    adrp x9, g_sched_fail
+    add x9, x9, :lo12:g_sched_fail
+    str xzr, [x9]
+
+    bl task_dump                     // both tasks READY, used=0
+
+    ldp x29, x30, [sp], #16
+    ret
+
+stress_task_a:
+    mov x0, #1
+    b stress_task_common
+
+stress_task_b:
+    mov x0, #2
+    b stress_task_common
+
+// x0 = task id. Frame: [sp,#0]=id [sp,#8]=iters [sp,#16]=fail [sp,#24]=t0
+.type stress_task_common, @function
+stress_task_common:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    sub sp, sp, #64
+    str x0, [sp, #0]
+    str xzr, [sp, #16]
+
+    // Pattern: x19..x28 = 0xDEADBEEF00000000 + id + n
+    movz x10, #0xBEEF
+    movk x10, #0xDEAD, lsl #16
+    lsl x10, x10, #32
+    add x19, x10, x0
+    add x20, x19, #1
+    add x21, x20, #1
+    add x22, x21, #1
+    add x23, x22, #1
+    add x24, x23, #1
+    add x25, x24, #1
+    add x26, x25, #1
+    add x27, x26, #1
+    add x28, x27, #1
+
+    mov x9, #500
+    str x9, [sp, #8]
+    bl timer_uptime_ns
+    str x0, [sp, #24]
+
+stress_loop:
+    bl task_yield
+
+    // Verify x19..x28 survived the switch. On mismatch, x11 records which
+    // register failed so the failure is diagnosable.
+    ldr x9, [sp, #0]
+    movz x10, #0xBEEF
+    movk x10, #0xDEAD, lsl #16
+    lsl x10, x10, #32
+    add x10, x10, x9                 // expected x19
+    cmp x19, x10
+    b.eq 10f
+    mov x11, #19
+    b stress_fail
+10:
+    add x10, x10, #1
+    cmp x20, x10
+    b.eq 11f
+    mov x11, #20
+    b stress_fail
+11:
+    add x10, x10, #1
+    cmp x21, x10
+    b.eq 12f
+    mov x11, #21
+    b stress_fail
+12:
+    add x10, x10, #1
+    cmp x22, x10
+    b.eq 13f
+    mov x11, #22
+    b stress_fail
+13:
+    add x10, x10, #1
+    cmp x23, x10
+    b.eq 14f
+    mov x11, #23
+    b stress_fail
+14:
+    add x10, x10, #1
+    cmp x24, x10
+    b.eq 15f
+    mov x11, #24
+    b stress_fail
+15:
+    add x10, x10, #1
+    cmp x25, x10
+    b.eq 16f
+    mov x11, #25
+    b stress_fail
+16:
+    add x10, x10, #1
+    cmp x26, x10
+    b.eq 17f
+    mov x11, #26
+    b stress_fail
+17:
+    add x10, x10, #1
+    cmp x27, x10
+    b.eq 18f
+    mov x11, #27
+    b stress_fail
+18:
+    add x10, x10, #1
+    cmp x28, x10
+    b.eq 19f
+    mov x11, #28
+    b stress_fail
+19:
+
+    // Uptime must not go backwards across a switch.
+    bl timer_uptime_ns
+    ldr x9, [sp, #24]
+    cmp x0, x9
+    b.hs 20f
+    mov x11, #1
+    b stress_fail
+20:
+
+    ldr x9, [sp, #8]
+    subs x9, x9, #1
+    str x9, [sp, #8]
+    b.ne stress_loop
+
+    // Sleep 50 ms; the timer IRQ must wake us after at least 50 ms.
+    bl timer_uptime_ns
+    mov x19, x0
+    mov x0, #50
+    bl task_sleep
+    bl timer_uptime_ns
+    sub x20, x0, x19
+    movz x9, #0xF080
+    movk x9, #0x02FA, lsl #16        // 50,000,000 ns
+    cmp x20, x9
+    b.hs 21f
+    mov x11, #2
+    b stress_fail
+21:
+    movz x9, #0x6500
+    movk x9, #0x1DCD, lsl #16        // 500,000,000 ns
+    cmp x20, x9
+    b.ls 22f
+    mov x11, #3
+    b stress_fail
+22:
+
+    adr x0, msg_sched_task_ok
+    bl uart_puts
+    ldr x0, [sp, #0]
+    bl uart_puthex_min
+    adr x0, msg_ok_end
+    bl uart_puts
+    b stress_finish
+
+stress_fail:
+    mov x21, x11                     // reason: 19-28 reg, 1 time, 2/3 sleep
+    adrp x9, g_sched_fail
+    add x9, x9, :lo12:g_sched_fail
+    mov x10, #1
+    str x10, [x9]
+    adr x0, msg_sched_task_fail
+    bl uart_puts
+    ldr x0, [sp, #0]
+    bl uart_puthex_min
+    adr x0, msg_fail_reason
+    bl uart_puts
+    mov x0, x21
+    bl uart_puthex_min
+    adr x0, msg_crlf2
+    bl uart_puts
+
+stress_finish:
+    adrp x9, g_sched_remaining
+    add x9, x9, :lo12:g_sched_remaining
+    ldr x10, [x9]
+    sub x10, x10, #1
+    str x10, [x9]
+    cbnz x10, stress_exit
+
+    bl task_dump
+    adrp x9, g_sched_fail
+    add x9, x9, :lo12:g_sched_fail
+    ldr x10, [x9]
+    cbz x10, 1f
+    adr x0, msg_sched_fail
+    b 2f
+1:
+    adr x0, msg_sched_pass
+2:
+    bl uart_puts
+
+stress_exit:
+    ldr x0, [sp, #0]
+    bl task_exit
+3:
+    bl task_yield
+    b 3b
+
+.section .rodata
+msg_sched_task_ok:
+    .asciz "SCHED-SELFTEST: task "
+msg_ok_end:
+    .asciz " regs ok time ok sleep ok\r\n"
+msg_sched_task_fail:
+    .asciz "SCHED-SELFTEST: FAIL task "
+msg_fail_reason:
+    .asciz " reason=0x"
+msg_crlf2:
+    .asciz "\r\n"
+msg_sched_pass:
+    .asciz "SCHED-SELFTEST: PASS\r\n"
+msg_sched_fail:
+    .asciz "SCHED-SELFTEST: FAIL\r\n"
 #endif

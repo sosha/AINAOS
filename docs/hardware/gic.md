@@ -66,20 +66,24 @@ vector slot 5 (IRQ, SPx)
   └─ irq_handler
        ├─ gic_ack()          → x0 = IRQ ID
        ├─ increment g_irq_counter
-       ├─ gic_eoi(x0)        → write EOIR
-       ├─ uart_puthex(counter)   [bring-up debug]
-       └─ eret
+       ├─ if ID == 30 (timer PPI):
+       │     timer_rearm()    → program next CNTP_CVAL
+       │     timer_tick()     → g_tick_counter++
+       │     sched_wake()     → SLEEPING → READY when a deadline passed
+       ├─ gic_eoi(x0)         → write EOIR
+       └─ eret                → back to the interrupted instruction
 ```
+
+The handler does not switch tasks (issue #96); see `docs/hardware/scheduler.md`
+and `docs/hardware/timer.md`.
 
 ## Routing plan (next)
 
-- **Timer PPI**: program `CNTP_TVAL_EL0` / `CNTP_CTL_EL0`, then route the
-  timer IRQ through `gic_route(irq, priority)`. The exact IRQ number for the
-  ARM generic timer depends on the GIC version and must be verified against
-  QEMU's GIC configuration before enabling.
+- **Timer PPI 30**: implemented — `timer_init` programs `CNTP_CVAL_EL0` /
+  `CNTP_CTL_EL0` and calls `gic_route(30, 0x40)`.
 - **UART RX**: configure PL011 RX interrupt, route via GIC.
-- **IRQ counter**: `g_irq_counter` is incremented on every IRQ and printed over
-  UART. The `irq` shell command (v0.2) will read it.
+- **IRQ counter**: `g_irq_counter` is incremented on every IRQ. The `irq` shell
+  command (v0.2) will read it.
 
 ## References
 

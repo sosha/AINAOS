@@ -22,9 +22,9 @@
 //   +120 : ttbr0_el1
 //   +128 : tpidr_el0
 //   +136 : task_id (4)
-//   +140 : state (4)   // 0=UNUSED 1=RUNNING 2=READY 3=IDLE 4=EXITED
-//   +144 : stack_base (8)
-//   +152 : pad (8)
+//   +140 : state (4)   // 0=UNUSED 1=RUNNING 2=READY 3=IDLE 4=EXITED 5=SLEEPING
+//   +144 : stack_top (8)
+//   +152 : wake_ns (8)   // absolute timer_uptime_ns() deadline for a sleeper
 
 .equ MAX_TASKS, 8
 
@@ -39,6 +39,7 @@
 .equ TCB_TASK_ID, 136
 .equ TCB_STATE,   140
 .equ TCB_STACK,   144
+.equ TCB_WAKE,    152
 .equ TCB_SIZE,    160
 
 .equ ST_UNUSED,  0
@@ -46,6 +47,7 @@
 .equ ST_READY,   2
 .equ ST_IDLE,    3
 .equ ST_EXITED,  4
+.equ ST_SLEEPING, 5
 
 .section .bss
 .align 12
@@ -67,6 +69,7 @@ g_task_ticks:
     .zero 8
 
 // Per-task stacks: task 0 (main) uses the boot stack; tasks 1..7 use these.
+.align 12
 .global task_stacks
 task_stacks:
     .skip 4096 * (MAX_TASKS - 1)
@@ -141,6 +144,7 @@ mark_ready:
     // wrap never schedules it. Use a 32-bit load for TCB_TASK_ID: the field is
     // 4 bytes and the adjacent state field lives at +140 (issue #93).
     ldr w0, [x9, #TCB_TASK_ID]     // x0 = current task id (32-bit only)
+    mov x6, x0                     // remember current id for the idle fallback
     add x0, x0, #1                 // start at current + 1
     cmp x0, #MAX_TASKS
     b.lt 2f
@@ -165,10 +169,22 @@ scan_loop:
     b scan_loop
 
 3:
-    // No READY task found. Resume current task (no switch).
-    b switch_done_noswitch
+    // No READY task found. If the current task just blocked (SLEEPING or
+    // EXITED), switch to the idle task so it stops running; idle parks in wfi
+    // and the timer IRQ will wake the sleeper. If we are already idle, there
+    // is nothing to switch to.
+    cbz x6, switch_done_noswitch
+    mov x0, #0                     // fallback: idle task 0
+    b found_ready
 
 found_ready:
+    // Recompute the TCB from x0 so both the scan path and the idle fallback
+    // land on the right task. (The fallback jumps here with x7 still pointing
+    // at the last candidate scanned.)
+    mov x8, #TCB_SIZE
+    mul x7, x0, x8
+    add x7, x1, x7
+
     // Publish new current task id.
     adrp x8, g_current_task
     add x8, x8, :lo12:g_current_task
@@ -201,9 +217,8 @@ found_ready:
 
     ret
 switch_done_noswitch:
-    // Nobody else ready: resume current task (no switch)
+    // Nobody else ready and we are idle: resume the current task (no switch).
     ret
-    ret                              // jump to next task's resume point
 
 
 // ------------------------------------------------------------
@@ -239,6 +254,8 @@ found_free:
     stp xzr, xzr, [x5, #TCB_X19 + 32]
     stp xzr, xzr, [x5, #TCB_X19 + 48]
     stp xzr, xzr, [x5, #TCB_X19 + 64]
+    str xzr, [x5, #TCB_X29]
+    str xzr, [x5, #TCB_WAKE]
 
     // x30 = entry (resume point for first switch).
     str x19, [x5, #TCB_X30]
@@ -312,7 +329,97 @@ task_set_tick:
 
 
 // ------------------------------------------------------------
-// task_dump — print task table over UART.
+// task_sleep(ms=x0) — block the current task for at least x0 milliseconds.
+//
+// Stores an absolute nanosecond deadline in the TCB, marks the task SLEEPING,
+// then yields. The timer IRQ calls sched_wake() on every tick to move it back
+// to READY once the deadline has passed. Using a nanosecond deadline (rather
+// than a raw tick count) guarantees the task never wakes early: the first tick
+// at or after the deadline flips it READY, so the overshoot is at most one
+// 100 Hz tick (10 ms). If nothing else is runnable, task_yield falls back to
+// the idle task, which parks in wfi.
+// ------------------------------------------------------------
+.global task_sleep
+.type task_sleep, @function
+task_sleep:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0                      // ms
+
+    // Locate the current TCB in a callee-saved register (x20): the call to
+    // timer_uptime_ns below clobbers the caller-saved scratch registers.
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    ldr x9, [x9]
+    adrp x20, g_tcb_array
+    add x20, x20, :lo12:g_tcb_array
+    mov x10, #TCB_SIZE
+    mul x10, x9, x10
+    add x20, x20, x10                // x20 = current TCB
+
+    // deadline = timer_uptime_ns() + ms * 1,000,000
+    bl timer_uptime_ns
+    movz x9, #0x4240
+    movk x9, #0x000F, lsl #16        // 1,000,000 ns per ms
+    mul x9, x19, x9
+    add x9, x0, x9                   // absolute deadline in ns
+    str x9, [x20, #TCB_WAKE]
+    mov w9, #ST_SLEEPING
+    str w9, [x20, #TCB_STATE]
+
+    bl task_yield
+
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+
+// ------------------------------------------------------------
+// sched_wake — move every SLEEPING task whose deadline has passed to READY.
+// Called from the timer IRQ. It only changes state; the cooperative switch
+// happens on the next task_yield (issue #96).
+// ------------------------------------------------------------
+.global sched_wake
+.type sched_wake, @function
+sched_wake:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+
+    bl timer_uptime_ns
+    mov x19, x0                      // now (ns)
+
+    adrp x21, g_tcb_array
+    add x21, x21, :lo12:g_tcb_array
+    mov x20, #0                      // index
+1:
+    cmp x20, #MAX_TASKS
+    b.ge 2f
+    mov x9, #TCB_SIZE
+    mul x9, x20, x9
+    add x9, x21, x9
+    ldr w10, [x9, #TCB_STATE]
+    cmp w10, #ST_SLEEPING
+    b.ne 3f
+    ldr x11, [x9, #TCB_WAKE]
+    cmp x11, x19                     // wake_ns <= now ?
+    b.hi 3f
+    mov w10, #ST_READY
+    str w10, [x9, #TCB_STATE]
+3:
+    add x20, x20, #1
+    b 1b
+2:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+
+// ------------------------------------------------------------
+// task_dump — print the task table over UART: id, state, sp, top, used.
 // ------------------------------------------------------------
 .global task_dump
 .type task_dump, @function
@@ -321,6 +428,7 @@ task_dump:
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
 
     adr x0, msg_task_hdr
     bl uart_puts
@@ -334,26 +442,37 @@ dump_loop:
     mov x0, #TCB_SIZE
     mul x21, x20, x0
     add x21, x19, x21
-    ldr w2, [x21, #TCB_STATE]
-    cbz w2, dump_next
+    ldr w22, [x21, #TCB_STATE]
+    cbz w22, dump_next              // skip UNUSED slots
 
-    mov x0, x20
-    bl uart_puthex
-    adr x0, msg_colon
+    adr x0, msg_task
     bl uart_puts
-
-    ldr x0, [x21, #TCB_STATE]
-    bl uart_puthex
+    mov x0, x20
+    bl uart_puthex_min
     adr x0, msg_space
     bl uart_puts
 
+    mov w0, w22
+    bl task_state_name
+    bl uart_puts
+
+    adr x0, msg_sp
+    bl uart_puts
     ldr x0, [x21, #TCB_SP]
     bl uart_puthex
-    adr x0, msg_space
-    bl uart_puts
 
+    adr x0, msg_top
+    bl uart_puts
     ldr x0, [x21, #TCB_STACK]
     bl uart_puthex
+
+    ldr x0, [x21, #TCB_STACK]
+    ldr x1, [x21, #TCB_SP]
+    sub x23, x0, x1                 // used = top - sp
+    adr x0, msg_used
+    bl uart_puts
+    mov x0, x23
+    bl uart_puthex_min
 
     adr x0, msg_nl
     bl uart_puts
@@ -363,9 +482,41 @@ dump_next:
     b dump_loop
 
 dump_done:
+    ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
+    ret
+
+// task_state_name(w0 = state) → x0 = name string.
+.global task_state_name
+.type task_state_name, @function
+task_state_name:
+    cmp w0, #ST_UNUSED
+    b.eq 1f
+    cmp w0, #ST_RUNNING
+    b.eq 2f
+    cmp w0, #ST_READY
+    b.eq 3f
+    cmp w0, #ST_IDLE
+    b.eq 4f
+    cmp w0, #ST_EXITED
+    b.eq 5f
+    cmp w0, #ST_SLEEPING
+    b.eq 6f
+    adr x0, msg_state_unknown
+    ret
+1:  adr x0, msg_state_unused
+    ret
+2:  adr x0, msg_state_running
+    ret
+3:  adr x0, msg_state_ready
+    ret
+4:  adr x0, msg_state_idle
+    ret
+5:  adr x0, msg_state_exited
+    ret
+6:  adr x0, msg_state_sleeping
     ret
 
 
@@ -381,6 +532,10 @@ sched_init:
     mov w1, #ST_RUNNING
     str w1, [x0, #TCB_STATE]
     str wzr, [x0, #TCB_TASK_ID]      // 4-byte: must not overlap state at +140
+    adrp x2, __stack_top
+    add x2, x2, :lo12:__stack_top
+    str x2, [x0, #TCB_STACK]         // so task_dump can show stack usage
+    str x2, [x0, #TCB_SP]
 
     adrp x1, g_task_count
     add x1, x1, :lo12:g_task_count
@@ -396,15 +551,31 @@ sched_init:
 .size task_yield, . - task_yield
 .size task_create, . - task_create
 .size task_exit, . - task_exit
+.size task_sleep, . - task_sleep
+.size sched_wake, . - sched_wake
 .size task_dump, . - task_dump
+.size task_state_name, . - task_state_name
 .size sched_init, . - sched_init
 
 .section .rodata
 msg_task_hdr:
-    .asciz "Tasks (id:state:sp:stack):\r\n"
-msg_colon:
-    .asciz ":"
+    .asciz "Tasks (id state sp top used):\r\n"
+msg_task:
+    .asciz "task "
 msg_space:
     .asciz " "
+msg_sp:
+    .asciz " sp=0x"
+msg_top:
+    .asciz " top=0x"
+msg_used:
+    .asciz " used=0x"
 msg_nl:
     .asciz "\r\n"
+msg_state_unused:   .asciz "UNUSED"
+msg_state_running:  .asciz "RUNNING"
+msg_state_ready:    .asciz "READY"
+msg_state_idle:     .asciz "IDLE"
+msg_state_exited:   .asciz "EXITED"
+msg_state_sleeping: .asciz "SLEEPING"
+msg_state_unknown:  .asciz "UNKNOWN"

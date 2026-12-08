@@ -89,6 +89,8 @@ irq_handler:
     // Re-arm before EOI: the generic timer is level-sensitive, so programming
     // the next compare value drops the line before we signal the GIC.
     bl timer_rearm
+    bl timer_tick                    // g_tick_counter++
+    bl sched_wake                    // SLEEPING -> READY when its tick is due
 1:
     mov x0, x19
     bl gic_eoi

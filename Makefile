@@ -25,6 +25,12 @@ SYMTAB  := $(BUILD)/symtab.$(PLATFORM).S
 FAULT_ELF    := $(BUILD)/ainaos.$(PLATFORM).fault.elf
 FAULT_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).fault.nosym.elf
 FAULT_SYMTAB := $(BUILD)/symtab.$(PLATFORM).fault.S
+CORE_ELF     := $(BUILD)/ainaos.$(PLATFORM).core.elf
+CORE_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).core.nosym.elf
+CORE_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).core.S
+SOAK_ELF     := $(BUILD)/ainaos.$(PLATFORM).soak.elf
+SOAK_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).soak.nosym.elf
+SOAK_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).soak.S
 GEN_SYMTAB   := tools/gen_symtab.py
 LDS     := boot/linker.ld
 
@@ -48,7 +54,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf timer-soak
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -88,6 +94,35 @@ $(FAULT_ELF): $(PAYLOAD_SRCS) $(LDS) $(FAULT_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DFAULT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(FAULT_SYMTAB)
 
 faultelf: $(FAULT_ELF)
+
+# Core acceptance self-test image (#23 timer, #24 scheduler).
+$(CORE_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DCORE_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(CORE_SYMTAB): $(CORE_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(CORE_NOSYM) --out $@
+
+$(CORE_ELF): $(PAYLOAD_SRCS) $(LDS) $(CORE_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DCORE_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(CORE_SYMTAB)
+
+coreelf: $(CORE_ELF)
+
+# 10-minute tick-stability soak. Opt-in: not part of `make test`.
+$(SOAK_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DCORE_SELFTEST -DTIMER_SOAK -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(SOAK_SYMTAB): $(SOAK_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(SOAK_NOSYM) --out $@
+
+$(SOAK_ELF): $(PAYLOAD_SRCS) $(LDS) $(SOAK_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DCORE_SELFTEST -DTIMER_SOAK -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SOAK_SYMTAB)
+
+soakelf: $(SOAK_ELF)
+
+timer-soak: $(SOAK_ELF)
+	bash tests/soak/timer_soak.sh $(SOAK_ELF)
 
 qemu:
 	@if [ -z "$(PAYLOAD_SRCS)" ]; then \
@@ -159,4 +194,7 @@ help:
 	@echo "  make test       checks + toolchain smoke test + tests/unit/*.sh"
 	@echo "  make size       enforce the size budgets"
 	@echo "  make check      no-C and no-blob gates"
+	@echo "  make faultelf   build the fault self-test image (issue #21)"
+	@echo "  make coreelf    build the timer/scheduler self-test image (#23/#24)"
+	@echo "  make timer-soak run the 10-minute tick-stability soak (opt-in)"
 	@echo "  make clean      remove build/"

@@ -1,40 +1,89 @@
 #!/bin/bash
-# Unit test: cooperative round-robin scheduling (regression test for issue #93).
+# Unit test: scheduler acceptance (#24).
 #
-# Boots the QEMU payload and checks that task 1 and task 2 both run and
-# alternate. A 64-bit read of the 32-bit TCB_TASK_ID field once pulled in the
-# adjacent state bits, so task_yield always took the "no switch" path and no
-# T1/T2 output appeared. A missing wrap-around scan shows up as a single T1
-# followed by an endless run of T2.
+# Part 1 (normal image): two cooperative tasks alternate visibly.
+# Part 2 (core self-test image): each task holds distinct values in x19-x28
+# across 500 switches, checks uptime never goes backwards, and sleeps 50 ms to
+# prove the timer-driven wake path works. The task table must list both tasks
+# with state and stack usage.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 cd "$root"
 
-echo "== test_sched_yield =="
+echo "== test_sched =="
+fail=0
 
-# Force the QEMU flavor even when the outer `make test` used PLATFORM=mt6795.
+# --- Part 1: visible alternation (normal image) ------------------------
 make --no-print-directory PLATFORM=qemu build >/dev/null
 
-log=$(mktemp)
-trap 'rm -f "$log"' EXIT
-
+log1=$(mktemp)
 set +e
 timeout 3 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
     -display none -serial stdio -nic none \
-    -kernel build/ainaos.qemu.elf >"$log" 2>&1
+    -kernel build/ainaos.qemu.elf >"$log1" 2>&1
 set -e
 
-t1=$(grep -o 'T1 ' "$log" | wc -l)
-t2=$(grep -o 'T2 ' "$log" | wc -l)
-
-# Both tasks must get a fair share: >10 each rules out "never switches" (0/0)
-# and "no wrap-around" (T1 runs once, then T2 forever).
+t1=$(grep -o 'T1 ' "$log1" | wc -l)
+t2=$(grep -o 'T2 ' "$log1" | wc -l)
 if [ "$t1" -gt 10 ] && [ "$t2" -gt 10 ]; then
-    echo "RESULT: PASS (T1=$t1 T2=$t2, tasks alternate)"
-    exit 0
+    echo "  ok: tasks alternate (T1=$t1 T2=$t2)"
+else
+    echo "  FAIL: no alternation (T1=$t1 T2=$t2)"
+    fail=1
+fi
+rm -f "$log1"
+
+# --- Part 2: register/time/sleep stress (core self-test image) --------
+make --no-print-directory PLATFORM=qemu coreelf >/dev/null
+
+log2=$(mktemp)
+set +e
+timeout 12 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
+    -nographic -nic none -kernel build/ainaos.qemu.core.elf \
+    </dev/null >"$log2" 2>&1
+set -e
+
+check() {
+    if grep -qF "$1" "$log2"; then
+        echo "  ok: $1"
+    else
+        echo "  MISSING: $1"
+        fail=1
+    fi
+}
+
+check "SCHED-SELFTEST: task 1 regs ok time ok sleep ok"
+check "SCHED-SELFTEST: task 2 regs ok time ok sleep ok"
+check "SCHED-SELFTEST: PASS"
+
+if grep -Eq 'task 1 (RUNNING|EXITED)' "$log2" && \
+   grep -Eq 'task 2 (RUNNING|EXITED)' "$log2"; then
+    echo "  ok: task table lists both tasks with a state"
+else
+    echo "  MISSING: task table rows for tasks 1 and 2"
+    fail=1
 fi
 
-echo "RESULT: FAIL (T1=$t1 T2=$t2; scheduler did not round-robin)"
-exit 1
+if grep -Eq 'used=0x[1-9a-fA-F]' "$log2"; then
+    echo "  ok: task table reports non-zero stack usage"
+else
+    echo "  MISSING: non-zero stack usage in the task table"
+    fail=1
+fi
+
+if grep -qF "SCHED-SELFTEST: FAIL" "$log2"; then
+    echo "  UNEXPECTED: scheduler self-test reported FAIL"
+    fail=1
+fi
+
+if [ "$fail" -ne 0 ]; then
+    echo "--- serial log ---"
+    sed 's/\r$//' "$log2"
+    echo "RESULT: FAIL"
+    exit 1
+fi
+
+rm -f "$log2"
+echo "RESULT: PASS (alternation, register/time/sleep stress, task table)"
