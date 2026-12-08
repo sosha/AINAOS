@@ -214,6 +214,9 @@ secondary_entry:
     adrp x0, __vectors_start2
     add x0, x0, :lo12:__vectors_start2
     msr vbar_el1, x0
+    mrs x0, cpacr_el1
+    orr x0, x0, #(3 << 20)
+    msr cpacr_el1, x0
     isb
 
     // Reuse core 0's level-1 table; only the translation registers are set.

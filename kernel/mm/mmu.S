@@ -44,9 +44,14 @@
 // entry 0 of that table maps the slab as a 2 MB block. Every other L2 entry is
 // invalid, so an offset outside the slab faults instead of aliasing other RAM.
 .equ USER_VA_BASE,   0x0000004000000000
+.equ USER_FB_VA,     0x0000004010000000
+.equ USER_BIG_VA,    0x0000004020000000
+.equ USER_SHM_VA,    0x0000004030000000
 .equ USER_L1_INDEX,  256
 .equ USER_SLAB_SIZE, 0x200000
 .equ USER_PA_BASE,   0x50000000
+.equ USER_BIG_PA,    0x51000000
+.equ USER_SHM_PA,    0x58000000
 .equ USER_MAX_TASKS, 8
 .equ USER_BLOCK_ATTR, 0xF45
 .equ USER_TABLE_ATTR, 0x3
@@ -63,6 +68,18 @@ user_l1_pool:
 .align 12
 user_l2_pool:
     .zero 4096 * USER_MAX_TASKS
+
+// Per-task upper VA bounds for extra mapped windows (0 = not mapped).
+.balign 8
+.global user_task_fb_end
+user_task_fb_end:
+    .zero 8 * USER_MAX_TASKS
+.global user_task_big_end
+user_task_big_end:
+    .zero 8 * USER_MAX_TASKS
+.global user_task_shm_end
+user_task_shm_end:
+    .zero 8 * USER_MAX_TASKS
 
 .section .text
 .align 4
@@ -210,7 +227,21 @@ user_space_create:
     orr x9, x21, #USER_TABLE_ATTR
     str x9, [x20, x10, lsl #3]
 
+    // Clear per-task optional window bounds (FB / BIG / SHM).
+    adrp x9, user_task_fb_end
+    add x9, x9, :lo12:user_task_fb_end
+    str xzr, [x9, x19, lsl #3]
+    adrp x9, user_task_big_end
+    add x9, x9, :lo12:user_task_big_end
+    str xzr, [x9, x19, lsl #3]
+    adrp x9, user_task_shm_end
+    add x9, x9, :lo12:user_task_shm_end
+    str xzr, [x9, x19, lsl #3]
+
     dsb ishst
+    tlbi vmalle1
+    dsb ish
+    isb
     mov x0, x20
     b 10f
 9:
@@ -221,6 +252,154 @@ user_space_create:
     ldp x29, x30, [sp], #16
     ret
 .size user_space_create, . - user_space_create
+
+// user_map_fb(x0 = task_id) -> x0 = USER_FB_VA + offset, or 0 if no FB.
+// Maps g_fb_base..(height*stride) into task's L2[128..143] as EL0/EL1 RW Normal WB.
+.global user_map_fb
+.type user_map_fb, @function
+user_map_fb:
+    cmp x0, #USER_MAX_TASKS
+    b.hs 9f
+    adrp x9, g_fb_base
+    add x9, x9, :lo12:g_fb_base
+    ldr x1, [x9]                     // x1 = fb_base PA
+    cbz x1, 9f
+    adrp x9, g_fb_height
+    add x9, x9, :lo12:g_fb_height
+    ldr w2, [x9]
+    adrp x9, g_fb_stride
+    add x9, x9, :lo12:g_fb_stride
+    ldr w3, [x9]
+    mul x2, x2, x3
+    cbz x2, 9f
+
+    mov x9, #0x200000
+    sub x9, x9, #1
+    and x10, x1, x9                  // x10 = fb offset inside 2 MB block
+    bic x11, x1, x9                  // x11 = aligned start PA
+    add x12, x1, x2                  // end PA
+    add x12, x12, x9
+    bic x12, x12, x9                 // aligned end PA
+    sub x12, x12, x11
+    lsr x12, x12, #21                // nblocks
+    cbz x12, 9f
+    cmp x12, #16
+    b.ls 1f
+    mov x12, #16                     // cap at 32 MB
+1:
+    lsl x13, x0, #12
+    adrp x14, user_l2_pool
+    add x14, x14, :lo12:user_l2_pool
+    add x14, x14, x13                // L2 base
+    movz x15, #USER_BLOCK_ATTR
+    mov x4, #0
+2:
+    add x5, x4, #128                 // L2[128 + k]
+    lsl x6, x4, #21
+    add x6, x11, x6
+    orr x6, x6, x15
+    str x6, [x14, x5, lsl #3]
+    add x4, x4, #1
+    cmp x4, x12
+    b.lo 2b
+
+    // Record mapped upper VA in user_task_fb_end[task_id]
+    movz x4, #0x40, lsl #32
+    movk x4, #0x1000, lsl #16        // USER_FB_VA
+    lsl x5, x12, #21
+    add x5, x4, x5
+    adrp x6, user_task_fb_end
+    add x6, x6, :lo12:user_task_fb_end
+    str x5, [x6, x0, lsl #3]
+
+    dsb ishst
+    tlbi vmalle1
+    dsb ish
+    isb
+    add x0, x4, x10                  // USER_FB_VA + offset
+    ret
+9:
+    mov x0, #0
+    ret
+.size user_map_fb, . - user_map_fb
+
+// user_map_shm(x0 = task_id, x1 = region_id, x2 = size_bytes) -> x0 = VA or 0.
+//   region_id 0: private >2MB slab (up to 16 MB) at USER_BIG_VA (0x4020000000)
+//   region_id 1: shared 16 MB IPC/weights window at USER_SHM_VA (0x4030000000)
+.global user_map_shm
+.type user_map_shm, @function
+user_map_shm:
+    cbz x0, 9f
+    cmp x0, #USER_MAX_TASKS
+    b.hs 9f
+    cbz x2, 9f
+
+    mov x9, #0x200000
+    sub x9, x9, #1
+    add x3, x2, x9
+    lsr x3, x3, #21                  // nblocks (2 MB each)
+    cmp x3, #8
+    b.ls 1f
+    mov x3, #8                       // cap at 16 MB (8 * 2 MB)
+1:
+    cbz x1, map_big
+    cmp x1, #1
+    b.ne 9f
+
+    // region 1: shared 16 MB window at PA USER_SHM_PA, VA USER_SHM_VA (L2[384..391])
+    movz x4, #USER_SHM_PA & 0xFFFF
+    movk x4, #(USER_SHM_PA >> 16) & 0xFFFF, lsl #16
+    movz x5, #0x40, lsl #32
+    movk x5, #0x3000, lsl #16        // USER_SHM_VA
+    mov x6, #384                     // L2 base index
+    adrp x7, user_task_shm_end
+    add x7, x7, :lo12:user_task_shm_end
+    b map_common
+
+map_big:
+    // region 0: per-task private 16 MB slab at PA USER_BIG_PA + (id-1)*16MB (L2[256..263])
+    sub x9, x0, #1
+    lsl x9, x9, #24                  // (id - 1) * 16 MB
+    movz x4, #USER_BIG_PA & 0xFFFF
+    movk x4, #(USER_BIG_PA >> 16) & 0xFFFF, lsl #16
+    add x4, x4, x9
+    movz x5, #0x40, lsl #32
+    movk x5, #0x2000, lsl #16        // USER_BIG_VA
+    mov x6, #256                     // L2 base index
+    adrp x7, user_task_big_end
+    add x7, x7, :lo12:user_task_big_end
+
+map_common:
+    lsl x9, x0, #12
+    adrp x10, user_l2_pool
+    add x10, x10, :lo12:user_l2_pool
+    add x10, x10, x9                 // L2 table base
+    movz x11, #USER_BLOCK_ATTR
+    mov x12, #0
+2:
+    add x13, x6, x12
+    lsl x14, x12, #21
+    add x14, x4, x14
+    orr x14, x14, x11
+    str x14, [x10, x13, lsl #3]
+    add x12, x12, #1
+    cmp x12, x3
+    b.lo 2b
+
+    lsl x12, x3, #21
+    add x12, x5, x12
+    str x12, [x7, x0, lsl #3]
+
+    dsb ishst
+    tlbi vmalle1
+    dsb ish
+    isb
+    mov x0, x5
+    ret
+9:
+    mov x0, #0
+    ret
+.size user_map_shm, . - user_map_shm
 
 // mmu_dump — print a summary over UART.
 .global mmu_dump

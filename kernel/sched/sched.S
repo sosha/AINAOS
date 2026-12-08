@@ -40,7 +40,56 @@
 .equ TCB_STATE,   140
 .equ TCB_STACK,   144
 .equ TCB_WAKE,    152
-.equ TCB_SIZE,    160
+.equ TCB_Q0,      160
+.equ TCB_FPSR,    672
+.equ TCB_FPCR,    676
+.equ TCB_SIZE,    688
+
+.macro SAVE_NEON base
+    stp q0,  q1,  [\base, #TCB_Q0 + 0]
+    stp q2,  q3,  [\base, #TCB_Q0 + 32]
+    stp q4,  q5,  [\base, #TCB_Q0 + 64]
+    stp q6,  q7,  [\base, #TCB_Q0 + 96]
+    stp q8,  q9,  [\base, #TCB_Q0 + 128]
+    stp q10, q11, [\base, #TCB_Q0 + 160]
+    stp q12, q13, [\base, #TCB_Q0 + 192]
+    stp q14, q15, [\base, #TCB_Q0 + 224]
+    stp q16, q17, [\base, #TCB_Q0 + 256]
+    stp q18, q19, [\base, #TCB_Q0 + 288]
+    stp q20, q21, [\base, #TCB_Q0 + 320]
+    stp q22, q23, [\base, #TCB_Q0 + 352]
+    stp q24, q25, [\base, #TCB_Q0 + 384]
+    stp q26, q27, [\base, #TCB_Q0 + 416]
+    stp q28, q29, [\base, #TCB_Q0 + 448]
+    stp q30, q31, [\base, #TCB_Q0 + 480]
+    mrs x10, fpsr
+    str w10, [\base, #TCB_FPSR]
+    mrs x10, fpcr
+    str w10, [\base, #TCB_FPCR]
+.endm
+
+.macro RESTORE_NEON base
+    ldp q0,  q1,  [\base, #TCB_Q0 + 0]
+    ldp q2,  q3,  [\base, #TCB_Q0 + 32]
+    ldp q4,  q5,  [\base, #TCB_Q0 + 64]
+    ldp q6,  q7,  [\base, #TCB_Q0 + 96]
+    ldp q8,  q9,  [\base, #TCB_Q0 + 128]
+    ldp q10, q11, [\base, #TCB_Q0 + 160]
+    ldp q12, q13, [\base, #TCB_Q0 + 192]
+    ldp q14, q15, [\base, #TCB_Q0 + 224]
+    ldp q16, q17, [\base, #TCB_Q0 + 256]
+    ldp q18, q19, [\base, #TCB_Q0 + 288]
+    ldp q20, q21, [\base, #TCB_Q0 + 320]
+    ldp q22, q23, [\base, #TCB_Q0 + 352]
+    ldp q24, q25, [\base, #TCB_Q0 + 384]
+    ldp q26, q27, [\base, #TCB_Q0 + 416]
+    ldp q28, q29, [\base, #TCB_Q0 + 448]
+    ldp q30, q31, [\base, #TCB_Q0 + 480]
+    ldr w10, [\base, #TCB_FPSR]
+    msr fpsr, x10
+    ldr w10, [\base, #TCB_FPCR]
+    msr fpcr, x10
+.endm
 
 .equ ST_UNUSED,  0
 .equ ST_RUNNING, 1
@@ -119,6 +168,7 @@ task_yield:
     str x10, [x9, #TCB_TTBR0]
     mrs x10, tpidr_el0
     str x10, [x9, #TCB_TPIDR]
+    SAVE_NEON x9
 
     // Mark the task we are leaving as READY (task 0 -> IDLE so it's not rescheduled by round-robin).
     ldr w10, [x9, #TCB_STATE]
@@ -223,12 +273,66 @@ found_ready:
 5:
     ldr x10, [x7, #TCB_TPIDR]
     msr tpidr_el0, x10
+    RESTORE_NEON x7
 
     ret
 switch_done_noswitch:
     // Nobody else ready and we are idle: resume the current task (no switch).
     ret
 
+
+// sched_alloc_slot() -> x0 = free TCB index (1..MAX_TASKS-1) or -1,
+//                         x1 = TCB base address (NEON area zeroed).
+// Prefers ST_UNUSED first so exited tasks stay visible in `tasks` until slots
+// fill up, then reclaims ST_EXITED slots (excluding g_current_task, issue #112).
+.type sched_alloc_slot, @function
+sched_alloc_slot:
+    adrp x1, g_tcb_array
+    add x1, x1, :lo12:g_tcb_array
+    mov x2, #TCB_SIZE
+    mov x0, #1
+1:
+    cmp x0, #MAX_TASKS
+    b.ge 2f
+    mul x4, x0, x2
+    add x5, x1, x4
+    ldr w6, [x5, #TCB_STATE]
+    cbz w6, 5f
+    add x0, x0, #1
+    b 1b
+2:
+    // Pass 2: reclaim any ST_EXITED slot that is not currently active
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    ldr x9, [x9]
+    mov x0, #1
+3:
+    cmp x0, #MAX_TASKS
+    b.ge 4f
+    cmp x0, x9
+    b.eq 31f
+    mul x4, x0, x2
+    add x5, x1, x4
+    ldr w6, [x5, #TCB_STATE]
+    cmp w6, #ST_EXITED
+    b.eq 5f
+31:
+    add x0, x0, #1
+    b 3b
+4:
+    mov x0, #-1
+    mov x1, #0
+    ret
+5:
+    // Zero the NEON save area (+160..+688) for the chosen slot.
+    add x9, x5, #TCB_Q0
+    add x10, x5, #TCB_SIZE
+6:
+    stp xzr, xzr, [x9], #16
+    cmp x9, x10
+    b.lo 6b
+    mov x1, x5
+    ret
 
 // ------------------------------------------------------------
 // task_create(entry=x0, stack_top=x1) -> task_id in x0, or -1.
@@ -242,22 +346,13 @@ task_create:
     mov x19, x0                      // entry
     mov x20, x1                      // stack_top
 
-    adrp x1, g_tcb_array
-    add x1, x1, :lo12:g_tcb_array
-    mov x2, #TCB_SIZE
-    mov x3, #0
-find_free:
-    cmp x3, #MAX_TASKS
-    b.ge create_fail
-    mul x4, x3, x2
-    add x5, x1, x4
-    ldr w6, [x5, #TCB_STATE]
-    cbz w6, found_free
-    add x3, x3, #1
-    b find_free
+    bl sched_alloc_slot
+    cmp x0, #0
+    b.lt create_fail
+    mov x3, x0
+    mov x5, x1
 
-found_free:
-    // x3 = task_id, x5 = TCB base. Zero the register save area.
+    // Zero scalar register save area.
     stp xzr, xzr, [x5, #TCB_X19]
     stp xzr, xzr, [x5, #TCB_X19 + 16]
     stp xzr, xzr, [x5, #TCB_X19 + 32]
@@ -327,22 +422,18 @@ task_create_user:
     stp x23, x24, [sp, #-16]!
 
     mov x19, x0                      // user entry
-    mov x20, x1                      // kernel stack top
+    mov x20, x1                      // kernel stack top (0 = auto-allocate)
     mov x21, x2                      // user stack top
 
-    adrp x23, g_tcb_array
-    add x23, x23, :lo12:g_tcb_array
-    mov x22, #0                      // candidate id
-find_user_slot:
-    cmp x22, #MAX_TASKS
-    b.ge create_user_fail
-    mov x9, #TCB_SIZE
-    mul x9, x22, x9
-    add x24, x23, x9                 // x24 = TCB base
-    ldr w9, [x24, #TCB_STATE]
-    cbz w9, user_slot_found
-    add x22, x22, #1
-    b find_user_slot
+    bl sched_alloc_slot
+    cmp x0, #0
+    b.lt create_user_fail
+    mov x22, x0
+    mov x24, x1
+    cbnz x20, user_slot_found
+    adrp x20, task_stacks
+    add x20, x20, :lo12:task_stacks
+    add x20, x20, x22, lsl #12       // slot_id * 4096
 
 user_slot_found:
     // Zero the register save area, leaving x19 = user stack top for the
@@ -409,11 +500,12 @@ user_trampoline:
 
 
 // ------------------------------------------------------------
-// task_exit(task_id=x0) — mark EXITED.
+// task_exit(task_id=x0) — mark EXITED and decrement g_task_count (#112).
 // ------------------------------------------------------------
 .global task_exit
 .type task_exit, @function
 task_exit:
+    cbz x0, 1f
     cmp x0, #MAX_TASKS
     b.ge 1f
     adrp x1, g_tcb_array
@@ -421,8 +513,19 @@ task_exit:
     mov x2, #TCB_SIZE
     mul x3, x0, x2
     add x1, x1, x3
+    ldr w4, [x1, #TCB_STATE]
+    cbz w4, 1f
+    cmp w4, #ST_EXITED
+    b.eq 1f
     mov w3, #ST_EXITED
     str w3, [x1, #TCB_STATE]
+    adrp x1, g_task_count
+    add x1, x1, :lo12:g_task_count
+    ldr w2, [x1]
+    cmp w2, #1
+    b.ls 1f
+    sub w2, w2, #1
+    str w2, [x1]
 1:
     ret
 

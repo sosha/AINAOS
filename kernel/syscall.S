@@ -20,35 +20,61 @@
 //   4: poke   (x0 = register/index, x1 = value) [monitor placeholder]
 //   5: read   (x0 = fd, x1 = buf, x2 = count) -> x0 = bytes read
 //   6: sleep  (x0 = milliseconds)
-//   7: getpid () -> x0 = task id
-//   8: time   () -> x0 = monotonic nanoseconds since boot
-//
-// User pointers are checked against the per-task 2 MB window defined in
-// kernel/mm/mmu.S before the kernel dereferences them. A pointer outside the
-// window is rejected with -EFAULT, so a bad pointer never faults the kernel.
+//   7: getpid     () -> x0 = task id
+//   8: time       () -> x0 = monotonic nanoseconds since boot
+//   9: fb_info    (x0 = out_buf{va,w,h,stride,fmt}) -> 0 / -ENODEV / -EFAULT
+//  10: fb_flush   () -> 0
+//  11: input_read (x0 = nonblock) -> byte (0..255) / -EAGAIN
+//  12: ipc_send   (x0 = dst_pid, x1 = buf, x2 = len) -> bytes / -errno
+//  13: ipc_recv   (x0 = out_src_pid_or_0, x1 = buf, x2 = maxlen, x3 = nonblock) -> len / -errno
+//  14: shm_map    (x0 = region_id, x1 = size_bytes) -> VA / -EINVAL
 
 // System call numbers (must match PLAN.md §3.6 and docs/hardware/el0.md)
-.equ SYS_EXIT,   0
-.equ SYS_WRITE,  1
-.equ SYS_YIELD,  2
-.equ SYS_PEEK,   3
-.equ SYS_POKE,   4
-.equ SYS_READ,   5
-.equ SYS_SLEEP,  6
-.equ SYS_GETPID, 7
-.equ SYS_TIME,   8
+.equ SYS_EXIT,       0
+.equ SYS_WRITE,      1
+.equ SYS_YIELD,      2
+.equ SYS_PEEK,       3
+.equ SYS_POKE,       4
+.equ SYS_READ,       5
+.equ SYS_SLEEP,      6
+.equ SYS_GETPID,     7
+.equ SYS_TIME,       8
+.equ SYS_FB_INFO,    9
+.equ SYS_FB_FLUSH,   10
+.equ SYS_INPUT_READ, 11
+.equ SYS_IPC_SEND,   12
+.equ SYS_IPC_RECV,   13
+.equ SYS_SHM_MAP,    14
 
-.equ EFAULT, -14
 .equ EBADF,  -9
+.equ EAGAIN, -11
+.equ EFAULT, -14
+.equ ENODEV, -19
+.equ EINVAL, -22
 .equ ENOSYS, -38
+
+.equ MAX_TASKS,      8
+.equ IPC_SLOTS,      4
+.equ IPC_MSG_MAX,    128
+.equ IPC_SLOT_SIZE,  136             // src_pid(4), len(4), data[128]
 
 // TCB state values (from kernel/sched/sched.S)
 .equ ST_EXITED, 4
 
-// User virtual window (see kernel/mm/mmu.S). Every task maps its own slab
-// here; the address itself is the same for all tasks.
+// User virtual window (see kernel/mm/mmu.S).
 .equ USER_VA_BASE, 0x0000004000000000
 .equ USER_VA_END,  0x0000004000200000
+
+.section .bss
+.balign 8
+ipc_mailboxes:
+    .zero MAX_TASKS * IPC_SLOTS * IPC_SLOT_SIZE
+ipc_head:
+    .zero MAX_TASKS * 4
+ipc_tail:
+    .zero MAX_TASKS * 4
+ipc_count:
+    .zero MAX_TASKS * 4
 
 .section .text
 .align 4
@@ -56,12 +82,12 @@
 .global syscall_dispatch
 .type syscall_dispatch, @function
 syscall_dispatch:
-    // Save the frame pointer, link register and the callee-saved registers
-    // this file uses (syscalls run on the task kernel stack and may yield).
+    // Save frame, LR, and callee-saved x19-x24 (syscalls may yield).
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
 
     cmp x8, #SYS_EXIT
     b.eq sys_exit
@@ -81,6 +107,18 @@ syscall_dispatch:
     b.eq sys_getpid
     cmp x8, #SYS_TIME
     b.eq sys_time
+    cmp x8, #SYS_FB_INFO
+    b.eq sys_fb_info
+    cmp x8, #SYS_FB_FLUSH
+    b.eq sys_fb_flush
+    cmp x8, #SYS_INPUT_READ
+    b.eq sys_input_read
+    cmp x8, #SYS_IPC_SEND
+    b.eq sys_ipc_send
+    cmp x8, #SYS_IPC_RECV
+    b.eq sys_ipc_recv
+    cmp x8, #SYS_SHM_MAP
+    b.eq sys_shm_map
 
     mov x0, #ENOSYS
     b sys_return
@@ -142,7 +180,10 @@ sys_read:
 read_wait:
     bl uart_getc_nb
     cmn w0, #1
-    b.eq read_wait                   // no byte yet
+    b.ne 1f                          // got a byte
+    bl task_yield                    // yield CPU while waiting (#112)
+    b read_wait
+1:
     strb w0, [x19], #1
     add x21, x21, #1
     sub x20, x20, #1
@@ -186,9 +227,204 @@ sys_poke:
     mov x0, #1
     b sys_return
 
+// fb_info(x0 = out_buf{u64 va, u32 w, u32 h, u32 stride, u32 fmt}) -> 0 / -ENODEV / -EFAULT
+sys_fb_info:
+    mov x19, x0
+    mov x1, #24
+    bl user_range_ok
+    cbnz x0, sys_return              // -EFAULT
+
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    ldr x0, [x9]
+    bl user_map_fb
+    mov x20, x0                      // mapped user VA (0 if no FB)
+    mov x0, #0
+    bl fb_info                       // x1=w, x2=h, x3=stride
+    str x20, [x19, #0]
+    str w1,  [x19, #8]
+    str w2,  [x19, #12]
+    str w3,  [x19, #16]
+    mov w4, #1                       // fmt = RGBA8888 (0xAABBGGRR)
+    str w4,  [x19, #20]
+    mov x0, #0
+    cbnz x20, sys_return
+    mov x0, #ENODEV
+    b sys_return
+
+// fb_flush() -> 0
+sys_fb_flush:
+    bl fb_flush
+    mov x0, #0
+    b sys_return
+
+// input_read(x0 = nonblock) -> byte (0..255) or -EAGAIN
+sys_input_read:
+    mov x19, x0
+1:
+    bl uart_getc_nb
+    cmn w0, #1
+    b.ne sys_return                  // byte in w0 (0..255)
+    cbnz x19, 2f
+    bl task_yield
+    b 1b
+2:
+    mov x0, #EAGAIN
+    b sys_return
+
+// ipc_send(x0 = dst_pid, x1 = buf, x2 = len) -> bytes_sent or -errno
+sys_ipc_send:
+    cbz x0, sys_inval
+    cmp x0, #MAX_TASKS
+    b.hs sys_inval
+    cmp x2, #IPC_MSG_MAX
+    b.hi sys_inval
+    mov x19, x0                      // dst_pid
+    mov x20, x1                      // user buf
+    mov x21, x2                      // len
+
+    mov x0, x20
+    mov x1, x21
+    bl user_range_ok
+    cbnz x0, sys_return              // -EFAULT
+
+    adrp x22, ipc_count
+    add x22, x22, :lo12:ipc_count
+    ldr w9, [x22, x19, lsl #2]
+    cmp w9, #IPC_SLOTS
+    b.hs sys_again                   // mailbox full
+
+    adrp x23, ipc_tail
+    add x23, x23, :lo12:ipc_tail
+    ldr w10, [x23, x19, lsl #2]      // tail slot 0..3
+
+    // slot_ptr = ipc_mailboxes + (dst_pid * 4 + tail) * IPC_SLOT_SIZE
+    lsl x11, x19, #2
+    add x11, x11, x10
+    mov x12, #IPC_SLOT_SIZE
+    mul x11, x11, x12
+    adrp x24, ipc_mailboxes
+    add x24, x24, :lo12:ipc_mailboxes
+    add x24, x24, x11
+
+    adrp x12, g_current_task
+    add x12, x12, :lo12:g_current_task
+    ldr w12, [x12]
+    str w12, [x24, #0]               // src_pid
+    str w21, [x24, #4]               // len
+
+    add x13, x24, #8
+    mov x14, #0
+1:
+    cmp x14, x21
+    b.hs 2f
+    ldrb w15, [x20, x14]
+    strb w15, [x13, x14]
+    add x14, x14, #1
+    b 1b
+2:
+    add w10, w10, #1
+    and w10, w10, #(IPC_SLOTS - 1)
+    str w10, [x23, x19, lsl #2]
+    add w9, w9, #1
+    str w9, [x22, x19, lsl #2]
+
+    mov x0, x21
+    b sys_return
+
+// ipc_recv(x0 = out_src_pid_or_0, x1 = buf, x2 = maxlen, x3 = nonblock) -> len or -errno
+sys_ipc_recv:
+    mov x19, x0                      // out_src_pid_or_0
+    mov x20, x1                      // user buf
+    mov x21, x2                      // maxlen
+    mov x22, x3                      // nonblock
+
+    mov x0, x20
+    mov x1, x21
+    bl user_range_ok
+    cbnz x0, sys_return
+    cbz x19, 1f
+    mov x0, x19
+    mov x1, #4
+    bl user_range_ok
+    cbnz x0, sys_return
+1:
+    adrp x23, g_current_task
+    add x23, x23, :lo12:g_current_task
+    ldr x23, [x23]                   // cur_pid
+    adrp x24, ipc_count
+    add x24, x24, :lo12:ipc_count
+recv_wait:
+    ldr w9, [x24, x23, lsl #2]
+    cbnz w9, recv_pop
+    cbnz x22, sys_again
+    bl task_yield
+    b recv_wait
+recv_pop:
+    adrp x10, ipc_head
+    add x10, x10, :lo12:ipc_head
+    ldr w11, [x10, x23, lsl #2]      // head slot 0..3
+
+    lsl x12, x23, #2
+    add x12, x12, x11
+    mov x13, #IPC_SLOT_SIZE
+    mul x12, x12, x13
+    adrp x14, ipc_mailboxes
+    add x14, x14, :lo12:ipc_mailboxes
+    add x14, x14, x12                // slot_ptr
+
+    ldr w12, [x14, #0]               // src_pid
+    ldr w13, [x14, #4]               // msg_len
+    cmp x13, x21
+    csel x15, x13, x21, lo           // copy_len = min(msg_len, maxlen)
+
+    add x14, x14, #8
+    mov x0, #0
+2:
+    cmp x0, x15
+    b.hs 3f
+    ldrb w1, [x14, x0]
+    strb w1, [x20, x0]
+    add x0, x0, #1
+    b 2b
+3:
+    cbz x19, 4f
+    str w12, [x19]                   // write *out_src_pid
+4:
+    add w11, w11, #1
+    and w11, w11, #(IPC_SLOTS - 1)
+    str w11, [x10, x23, lsl #2]
+    sub w9, w9, #1
+    str w9, [x24, x23, lsl #2]
+
+    mov x0, x15                      // return copied byte length
+    b sys_return
+
+// shm_map(x0 = region_id, x1 = size_bytes) -> user VA or -EINVAL
+sys_shm_map:
+    mov x19, x0
+    mov x20, x1
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    ldr x0, [x9]
+    mov x1, x19
+    mov x2, x20
+    bl user_map_shm
+    cbz x0, sys_inval
+    b sys_return
+
+sys_again:
+    mov x0, #EAGAIN
+    b sys_return
+
+sys_inval:
+    mov x0, #EINVAL
+    b sys_return
+
 sys_bad_fd:
     mov x0, #EBADF
 sys_return:
+    ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
@@ -198,24 +434,65 @@ sys_return:
 
 // ---- user pointer validation -------------------------------------------
 // user_range_ok(x0 = ptr, x1 = len) -> x0 = 0 if [ptr, ptr+len) lies entirely
-// inside the calling task's user window, or -EFAULT otherwise.
-//
-// The window is one 2 MB block that the per-task page table maps in full, so a
-// range check is sufficient: every byte inside the window is mapped and every
-// byte outside it is not.
+// inside one of the calling task's mapped user windows, or -EFAULT otherwise.
 .global user_range_ok
 .type user_range_ok, @function
 user_range_ok:
-    movz x9, #0x40, lsl #32          // USER_VA_BASE
-    cmp x0, x9
-    b.lo ur_bad
-    movz x10, #0x40, lsl #32         // USER_VA_END
-    movk x10, #0x20, lsl #16
     add x11, x0, x1                  // end = ptr + len
     cmp x11, x0
     b.lo ur_bad                      // 64-bit wrap
+
+    // 1. Default 2 MB slab: [0x4000000000, 0x4000200000)
+    movz x9, #0x40, lsl #32
+    cmp x0, x9
+    b.lo ur_bad
+    movz x10, #0x40, lsl #32
+    movk x10, #0x20, lsl #16
+    cmp x11, x10
+    b.ls ur_ok
+
+    adrp x12, g_current_task
+    add x12, x12, :lo12:g_current_task
+    ldr x12, [x12]
+    cmp x12, #MAX_TASKS
+    b.hs ur_bad
+
+    // 2. Mapped FB window: [0x4010000000, user_task_fb_end[cur])
+    adrp x13, user_task_fb_end
+    add x13, x13, :lo12:user_task_fb_end
+    ldr x10, [x13, x12, lsl #3]
+    cbz x10, 1f
+    movz x9, #0x40, lsl #32
+    movk x9, #0x1000, lsl #16
+    cmp x0, x9
+    b.lo 1f
+    cmp x11, x10
+    b.ls ur_ok
+1:
+    // 3. Large private >2MB slab: [0x4020000000, user_task_big_end[cur])
+    adrp x13, user_task_big_end
+    add x13, x13, :lo12:user_task_big_end
+    ldr x10, [x13, x12, lsl #3]
+    cbz x10, 2f
+    movz x9, #0x40, lsl #32
+    movk x9, #0x2000, lsl #16
+    cmp x0, x9
+    b.lo 2f
+    cmp x11, x10
+    b.ls ur_ok
+2:
+    // 4. Shared IPC/weights window: [0x4030000000, user_task_shm_end[cur])
+    adrp x13, user_task_shm_end
+    add x13, x13, :lo12:user_task_shm_end
+    ldr x10, [x13, x12, lsl #3]
+    cbz x10, ur_bad
+    movz x9, #0x40, lsl #32
+    movk x9, #0x3000, lsl #16
+    cmp x0, x9
+    b.lo ur_bad
     cmp x11, x10
     b.hi ur_bad
+ur_ok:
     mov x0, #0
     ret
 ur_bad:

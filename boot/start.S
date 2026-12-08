@@ -118,6 +118,12 @@ msr vbar_el2, x1
 // Mask all exceptions while we bring up the basics.
 msr daifset, #0xf
 
+// Enable FP/SIMD (NEON) at EL1 and EL0 (CPACR_EL1.FPEN = 0b11, bits [21:20]).
+mrs x0, cpacr_el1
+orr x0, x0, #(3 << 20)
+msr cpacr_el1, x0
+isb
+
 // Initialize UART: QEMU PL011 at 0x09000000, MT6795 UART0 at 0x11002000.
 #ifdef UART_QEMU
 movz x0, #0x0900, lsl #16
@@ -230,6 +236,13 @@ bl sched_init
     b el0_idle
 #endif
 
+#ifdef PREREQ_SELFTEST
+    msr daifclr, #2
+    bl prereq_selftest_setup
+    bl task_yield
+    b park_main
+#endif
+
 #ifdef EXEC_SELFTEST
     // Flat-binary loader acceptance (#52): load the embedded image (after a
     // deliberately corrupted copy is rejected), then hand the CPU to it. The
@@ -336,8 +349,9 @@ bl sched_init
     b park_main
 #endif
 
-// Park main/idle: wfi until an IRQ, then loop.
+// Park main/idle: yield cleanly if tasks became ready, else wfi.
 park_main:
+    bl task_yield
     wfi
     b park_main
 
