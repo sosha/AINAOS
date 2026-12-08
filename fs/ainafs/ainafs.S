@@ -751,6 +751,13 @@ lookup_fail:
 // ------------------------------------------------------------
 // afs_create(dir_inode, name, name_len, mode) -> x0 (new_inode or <0 error)
 //   Creates a new file or directory.
+//   Steps:
+//     1. Verify parent is a directory and name doesn't exist
+//     2. Allocate a free inode (scan inode table for mode=0)
+//     3. Initialize new inode (mode, size=0, links=1, timestamps)
+//     4. Allocate a data block for directory entry if parent dir is full
+//     5. Add directory entry to parent directory
+//     6. Write new inode and updated parent inode
 // ------------------------------------------------------------
 .global afs_create
 .type afs_create, @function
@@ -760,23 +767,512 @@ afs_create:
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
     stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
 
-    mov x19, x0                      // dir_inode
+    mov x19, x0                      // dir_inode (parent)
     mov x20, x1                      // name
     mov x21, x2                      // name_len
     mov x22, x3                      // mode
 
-    // TODO: full implementation
-    mov x0, #ENOSPC
+    // Check mounted
+    adrp x23, g_fs_mounted
+    add x23, x23, :lo12:g_fs_mounted
+    ldr x24, [x23]
+    cbz x24, create_not_mounted
+
+    // Check name_len valid
+    cbz x21, create_invalid_name
+    cmp x21, #255
+    b.hi create_invalid_name
+
+    // Read parent inode
+    sub sp, sp, #AINAFS_INODE_SIZE
+    mov x25, sp
+    mov x0, x19
+    mov x1, x25
+    bl afs_read_inode
+    cbnz x0, create_parent_read_fail
+
+    // Verify parent is a directory
+    ldrh w26, [x25, #0x1C]           // flags
+    cmp w26, #IFLAG_DIR
+    b.ne create_not_dir
+
+    // Check if name already exists
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl afs_lookup
+    cmp x0, #0
+    b.ge create_exists               // inode found (>=0)
+
+    // Check mode is file or dir
+    and w26, w22, #IFMT
+    cmp w26, #IFREG
+    beq create_mode_ok
+    cmp w26, #IFDIR
+    beq create_mode_ok
+    mov x0, #EINVAL
+    b create_done
+
+create_mode_ok:
+    // Allocate a free inode (scan inode table for mode=0)
+    bl afs_alloc_inode
+    cbnz x0, create_inode_allocated
+    // x0 < 0 means error (ENOSPC)
+    b create_done
+
+create_inode_allocated:
+    mov x26, x0                      // new_inode_num
+
+    // Initialize new inode
+    sub sp, sp, #AINAFS_INODE_SIZE
+    mov x27, sp
+    // Zero the inode
+    mov x0, x27
+    mov x1, #AINAFS_INODE_SIZE
+    bl memzero
+
+    // Set mode
+    strh w22, [x27, #0x00]
+    // uid = 0 (already zero)
+    // size = 0 (already zero)
+    // timestamps = 0 (already zero)
+    // links = 1
+    mov w23, #1
+    str w23, [x27, #0x14]
+    // blocks = 0 (already zero)
+    // flags
+    cmp w26, #IFDIR
+    cset w23, eq
+    add w23, w23, #IFLAG_DIR         // 1 for dir, 0 for file
+    str w23, [x27, #0x1C]
+
+    // Write new inode
+    mov x0, x26
+    mov x1, x27
+    bl afs_write_inode
+    cbnz x0, create_inode_write_fail
+
+    // Add directory entry to parent
+    mov x0, x19                      // parent inode
+    mov x1, x20                      // name
+    mov x2, x21                      // name_len
+    mov x3, x26                      // child inode
+    bl afs_add_dir_entry
+    cbnz x0, create_dir_entry_fail
+
+    // Update parent inode (mtime, ctime, size if dir)
+    // For now just update timestamps would be good, but skip for simplicity
+    // Write parent inode back
+    mov x0, x19
+    mov x1, x25
+    bl afs_write_inode
+    cbnz x0, create_parent_write_fail
+
+    // Success: return new inode number
+    mov x0, x26
+    b create_done
+
+create_not_mounted:
+    mov x0, #EINVAL
+    b create_done
+create_invalid_name:
+    mov x0, #EINVAL
+    b create_done
+create_parent_read_fail:
+    mov x0, #EIO
+    b create_done
+create_not_dir:
+    mov x0, #ENOTDIR
+    b create_done
+create_exists:
+    mov x0, #EEXIST
+    b create_done
+create_inode_write_fail:
+    mov x0, #EIO
+    b create_done
+create_dir_entry_fail:
+    mov x0, #EIO
+    b create_done
+create_parent_write_fail:
+    mov x0, #EIO
     b create_done
 
 create_done:
+    add sp, sp, #AINAFS_INODE_SIZE
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
 .size afs_create, . - afs_create
+
+// ------------------------------------------------------------
+// afs_alloc_inode() -> x0 (inode_num or <0 error)
+//   Scans inode table for a free inode (mode == 0).
+//   Returns inode number (1-based, 0 is invalid, 1 is reserved, 2 is root).
+// ------------------------------------------------------------
+.global afs_alloc_inode
+.type afs_alloc_inode, @function
+afs_alloc_inode:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+
+    // Check mounted
+    adrp x19, g_fs_mounted
+    add x19, x19, :lo12:g_fs_mounted
+    ldr x20, [x19]
+    cbz x20, alloc_inode_not_mounted
+
+    // Get inode table info
+    adrp x19, g_fs_inode_table_lba
+    add x19, x19, :lo12:g_fs_inode_table_lba
+    ldr x20, [x19]                   // inode_table_lba
+
+    adrp x21, g_fs_inode_count
+    add x21, x21, :lo12:g_fs_inode_count
+    ldr w21, [x21]                   // inode_count
+
+    // Start scanning from inode 3 (0=invalid, 1=reserved, 2=root)
+    mov x22, #3
+    mov x23, x20                     // current LBA
+    mov x24, #0                      // inode index in current block
+
+alloc_scan_loop:
+    cmp x22, x21
+    b.hs alloc_inode_full
+
+    // Calculate which block and offset
+    // inode_num = x22
+    // block_index = (inode_num - 1) / 16  (since inode 1 is at index 0 in block 0)
+    // inode_index = (inode_num - 1) % 16
+    sub x25, x22, #1
+    lsr x26, x25, #4                 // / 16
+    and x27, x25, #15                // % 16
+
+    // Check if we need to read a new block
+    cmp x26, x24
+    beq alloc_check_inode
+
+    // Read new inode table block
+    sub sp, sp, #AINAFS_BLOCK_SIZE
+    mov x28, sp
+    mov x0, x20
+    add x0, x0, x26
+    mov x1, x28
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne alloc_inode_read_fail
+    mov x23, x28                     // current block buffer
+    mov x24, x26                     // current block index
+    b alloc_check_inode
+
+alloc_check_inode:
+    // Check mode at offset inode_index * 256
+    lsl x25, x27, #8                 // * 256
+    add x25, x23, x25
+    ldrh w29, [x25, #0x00]           // mode
+    cbz w29, alloc_inode_found       // mode == 0 means free
+
+    add x22, x22, #1
+    b alloc_scan_loop
+
+alloc_inode_found:
+    // Mark as allocated by writing a non-zero mode (will be overwritten by caller)
+    // We just return the inode number; caller initializes fully
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, x22
+    b alloc_inode_done
+
+alloc_inode_full:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #ENOSPC
+    b alloc_inode_done
+
+alloc_inode_read_fail:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #EIO
+    b alloc_inode_done
+
+alloc_inode_not_mounted:
+    mov x0, #EINVAL
+
+alloc_inode_done:
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size afs_alloc_inode, . - afs_alloc_inode
+
+// ------------------------------------------------------------
+// afs_add_dir_entry(parent_inode, name, name_len, child_inode) -> x0 (0=ok, <0=error)
+//   Adds a directory entry to the parent directory.
+//   Allocates a new data block if the directory is full.
+// ------------------------------------------------------------
+.global afs_add_dir_entry
+.type afs_add_dir_entry, @function
+afs_add_dir_entry:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+
+    mov x19, x0                      // parent_inode
+    mov x20, x1                      // name
+    mov x21, x2                      // name_len
+    mov x22, x3                      // child_inode
+
+    // Check mounted
+    adrp x23, g_fs_mounted
+    add x23, x23, :lo12:g_fs_mounted
+    ldr x24, [x23]
+    cbz x24, add_dir_not_mounted
+
+    // Read parent inode
+    sub sp, sp, #AINAFS_INODE_SIZE
+    mov x25, sp
+    mov x0, x19
+    mov x1, x25
+    bl afs_read_inode
+    cbnz x0, add_dir_read_fail
+
+    // Verify it's a directory
+    ldrh w26, [x25, #0x1C]
+    cmp w26, #IFLAG_DIR
+    b.ne add_dir_not_dir
+
+    // Try to find space in existing direct blocks
+    mov x26, #0
+add_dir_find_block:
+    cmp x26, #AINAFS_DIRECT_BLOCKS
+    b.hs add_dir_need_new_block
+
+    // Compute direct block offset
+    mov x27, #8
+    mul x27, x26, x27
+    add x27, x27, #0x20
+    ldr x27, [x25, x27]
+    cbz x27, add_dir_need_new_block
+
+    // Read this directory block
+    sub sp, sp, #AINAFS_BLOCK_SIZE
+    mov x28, sp
+    mov x0, x27
+    mov x1, x28
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne add_dir_read_block_fail
+
+    // Scan for free entry (inode == 0)
+    mov x29, x28                     // buffer
+    mov x30, #0                      // offset
+add_dir_scan:
+    cmp x30, #AINAFS_BLOCK_SIZE
+    b.hs add_dir_next_block
+
+    ldr x0, [x29, x30]               // inode number
+    cbz x0, add_dir_found_space
+
+    // Get name_len to skip to next entry
+    add x0, x29, x30
+    add x0, x0, #8
+    ldrb w0, [x0]
+    cbz w0, add_dir_found_space      // name_len=0 = end of valid entries
+
+    // Skip to next entry (12 + name_len, aligned to 4)
+    uxtw x0, w0
+    add x0, x0, #12
+    add x0, x0, #3
+    and x0, x0, #-4
+    add x30, x30, x0
+    b add_dir_scan
+
+add_dir_found_space:
+    // Found space at offset x30 in block x28
+    // Write directory entry:
+    //   inode (8) | name_len (1) | file_type (1) | reserved (2) | name (name_len)
+    str x22, [x29, x30]              // child inode
+    add x0, x29, x30
+    add x0, x0, #8
+    strb w21, [x0]                   // name_len
+    // file_type: 1=file, 2=dir
+    add x0, x29, x30
+    add x0, x0, #9
+    mov w9, #1
+    ldrh w27, [x25, #0x00]           // child mode
+    and w27, w27, #IFMT
+    cmp w27, #IFDIR
+    mov w10, #2
+    csel w9, w9, w10, eq
+    strb w9, [x0]                   // file_type
+    // reserved (2 bytes) = 0 (already zero)
+    // Copy name
+    add x0, x29, x30
+    add x0, x0, #12
+    mov x1, x20
+    mov x2, x21
+    bl memcpy
+
+    // Write block back
+    mov x0, x27
+    mov x1, x28
+    mov x2, #1
+    bl mmc_write_block
+    cmp x0, #1
+    b.ne add_dir_write_fail
+
+    // Update parent inode size (increase by entry size)
+    // Entry size = 12 + name_len (aligned to 4)
+    add x0, x21, #12
+    add x0, x0, #3
+    and x0, x0, #-4
+    ldr x30, [x25, #0x04]            // current size
+    add x30, x30, x0
+    str x30, [x25, #0x04]
+
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    add sp, sp, #AINAFS_INODE_SIZE
+    mov x0, #0
+    b add_dir_done
+
+add_dir_next_block:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    add x26, x26, #1
+    b add_dir_find_block
+
+add_dir_need_new_block:
+    // Allocate a new block for directory entries
+    bl afs_alloc_block
+    cbnz x0, add_dir_block_allocated
+    // x0 < 0 error
+    add sp, sp, #AINAFS_INODE_SIZE
+    b add_dir_done
+
+add_dir_block_allocated:
+    mov x27, x0                      // new block LBA
+
+    // Find first free direct block slot in parent inode
+    mov x28, #0
+add_dir_find_slot:
+    cmp x28, #AINAFS_DIRECT_BLOCKS
+    b.hs add_dir_no_slot
+
+    mov x29, #8
+    mul x29, x28, x29
+    add x29, x29, #0x20
+    ldr x30, [x25, x29]
+    cbz x30, add_dir_slot_found
+    add x28, x28, #1
+    b add_dir_find_slot
+
+add_dir_slot_found:
+    // Write new block LBA to inode
+    str x27, [x25, x29]
+
+    // Initialize new directory block (zero it)
+    sub sp, sp, #AINAFS_BLOCK_SIZE
+    mov x29, sp
+    mov x0, x29
+    mov x1, #AINAFS_BLOCK_SIZE
+    bl memzero
+
+    // Write first entry at offset 0
+    str x22, [x29, #0]               // child inode
+    strb w21, [x29, #8]              // name_len
+    // file_type
+    add x0, x29, #9
+    mov w9, #1
+    ldrh w27, [x25, #0x00]
+    and w27, w27, #IFMT
+    cmp w27, #IFDIR
+    mov w10, #2
+    csel w9, w9, w10, eq
+    strb w9, [x0]
+    // Copy name
+    add x0, x29, #12
+    mov x1, x20
+    mov x2, x21
+    bl memcpy
+
+    // Write new block
+    mov x0, x27
+    mov x1, x29
+    mov x2, #1
+    bl mmc_write_block
+    cmp x0, #1
+    b.ne add_dir_write_fail
+
+    // Update parent inode size
+    add x0, x21, #12
+    add x0, x0, #3
+    and x0, x0, #-4
+    ldr x30, [x25, #0x04]
+    add x30, x30, x0
+    str x30, [x25, #0x04]
+
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    add sp, sp, #AINAFS_INODE_SIZE
+    mov x0, #0
+    b add_dir_done
+
+add_dir_no_slot:
+    add sp, sp, #AINAFS_INODE_SIZE
+    mov x0, #ENOSPC
+    b add_dir_done
+
+add_dir_not_mounted:
+    mov x0, #EINVAL
+    b add_dir_done
+add_dir_read_fail:
+    mov x0, #EIO
+    b add_dir_done
+add_dir_not_dir:
+    mov x0, #ENOTDIR
+    b add_dir_done
+add_dir_read_block_fail:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #EIO
+    b add_dir_done
+add_dir_write_fail:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #EIO
+    b add_dir_done
+
+add_dir_done:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size afs_add_dir_entry, . - afs_add_dir_entry
+
+// ------------------------------------------------------------
+// memzero(dst, len) -> x0 = dst
+// ------------------------------------------------------------
+.global memzero
+.type memzero, @function
+memzero:
+    cbz x1, 2f
+1:
+    strb wzr, [x0], #1
+    subs x1, x1, #1
+    b.ne 1b
+2:
+    ret
+.size memzero, . - memzero
 
 // ------------------------------------------------------------
 // afs_read_file(inode_num, offset, buffer, size) -> x0 (bytes read or <0 error)
