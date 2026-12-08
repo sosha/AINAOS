@@ -60,9 +60,9 @@ RUNTIME_DIRS := boot kernel drivers fs user platform
 PAYLOAD_SRCS := $(shell find $(RUNTIME_DIRS) -type f \( -name '*.S' -o -name '*.s' \) 2>/dev/null)
 
 ifeq ($(PLATFORM),mt6795)
-    # Keep all found files including platform/mt6795/init.S and drivers/mmc_mtk.S
+    # Keep all found files including platform/mt6795/init.S, drivers/mmc_mtk.S, fs/ainafs/ainafs.S, kernel/gpt.S
 else
-    PAYLOAD_SRCS := $(filter-out platform/mt6795/init.S drivers/mmc_mtk.S fs/ainafs/ainafs.S,$(PAYLOAD_SRCS))
+    PAYLOAD_SRCS := $(filter-out platform/mt6795/init.S drivers/mmc_mtk.S fs/ainafs/ainafs.S kernel/gpt.S,$(PAYLOAD_SRCS))
 endif
 
 # Ensure start.S (entry point) is linked first so the flat binary starts at _start, not panic
@@ -73,7 +73,7 @@ ifeq ($(UART_QEMU),1)
     AARCH64_FLAGS += -DUART_QEMU
 endif
 ifeq ($(UART_MT6795),1)
-    AARCH64_FLAGS += -DUART_MT6795
+    AARCH64_FLAGS += -DUART_MT6795 -DPLATFORM_MT6795
 endif
 
 .PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf typeaheadelf timer-soak

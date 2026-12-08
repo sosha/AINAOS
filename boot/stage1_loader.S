@@ -4,6 +4,10 @@
 // Tries to load stage-2 from the "cache" partition (mmcblk0p17) by
 // querying GPT (kernel/gpt.S) and reading via eMMC PIO (drivers/mmc_mtk.S).
 // If any step fails, returns -1 so boot falls back to built-in payload.
+//
+// Only built for MT6795 where GPT/eMMC drivers exist.
+
+#ifdef PLATFORM_MT6795
 
     .section .text
     .align 4
@@ -31,3 +35,5 @@ load_stage2_from_cache:
 .section .rodata
 cache_name:
     .asciz "cache"
+
+#endif
