@@ -16,6 +16,12 @@ SECTIONS
     }
     .text : {
         *(.text*)
+        . = ALIGN(0x1000);
+        __llm_blob_start = .;
+        KEEP(*(.llm.entry))
+        KEEP(*(.llm.code))
+        KEEP(*(.llm.weights))
+        __llm_blob_end = .;
     }
 
     . = ALIGN(0x800);

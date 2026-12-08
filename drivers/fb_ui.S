@@ -298,6 +298,58 @@ fb_ui_render:
     LOAD_U32 w4, COL_ORANGE
     bl fb_rect
 
+    // Check if resident LLM SHM at 0x58000000 has live telemetry (magic="AINA" && req_cnt>0)
+    movz x24, #0x5800, lsl #16
+    ldr w9, [x24, #0x00]
+    movz w10, #0x4E41
+    movk w10, #0x4149, lsl #16
+    cmp w9, w10
+    b.ne ui_harness_static
+    ldr w9, [x24, #0x1C]
+    cbz w9, ui_harness_static
+
+    mov x0, #88
+    mov x1, #268
+    adr x2, ui_llm_live
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl fb_draw_text
+
+    mov x0, #400
+    mov x1, #268
+    add x2, x24, #0xC0               // shm_action
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl fb_draw_text
+
+    mov x0, #760
+    mov x1, #268
+    ldr w2, [x24, #0x08]             // shm_tokens_per_s
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl fb_draw_dec
+
+    mov x0, #920
+    mov x1, #268
+    adr x2, ui_llm_toks
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl fb_draw_text
+
+    mov x0, #88
+    mov x1, #314
+    add x2, x24, #0x60               // shm_reply
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #2
+    bl fb_draw_text
+    b ui_harness_done
+
+ui_harness_static:
     mov x0, #88
     mov x1, #268
     adr x2, ui_harness_1
@@ -313,6 +365,7 @@ fb_ui_render:
     mov w4, #0
     mov w5, #2
     bl fb_draw_text
+ui_harness_done:
 
     // 5. Metro Tiles Row 1 (y=384, h=324)
     // Left tile: CORE / BOOT (orange)
@@ -707,6 +760,8 @@ ui_hero_title: .asciz "ainaos"
 ui_hero_sub:   .asciz "slab-metro silicon diagnostics"
 ui_harness_1:  .asciz "AINA HARNESS: READY (LLM STAGE NEXT)"
 ui_harness_2:  .asciz "WDT:OFF  MMU:ON  GIC:32B  FB:RGBA8888"
+ui_llm_live:   .asciz "AINA: READY"
+ui_llm_toks:   .asciz "TOK/S"
 ui_t1_hdr:     .asciz "CORE / BOOT"
 ui_t2_hdr:     .asciz "IRQ / TIMER"
 ui_t3_hdr:     .asciz "MEMORY / MMU"

@@ -351,6 +351,11 @@ task_create:
     b.lt create_fail
     mov x3, x0
     mov x5, x1
+    cbnz x20, 1f
+    adrp x20, task_stacks
+    add x20, x20, :lo12:task_stacks
+    add x20, x20, x3, lsl #12        // auto-allocate slot_id * 4096
+1:
 
     // Zero scalar register save area.
     stp xzr, xzr, [x5, #TCB_X19]

@@ -243,6 +243,16 @@ bl sched_init
     b park_main
 #endif
 
+#ifdef LLM_SELFTEST
+    bl llm_launch_daemon
+    adr x0, llm_selftest
+    mov x1, #0
+    bl task_create
+    msr daifclr, #2
+    bl task_yield
+    b park_main
+#endif
+
 #ifdef EXEC_SELFTEST
     // Flat-binary loader acceptance (#52): load the embedded image (after a
     // deliberately corrupted copy is rejected), then hand the CPU to it. The

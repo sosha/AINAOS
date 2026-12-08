@@ -55,6 +55,9 @@ TYPEAHEAD_ELF := $(BUILD)/ainaos.$(PLATFORM).typeahead.elf
 PREREQ_ELF    := $(BUILD)/ainaos.$(PLATFORM).prereq.elf
 PREREQ_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).prereq.nosym.elf
 PREREQ_SYMTAB := $(BUILD)/symtab.$(PLATFORM).prereq.S
+LLM_ELF       := $(BUILD)/ainaos.$(PLATFORM).llm.elf
+LLM_NOSYM     := $(BUILD)/ainaos.$(PLATFORM).llm.nosym.elf
+LLM_SYMTAB    := $(BUILD)/symtab.$(PLATFORM).llm.S
 GEN_SYMTAB   := tools/gen_symtab.py
 MKAINABIN    := tools/mkainabin.py
 LDS     := boot/linker.ld
@@ -79,7 +82,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795 -DPLATFORM_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf typeaheadelf prereqelf timer-soak
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf timer-soak
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -255,6 +258,19 @@ $(PREREQ_ELF): $(PAYLOAD_SRCS) $(LDS) $(PREREQ_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DPREREQ_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(PREREQ_SYMTAB)
 
 prereqelf: $(PREREQ_ELF)
+
+# Resident background LLM runtime & harness acceptance image (#67, #68, #69).
+$(LLM_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DLLM_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(LLM_SYMTAB): $(LLM_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(LLM_NOSYM) --out $@
+
+$(LLM_ELF): $(PAYLOAD_SRCS) $(LDS) $(LLM_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DLLM_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(LLM_SYMTAB)
+
+llmelf: $(LLM_ELF)
 
 timer-soak: $(SOAK_ELF)
 	bash tests/soak/timer_soak.sh $(SOAK_ELF)

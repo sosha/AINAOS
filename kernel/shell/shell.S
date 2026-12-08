@@ -69,6 +69,11 @@ shell_run:
     adr x0, msg_banner
     bl uart_puts
 
+#ifdef UART_MT6795
+    // Resident LLM startup inference (#69): start PID daemon & run initial status prompt
+    adr x0, arg_llm_def
+    bl llm_host_query
+#endif
     bl fb_ui_render
 
 shell_prompt:
@@ -492,6 +497,12 @@ shell_execute:
     bl str_eq
     cbnz w0, do_ui
 
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_llm
+    bl str_eq
+    cbnz w0, do_llm
+
     b do_unknown
 
 do_help:
@@ -728,6 +739,21 @@ do_ui:
     bl uart_puts
     b exec_done
 
+do_llm:
+    mov x0, x19
+10:
+    ldrb w9, [x0]
+    cmp w9, #0x20
+    b.ne 11f
+    add x0, x0, #1
+    b 10b
+11:
+    cbnz w9, 12f
+    adr x0, arg_llm_def
+12:
+    bl llm_host_query
+    b exec_done
+
 do_unknown:
     adr x0, msg_unknown
     bl uart_puts
@@ -870,6 +896,7 @@ msg_help:
            "  poke <hex> <hex>  write 64-bit word (guarded)\r\n" \
            "  debug [on|off]    enable/disable peek and poke\r\n" \
            "  ui [hex]          render Slab-Metro dashboard\r\n" \
+           "  llm [prompt]      run resident NEON LLM inference\r\n" \
            "  panic             take a synchronous fault\r\n" \
            "  reboot            PSCI SYSTEM_RESET\r\n" \
            "  poweroff          PSCI SYSTEM_OFF\r\n"
@@ -887,6 +914,8 @@ cmd_panic:    .asciz "panic"
 cmd_reboot:   .asciz "reboot"
 cmd_poweroff: .asciz "poweroff"
 cmd_ui:       .asciz "ui"
+cmd_llm:      .asciz "llm"
+arg_llm_def:  .asciz "status"
 arg_on:       .asciz "on"
 arg_off:      .asciz "off"
 msg_uptime:   .asciz "uptime: "

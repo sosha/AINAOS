@@ -272,6 +272,61 @@ sys_input_read:
     mov x0, #EAGAIN
     b sys_return
 
+// ipc_post_msg(x0 = dst_pid, x1 = src_pid, x2 = buf, x3 = len) -> len or -errno.
+// Shared kernel helper used by both sys_ipc_send (EL0) and kernel harnesses.
+.global ipc_post_msg
+.type ipc_post_msg, @function
+ipc_post_msg:
+    cbz x0, 91f
+    cmp x0, #MAX_TASKS
+    b.hs 91f
+    cmp x3, #IPC_MSG_MAX
+    b.hi 91f
+
+    adrp x9, ipc_count
+    add x9, x9, :lo12:ipc_count
+    ldr w10, [x9, x0, lsl #2]
+    cmp w10, #IPC_SLOTS
+    b.hs 92f                         // mailbox full
+
+    adrp x11, ipc_tail
+    add x11, x11, :lo12:ipc_tail
+    ldr w12, [x11, x0, lsl #2]       // tail 0..3
+
+    lsl x13, x0, #2
+    add x13, x13, x12
+    mov x14, #IPC_SLOT_SIZE
+    mul x13, x13, x14
+    adrp x15, ipc_mailboxes
+    add x15, x15, :lo12:ipc_mailboxes
+    add x15, x15, x13                // slot_ptr
+
+    str w1, [x15, #0]                // src_pid
+    str w3, [x15, #4]                // len
+    add x14, x15, #8
+    mov x13, #0
+1:
+    cmp x13, x3
+    b.hs 2f
+    ldrb w4, [x2, x13]
+    strb w4, [x14, x13]
+    add x13, x13, #1
+    b 1b
+2:
+    add w12, w12, #1
+    and w12, w12, #(IPC_SLOTS - 1)
+    str w12, [x11, x0, lsl #2]
+    add w10, w10, #1
+    str w10, [x9, x0, lsl #2]
+    mov x0, x3
+    ret
+91:
+    mov x0, #EINVAL
+    ret
+92:
+    mov x0, #EAGAIN
+    ret
+
 // ipc_send(x0 = dst_pid, x1 = buf, x2 = len) -> bytes_sent or -errno
 sys_ipc_send:
     cbz x0, sys_inval
@@ -288,48 +343,13 @@ sys_ipc_send:
     bl user_range_ok
     cbnz x0, sys_return              // -EFAULT
 
-    adrp x22, ipc_count
-    add x22, x22, :lo12:ipc_count
-    ldr w9, [x22, x19, lsl #2]
-    cmp w9, #IPC_SLOTS
-    b.hs sys_again                   // mailbox full
-
-    adrp x23, ipc_tail
-    add x23, x23, :lo12:ipc_tail
-    ldr w10, [x23, x19, lsl #2]      // tail slot 0..3
-
-    // slot_ptr = ipc_mailboxes + (dst_pid * 4 + tail) * IPC_SLOT_SIZE
-    lsl x11, x19, #2
-    add x11, x11, x10
-    mov x12, #IPC_SLOT_SIZE
-    mul x11, x11, x12
-    adrp x24, ipc_mailboxes
-    add x24, x24, :lo12:ipc_mailboxes
-    add x24, x24, x11
-
-    adrp x12, g_current_task
-    add x12, x12, :lo12:g_current_task
-    ldr w12, [x12]
-    str w12, [x24, #0]               // src_pid
-    str w21, [x24, #4]               // len
-
-    add x13, x24, #8
-    mov x14, #0
-1:
-    cmp x14, x21
-    b.hs 2f
-    ldrb w15, [x20, x14]
-    strb w15, [x13, x14]
-    add x14, x14, #1
-    b 1b
-2:
-    add w10, w10, #1
-    and w10, w10, #(IPC_SLOTS - 1)
-    str w10, [x23, x19, lsl #2]
-    add w9, w9, #1
-    str w9, [x22, x19, lsl #2]
-
-    mov x0, x21
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    ldr w1, [x9]                     // src_pid
+    mov x0, x19
+    mov x2, x20
+    mov x3, x21
+    bl ipc_post_msg
     b sys_return
 
 // ipc_recv(x0 = out_src_pid_or_0, x1 = buf, x2 = maxlen, x3 = nonblock) -> len or -errno
