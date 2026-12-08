@@ -17,8 +17,9 @@ mov x20, x0
 // SP_EL3 and starts undefined.
 mrs x0, CurrentEL
 lsr x0, x0, #2
+and x0, x0, #3
 cmp x0, #3
-b.ne 1f
+b.ne check_el2
 
 // PPI 30 (non-secure physical timer) must be Group 1 in a security-aware GIC.
 // GICD_IGROUPR is writable only from the secure side, so program just that bit
@@ -63,6 +64,26 @@ adr x0, 1f
 msr elr_el3, x0
 mov x0, #0x3c5              // EL1h, DAIF all set
 msr spsr_el3, x0
+eret
+
+check_el2:
+cmp x0, #2
+b.ne 1f
+
+// Entered at EL2 (#113): configure EL2 pass-through and drop cleanly to EL1h
+// so MMU/VBAR_EL1/SPSR_EL1/ELR_EL1 match the rest of the kernel.
+movz x0, #0x8000, lsl #16   // HCR_EL2.RW = 1 (AArch64 EL1)
+msr hcr_el2, x0
+mov x0, #3                  // CNTHCTL_EL2.EL1PCTEN | EL1PCEN
+msr cnthctl_el2, x0
+msr cntvoff_el2, xzr
+msr cptr_el2, xzr           // allow EL1/EL0 FP/SIMD without EL2 traps
+msr hstr_el2, xzr
+isb
+adr x0, 1f
+msr elr_el2, x0
+mov x0, #0x3c5              // EL1h, DAIF masked
+msr spsr_el2, x0
 eret
 
 1:

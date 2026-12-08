@@ -101,6 +101,7 @@ shell_readline:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
+    stp x21, xzr, [sp, #-16]!
     mov x19, x0                      // buffer
     mov x20, #0                      // length
 
@@ -159,17 +160,70 @@ rl_back:
     bl uart_putc
     b rl_loop
 
-// ---- history navigation ------------------------------------------------
+// ---- history navigation & ANSI/CSI escape decoder (#114) ----------------
+// Poll up to ~50 ms for an escape continuation byte so standalone Esc doesn't
+// block shell_readline forever, while still allowing paced UART byte streams.
+rl_esc_getc_tmo:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, xzr, [sp, #-16]!
+    mov w19, #1000                   // 1000 * 50 us = 50 ms
+1:
+    bl uart_getc_nb
+    cmn w0, #1
+    b.ne 2f
+    mov x0, #50
+    bl udelay
+    subs w19, w19, #1
+    b.ne 1b
+    mov w0, #-1
+2:
+    ldp x19, xzr, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
 rl_esc:
-    bl uart_getc_block               // expect '['
+    bl rl_esc_getc_tmo
+    cmn w0, #1
+    b.eq rl_esc_standalone
     cmp w0, #'['
+    b.eq rl_csi
+    cmp w0, #'O'                     // SS3 (VT100 application arrows)
     b.ne rl_loop
-    bl uart_getc_block
+    bl rl_esc_getc_tmo
+    cmp w0, #'A'
+    b.eq rl_up
+    cmp w0, #'B'
+    b.eq rl_down
+    b rl_loop
+
+rl_esc_standalone:
+    b rl_clear
+
+rl_csi:
+    mov w21, #0                      // first CSI byte / param tracker
+1:
+    bl rl_esc_getc_tmo
+    cmn w0, #1
+    b.eq rl_loop
+    cmp w0, #0x40
+    b.lo 2f                          // parameter/intermediate byte (0x20..0x3F)
+    cmp w0, #0x7e
+    b.hi 1b
+    // Final CSI byte in 0x40..0x7E
     cmp w0, #'A'                     // up
     b.eq rl_up
     cmp w0, #'B'                     // down
     b.eq rl_down
+    cmp w0, #'~'                     // Delete / PgUp / PgDn / Home / End
+    b.ne rl_loop
+    cmp w21, #'3'                    // ESC [ 3 ~ (Delete -> backspace-like or ignore)
+    b.eq rl_back
     b rl_loop
+2:
+    cbnz w21, 1b
+    mov w21, w0
+    b 1b
 
 rl_up:
     adrp x9, hist_view
@@ -243,6 +297,7 @@ rl_eol:
     mov w1, #0x0a
     bl uart_putc
     mov x0, x20
+    ldp x21, xzr, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
@@ -503,6 +558,36 @@ shell_execute:
     bl str_eq
     cbnz w0, do_llm
 
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_cap
+    bl str_eq
+    cbnz w0, do_cap
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_tap
+    bl str_eq
+    cbnz w0, do_tap
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_screen
+    bl str_eq
+    cbnz w0, do_screen
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_drawer
+    bl str_eq
+    cbnz w0, do_drawer
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_focus
+    bl str_eq
+    cbnz w0, do_focus
+
     b do_unknown
 
 do_help:
@@ -754,6 +839,169 @@ do_llm:
     bl llm_host_query
     b exec_done
 
+// skip_ws(x0) -> x0 pointing to first non-space byte
+skip_ws:
+1:
+    ldrb w9, [x0]
+    cmp w9, #0x20
+    b.ne 2f
+    add x0, x0, #1
+    b 1b
+2:
+    ret
+
+// parse_dec(x0) -> x0 = val, x1 = next ptr, w2 = 1 ok / 0 fail
+parse_dec:
+10:
+    ldrb w9, [x0]
+    cmp w9, #0x20
+    b.ne 11f
+    add x0, x0, #1
+    b 10b
+11:
+    mov x3, #0
+    mov w2, #0
+    mov x4, #10
+1:
+    ldrb w5, [x0]
+    cmp w5, #'0'
+    b.lo 2f
+    cmp w5, #'9'
+    b.hi 2f
+    sub w5, w5, #'0'
+    mul x3, x3, x4
+    add x3, x3, x5
+    mov w2, #1
+    add x0, x0, #1
+    b 1b
+2:
+    mov x1, x0
+    mov x0, x3
+    ret
+
+do_cap:
+    mov x0, x19
+    bl skip_ws
+    ldrb w9, [x0]
+    cbnz w9, 1f
+    bl cap_dump
+    b exec_done
+1:
+    bl cap_invoke
+    cmn x0, #1
+    b.ne 2f
+    adr x0, msg_cap_unk
+    bl uart_puts
+    b exec_done
+2:
+    bl cap_get_last
+    bl uart_puts
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+do_tap:
+    mov x0, x19
+    bl parse_dec
+    cbz w2, tap_bad
+    mov x20, x0                      // x
+    mov x0, x1
+    bl parse_dec
+    cbz w2, tap_bad
+    mov x1, x0                       // y
+    mov x0, x20
+    bl ui_tap
+    mov x20, x0
+    adr x0, msg_tap_hit
+    bl uart_puts
+    mov x0, x20
+    cmn x0, #1
+    b.ne 1f
+    adr x0, msg_none
+    bl uart_puts
+    b exec_done
+1:
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+tap_bad:
+    adr x0, msg_badhex
+    bl uart_puts
+    b exec_done
+
+do_screen:
+    mov x0, x19
+    bl skip_ws
+    mov x20, x0
+    adr x1, arg_home
+    bl str_eq
+    mov w21, #0
+    cbnz w0, 1f
+    mov x0, x20
+    adr x1, arg_lock
+    bl str_eq
+    mov w21, #1
+    cbnz w0, 1f
+    mov x0, x20
+    adr x1, arg_harness
+    bl str_eq
+    mov w21, #2
+    cbz w0, tap_bad
+1:
+    mov w0, w21
+    bl ui_set_screen
+    adr x0, msg_screen_ok
+    bl uart_puts
+    mov x0, x20
+    bl uart_puts
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+do_drawer:
+    mov x0, x19
+    bl skip_ws
+    mov x20, x0
+    adr x1, arg_core
+    bl str_eq
+    mov w21, #0
+    cbnz w0, 1f
+    mov x0, x20
+    adr x1, arg_capture
+    bl str_eq
+    mov w21, #1
+    cbnz w0, 1f
+    mov x0, x20
+    adr x1, arg_tools
+    bl str_eq
+    mov w21, #2
+    cbnz w0, 1f
+    mov x0, x20
+    adr x1, arg_system
+    bl str_eq
+    mov w21, #3
+    cbz w0, tap_bad
+1:
+    mov w0, w21
+    bl ui_set_drawer
+    adr x0, msg_drawer_ok
+    bl uart_puts
+    mov x0, x20
+    bl uart_puts
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+do_focus:
+    mov x0, x19
+    bl parse_dec
+    cbz w2, tap_bad
+    bl ui_set_focus
+    adr x0, msg_focus_ok
+    bl uart_puts
+    b exec_done
+
 do_unknown:
     adr x0, msg_unknown
     bl uart_puts
@@ -897,6 +1145,11 @@ msg_help:
            "  debug [on|off]    enable/disable peek and poke\r\n" \
            "  ui [hex]          render Slab-Metro dashboard\r\n" \
            "  llm [prompt]      run resident NEON LLM inference\r\n" \
+           "  cap [id]          list or invoke capability registry\r\n" \
+           "  tap <x> <y>       simulate touch hit-test on UI\r\n" \
+           "  screen <mode>     home | lock | harness\r\n" \
+           "  drawer <tab>      core | capture | tools | system\r\n" \
+           "  focus <0..5>      move Slab-Metro tile focus ring\r\n" \
            "  panic             take a synchronous fault\r\n" \
            "  reboot            PSCI SYSTEM_RESET\r\n" \
            "  poweroff          PSCI SYSTEM_OFF\r\n"
@@ -915,7 +1168,19 @@ cmd_reboot:   .asciz "reboot"
 cmd_poweroff: .asciz "poweroff"
 cmd_ui:       .asciz "ui"
 cmd_llm:      .asciz "llm"
+cmd_cap:      .asciz "cap"
+cmd_tap:      .asciz "tap"
+cmd_screen:   .asciz "screen"
+cmd_drawer:   .asciz "drawer"
+cmd_focus:    .asciz "focus"
 arg_llm_def:  .asciz "status"
+arg_home:     .asciz "home"
+arg_lock:     .asciz "lock"
+arg_harness:  .asciz "harness"
+arg_core:     .asciz "core"
+arg_capture:  .asciz "capture"
+arg_tools:    .asciz "tools"
+arg_system:   .asciz "system"
 arg_on:       .asciz "on"
 arg_off:      .asciz "off"
 msg_uptime:   .asciz "uptime: "
@@ -943,3 +1208,9 @@ msg_poweroff_fail:
     .asciz "poweroff failed\r\n"
 msg_ui:
     .asciz "ui: fb=0x"
+msg_cap_unk:  .asciz "cap: unknown id\r\n"
+msg_tap_hit:  .asciz "tap: hit="
+msg_none:     .asciz "none\r\n"
+msg_screen_ok: .asciz "screen: "
+msg_drawer_ok: .asciz "drawer: "
+msg_focus_ok:  .asciz "focus: updated\r\n"

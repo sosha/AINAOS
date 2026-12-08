@@ -493,6 +493,9 @@ got_rep:
     adr x0, msg_llm_crlf
     bl uart_puts
 
+    add x0, x21, #SHM_ACT
+    bl cap_invoke
+
     bl fb_ui_render
     mov x0, #0
     b q_done
