@@ -2,19 +2,25 @@
 //
 // AArch64 vector table layout (each entry 128 bytes, offset = slot*128):
 //
-//   Slot  Offset   Source          Exception class       Typically used
-//   0     0x000    Current EL SP0  Synchronous           fault_dispatch
+//   Slot  Offset   Source          Exception class       Handler
+//   0     0x000    Current EL SP0  Synchronous           fault_entry
 //   1     0x080    Current EL SP0  IRQ                   irq_handler
 //   2     0x100    Current EL SP0  FIQ                   panic
 //   3     0x180    Current EL SP0  SError                panic
-//   4     0x200    Current EL SPx  Synchronous           fault_dispatch   ← we run EL1 SPx
-//   5     0x280    Current EL SPx  IRQ                   irq_handler      ← we run EL1 SPx
+//   4     0x200    Current EL SPx  Synchronous           fault_entry   ← EL1 SPx
+//   5     0x280    Current EL SPx  IRQ                   irq_handler
 //   6     0x300    Current EL SPx  FIQ                   panic
 //   7     0x380    Current EL SPx  SError                panic
-//   8-15  0x400+   Lower EL (AArch64/AArch32)            panic
+//   8     0x400    Lower EL A64    Synchronous           fault_entry   ← EL0 (future)
+//   9     0x480    Lower EL A64    IRQ                   panic
+//   10    0x500    Lower EL A64    FIQ                   panic
+//   11    0x580    Lower EL A64    SError                panic
+//   12    0x600    Lower EL A32    Synchronous           panic
+//   13-15 0x680+   Lower EL A32    IRQ/FIQ/SError        panic
 //
-// Table 1 (.vectors): catch-all panic (16 entries).
-// Table 2 (.vectors2): per-class handlers with panic filler (16 entries).
+// fault_entry reads ESR_EL1 and selects the message, so the vector table no
+// longer needs one entry per fault class. A synchronous exception always
+// reaches a handler that saves fault_frame first.
 //
 // Total bytes per table: 16 x 128 = 2048 (0x800).
 
@@ -31,23 +37,24 @@ __vectors_start:
 .align 11
 .global __vectors_start2
 __vectors_start2:
-    b panic                       // slot 0: sync (SP0)  → panic
+    b fault_entry                 // slot 0: sync (SP0)
     .balign 128
-    b irq_handler                 // slot 1: IRQ   (SP0) → IRQ dispatcher
+    b irq_handler                 // slot 1: IRQ   (SP0)
     .balign 128
-    b panic                       // slot 2: FIQ   (SP0) → panic
+    b panic                       // slot 2: FIQ   (SP0)
     .balign 128
-    b panic                       // slot 3: SError(SP0) → panic
+    b panic                       // slot 3: SError(SP0)
     .balign 128
-    b fault_dispatch              // slot 4: sync (SPx)  → fault decoder
+    b fault_entry                 // slot 4: sync (SPx)  → fault decoder
     .balign 128
-    b irq_handler                 // slot 5: IRQ   (SPx) → IRQ dispatcher
+    b irq_handler                 // slot 5: IRQ   (SPx)
     .balign 128
-    b panic                       // slot 6: FIQ   (SPx) → panic
+    b panic                       // slot 6: FIQ   (SPx)
     .balign 128
-    b panic                       // slot 7: SError(SPx) → panic
+    b panic                       // slot 7: SError(SPx)
     .balign 128
-    .rept 8
+    b fault_entry                 // slot 8: sync (lower EL A64)
+    .rept 7
     .balign 128
     b panic
     .endr

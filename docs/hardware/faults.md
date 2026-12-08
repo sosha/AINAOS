@@ -1,155 +1,125 @@
 # Fault decoding & stack dump (AINAOS)
 
-## Overview
+Issue #21 [P2-02]. Status: implemented and tested under QEMU.
 
-This document describes how AINAOS handles fault detection, decoding, and debugging in the kernel. The goal is to make kernel faults actionable by providing:
+## What happens on a synchronous exception
 
-1. **Clear fault class identification** via ESR_EL1 exception class (EC) decoding
-2. **Stack trace** showing the call chain at the point of failure
-3. **Guarded memory access** (peek/poke) that reports errors instead of panicking
+Every synchronous vector slot (current EL SP0, current EL SPx, lower EL A64)
+branches to `fault_entry` in `kernel/irq/fault.S`. The entry:
 
-## ESR_EC Table
+1. Captures `ESR_EL1`, `FAR_EL1`, `ELR_EL1`, `SPSR_EL1`, the faulting `SP`
+   (`SP_EL1` for EL1h, `SP_EL0` for EL0/EL1t), `LR`, `FP`, and `x19`/`x20`
+   into `fault_frame`.
+2. Takes the nested-fault guard. If a fault is already being reported, it
+   prints `FAULT: nested fault while reporting, halting` once and parks.
+   It never recurses.
+3. If the abort is a data abort from EL1 and a guarded `peek`/`poke` is
+   active, it skips the faulting access, returns the recorded error code in
+   `x0`, restores `SP`/`LR`/`FP`/`x19`/`x20`, and `eret`s back into the
+   helper. No panic.
+4. Otherwise it calls `fault_dispatch`: decode, registers, unwind, `panic`.
 
-| EC value | Exception class (AArch64) | Description |
-|----------|---------------------------|-------------|
-| 0x00     | Unknown / Undefined       | Invalid instruction or undefined behavior |
-| 0x01     | Reset                     | Reset exception (not implemented in AINAOS) |
-| 0x02     | Synchronicity             | Synchronous exception (e.g., unused instruction) |
-| 0x03     | Prefetch Abort            | Prefetch abort (not implemented) |
-| 0x04     | Data Abort (current EL)   | Data access violation in the current exception level |
-| 0x05     | Data Abort (other EL)     | Data access violation in another exception level |
-| 0x05     | Instruction Abort (current EL) | Invalid instruction fetch in current EL |
-| 0x06     | Instruction Abort (other EL) | Invalid instruction fetch in another EL |
-| 0x07     | Software Interrupt (SVC)  | Supervisor call (SVC) |
-| 0x08     | Hypervisor Call (HVC)     | Hypervisor call (HVC) |
-| 0x09     | Privileged Monitor Call (PMC) | PMC call |
-| 0x0A     | Hypervisor Timer Exit     | Timer exit from hypervisor |
-| 0x0B     | Hypervisor Call (IPI)     | Inter-processor interrupt |
-| 0x0C     | Not Used                  | Reserved |
-| 0x0D     | Not Used                  | Reserved |
-| 0x0E     | Not Used                  | Reserved |
-| 0x0F     | Not Used                  | Reserved |
-| 0x10     | Not Used                  | Reserved |
-| 0x11     | Not Used                  | Reserved |
-| 0x12     | Not Used                  | Reserved |
-| 0x13     | Not Used                  | Reserved |
-| 0x14     | Not Used                  | Reserved |
-| 0x15     | SVC (AArch64)             | Supervisor call (SVC) |
-| 0x16     | Not Used                  | Reserved |
-| 0x17     | Not Used                  | Reserved |
-| 0x18     | Not Used                  | Reserved |
-| 0x19     | Not Used                  | Reserved |
-| 0x1A     | Not Used                  | Reserved |
-| 0x1B     | Not Used                  | Reserved |
-| 0x1B     | Not Used                  | Reserved |
-| 0x1C     | Not Used                  | Reserved |
-| 0x1D     | Not Used                  | Reserved |
-| 0x1E     | Not Used                  | Reserved |
-| 0x1F     | Not Used                  | Reserved |
-| 0x20     | Instruction Abort (current EL) | Invalid instruction fetch in current EL |
-| 0x21     | Instruction Abort (other EL) | Invalid instruction fetch in another EL |
-| 0x22     | Not Used                  | Reserved |
-| 0x23     | Not Used                  | Reserved |
-| 0x24     | Data Abort (current EL)   | Data access violation in current EL |
-| 0x25     | Data Abort (other EL)     | Data access violation in another EL |
-| 0x26     | Not Used                  | Reserved |
-| 0x27     | Not Used                  | Reserved |
-| 0x28     | Not Used                  | Reserved |
-| 0x29     | Not Used                  | Reserved |
-| 0x2A     | Not Used                  | Reserved |
-| 0x2B     | Not Used                  | Reserved |
-| 0x2C     | Not Used                  | Reserved |
-| 0x2D     | Not Used                  | Reserved |
-| 0x2E     | Not Used                  | Reserved |
-| 0x2F     | Not Used                  | Reserved |
-| 0x30     | Not Used                  | Reserved |
-| 0x31     | Not Used                  | Reserved |
-| 0x32     | Not Used                  | Reserved |
-| 0x33     | Not Used                  | Reserved |
-| 0x34     | Not Used                  | Reserved |
-| 0x35     | Not Used                  | Reserved |
-| 0x36     | Not Used                  | Reserved |
-| 0x37     | Not Used                  | Reserved |
-| 0x38     | Not Used                  | Reserved |
-| 0x39     | Not Used                  | Reserved |
-| 0x3A     | Not Used                  | Reserved |
-| 0x3B     | Not Used                  | Reserved |
-| 0x3B     | Not Used                  | Reserved |
-| 0x3C     | Not Used                  | Reserved |
-| 0x3D     | Not Used                  | Reserved |
-| 0x3E     | Not Used                  | Reserved |
-| 0x3F     | Not Used                  | Reserved |
+The old design had one entry per class and the vector table called
+`fault_dispatch` directly. That never populated `fault_frame`, so the dump was
+empty and the handler returned through a stale `x30`. The vector table now has
+one synchronous entry, and the EC in ESR selects the message.
 
-*Only a subset of these values are currently implemented in AINAOS:*
+## Exception classes printed
 
-- **0x15 (SVC)** → `dispatch_svc` - system call entry
-- **0x24 (Data Abort)** → `dispatch_data_abort` - data access fault
-- **0x20 (Instruction Abort)** → `dispatch_instr_abort` - invalid instruction fetch
-- **0x00 (Unknown/Undefined)** → `dispatch_undef` - undefined instruction or invalid EC
+| EC | Meaning |
+|----|---------|
+| `0x00` | undefined instruction |
+| `0x07` | FP/SIMD trap |
+| `0x0e` | illegal execution state |
+| `0x11` | SVC (AArch32) |
+| `0x15` | SVC (AArch64), prints `#imm16` |
+| `0x18` | trapped MSR/MRS |
+| `0x20` | instruction abort (lower EL) |
+| `0x21` | instruction abort (same EL) |
+| `0x22` | PC alignment fault |
+| `0x24` | data abort (lower EL) |
+| `0x25` | data abort (same EL) |
+| `0x26` | SP alignment fault |
+| `0x3c` | BRK breakpoint |
 
-## Fault_dispatch Flow
+Data and instruction aborts also decode the fault status code (DFSC/IFSC):
 
-1. **Save fault frame** - `fault_svc`, `data_abort`, `instruction_abort`, `undefined_instr` each save ESR, FAR, ELR, SPSR, SP, LR, FP into `fault_frame`.
-2. **Decode ESR_EL1** - Extract EC (bits 31:26) from ESR_EL1.
-3. **Route by EC** - Each EC value maps to a handler:
-   - `dispatch_svc` - prints "FAULT: SVC (syscall)" via UART
-   - `dispatch_data_abort` - prints "FAULT: Data Abort, FAR = 0x" + FAR value
-   - `dispatch_instr_abort` - prints "FAULT: Instruction Abort"
-   - `dispatch_undef` - prints "FAULT: Undefined Instruction"
-   - Unknown EC → generic "FAULT: unknown EC = 0x" message
-4. **Stack unwind** - `bl unwind` walks the frame pointer chain from the saved `fp` field in `fault_frame` and prints each frame's LR (return address) via UART.
-5. **Recovery path** - For data aborts occurring inside guarded `peek`/`poke` accesses, the handler:
-   - Records the fault via `g_fault_status = 1`
-   - Loads the fault return code (`g_peek_poke_fault_ret`)
-   - Clears the active flag (`g_peek_poke_active = 0`)
-   - Advances `elr_el1` by 4 bytes (skips the faulting instruction)
-   - Executes `eret` to return to the caller with the fault status in `x0`
+| FSC | Meaning |
+|-----|---------|
+| `0b000000` | address size fault, level 0 |
+| `0b0001xx` | translation fault, level `xx` |
+| `0b0010xx` | access flag fault, level `xx` |
+| `0b0011xx` | permission fault, level `xx` |
+| `0b010000` | synchronous external abort |
+| `0b0101xx` | external abort on translation table walk |
+| `0b100001` | alignment fault |
 
-## Guarded peek/poke API
+Data aborts also print `read`/`write` from ISS.WnR. Example:
 
-The kernel provides two simple functions for safe memory access:
+```
+ESR 0x0000000096000047: data abort (same EL) write translation fault level 3
+  FAR  0x0000008000000000  ELR  0x0000000040080248  SPSR 0x00000000800003C5
+STACK:
+  pc   fault_selftest_trigger+0xC
+  #1  fault_selftest+0xA4
+  #2  _start+0xF4
+```
 
-### `peek(address)`
-- **Purpose**: Read 8 bytes from `address`
-- **Return**: Value on success, 0 on fault
-- **Fault handling**: If the access causes a data abort, the handler:
-  - Sets `g_fault_status = 1`
-  - Loads `g_peek_poke_fault_ret = 0` (error code)
-  - Advances `elr_el1` past the faulting instruction
-  - Executes `eret` to return to the caller
+## Stack dump and symbols
 
-### `poke(address, value)`
-- **Purpose**: Write 8 bytes to `address`
-- **Return**: 0 on success, 1 on fault
-- **Fault handling**: If the access causes a data abort, the handler:
-  - Sets `g_fault_status = 1`
-  - Loads `g_peek_poke_fault_ret = 1` (error code)
-  - Clears the active flag (`g_peek_poke_active = 0`)
-  - Advances `elr_el1` past the faulting instruction
-  - Executes `eret` to return to the caller with error status in `x0`
+`kernel/irq/unwind.S` prints the faulting PC (frame 0, always reliable) and
+then walks the AAPCS64 frame chain:
 
-Both functions use the same fault recovery mechanism as data abort handlers, so they never cause a kernel panic.
+```
+stp x29, x30, [sp, #-16]!
+mov x29, sp
+[x29]     = caller's x29
+[x29 + 8] = caller's return address
+```
 
-## Integration points
+Each pointer is validated before use: 16-byte aligned, strictly increasing,
+inside RAM. A bad chain stops the walk; the nested guard catches a fault in
+the reporter itself.
 
-- **Vector table** (`boot/vectors.S`) contains two sections:
-  - `.vectors` (16 entries) - default panic handler for all exceptions
-  - `.vectors2` (64 entries) - per-class handlers (`fault_svc`, `data_abort`, `instruction_abort`, `undefined_instr`) plus 12 padding entries
-- **Fault frame** (`kernel/irq/fault.S`) stores all relevant register state for decoding and unwinding.
-- **Unwind** (`kernel/irq/unwind.S`) walks the frame pointer chain and prints each frame's LR via UART.
-- **Main boot flow** (`boot/start.S`) enables the vector table via `vbar_el1`, initializes UART, then proceeds to panic test.
+Symbol names come from `kernel/irq/symbols.S`, which reads a table generated
+at build time by `tools/gen_symtab.py`. The table is built from the linked
+ELF's `STT_FUNC` symbols only, so local labels inside a function do not shadow
+the function name. The build links twice: once without the table to learn the
+text addresses, then again with it. The table lives in `.rodata`, after
+`.text`, so no code address moves between passes.
 
-## Acceptance Criteria
+`make build` generates the table; `build/symtab.<platform>.S` is disposable.
 
-- Each common fault class produces a clear, correct message.
-- Stack dump shows the call chain leading to the fault.
-- No infinite recursion on nested faults.
-- Guarded peek/poke operations report errors instead of crashing the kernel.
-- QEMU smoke test demonstrates the full flow with UART output.
+## Guarded peek / poke
 
-## References
+```
+peek(x1 = address)          -> x0 = value, or 0 on fault
+poke(x1 = address, x2 = value) -> x0 = 0 on success, 1 on fault
+```
 
-- `boot/vectors.S` - vector table definition
-- `kernel/irq/fault.S` - fault handlers and recovery logic
-- `kernel/irq/unwind.S` - frame-pointer stack unwinder
-- `Makefile` - build targets including `make qemu` for smoke testing
+Both set `g_peek_poke_active` around the access. On a data abort the entry
+handler records `g_fault_status = 1`, loads `g_peek_poke_fault_ret` into
+`x0`, advances `ELR_EL1` by 4, and returns. `poke` must not overwrite `x0`
+after the store, or the fault code is lost; it sets `x0 = 0` before the store
+and leaves it alone.
+
+## Self-test
+
+`make faultelf` builds the payload with `-DFAULT_SELFTEST`. At boot, after the
+MMU is on, `boot/start.S`:
+
+1. decodes eight synthetic ESRs (translation, permission, alignment, address
+   size, access flag, instruction abort, SVC, undefined),
+2. does a guarded read and write outside the 39-bit VA (both must recover),
+3. takes one real data abort from `fault_selftest_trigger` so the full dump
+   runs.
+
+`tests/unit/test_fault.sh` runs it under QEMU and checks every message, the
+guarded return codes, the symbolised PC, the caller frame, and that the nested
+guard did not fire. It is part of `make test`.
+
+## Deferred
+
+A fault taken from EL0 still panics. There is no user task or address space
+yet; the vector slot and the `SP_EL0` capture are in place, but isolation
+(kill the task, keep the kernel) belongs to #57 and #51.

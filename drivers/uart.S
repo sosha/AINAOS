@@ -193,8 +193,45 @@ hex_store:
     ldp x29, x30, [sp], #16
     ret
 
+.global uart_puthex_min
+.type uart_puthex_min, @function
+// uart_puthex_min - x0 = value, prints hex with no leading zeros (at least "0").
+// Used for frame numbers and symbol offsets where 16 digits would be noise.
+uart_puthex_min:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0
+    mov x20, #60
+min_skip:
+    lsr x4, x19, x20
+    and w4, w4, #0xf
+    cbnz w4, min_emit
+    subs x20, x20, #4
+    b.ge min_skip
+    mov w1, #48                    // all zero: print "0"
+    bl uart_putc
+    b min_done
+min_emit:
+    lsr x4, x19, x20
+    and w4, w4, #0xf
+    add w4, w4, #48
+    cmp w4, #58
+    blt min_store
+    add w4, w4, #7
+min_store:
+    mov w1, w4
+    bl uart_putc
+    subs x20, x20, #4
+    b.ge min_emit
+min_done:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
 .size uart_init, . - uart_init
 .size uart_putc, . - uart_putc
 .size uart_puts, . - uart_puts
 .size uart_puthex, . - uart_puthex
+.size uart_puthex_min, . - uart_puthex_min
 .size uart_set_base, . - uart_set_base

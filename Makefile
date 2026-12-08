@@ -20,6 +20,12 @@ endif
 BUILD   := build
 TARGET  := $(BUILD)/ainaos.$(PLATFORM).elf
 FLAT    := $(BUILD)/ainaos.$(PLATFORM).bin
+NOSYM   := $(BUILD)/ainaos.$(PLATFORM).nosym.elf
+SYMTAB  := $(BUILD)/symtab.$(PLATFORM).S
+FAULT_ELF    := $(BUILD)/ainaos.$(PLATFORM).fault.elf
+FAULT_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).fault.nosym.elf
+FAULT_SYMTAB := $(BUILD)/symtab.$(PLATFORM).fault.S
+GEN_SYMTAB   := tools/gen_symtab.py
 LDS     := boot/linker.ld
 
 RUNTIME_DIRS := boot kernel drivers fs user platform
@@ -42,7 +48,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -54,11 +60,34 @@ all: check
 
 build: $(TARGET)
 
-$(TARGET): $(PAYLOAD_SRCS) $(LDS)
+$(TARGET): $(PAYLOAD_SRCS) $(LDS) $(SYMTAB)
 	@mkdir -p $(BUILD)
-	$(CC) $(AARCH64_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+	$(CC) $(AARCH64_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SYMTAB)
 	$(OBJCOPY) -O binary $@ $(FLAT)
 	@echo "built $@ and $(FLAT)"
+
+# Two-pass link for the fault symbol table: link once without it, read the
+# text addresses with nm, then link the same sources plus the table. The table
+# lives in .rodata after .text, so text addresses do not move between passes.
+$(NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(SYMTAB): $(NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(NOSYM) --out $@
+
+# Fault self-test image (issue #21): same sources, plus -DFAULT_SELFTEST.
+$(FAULT_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DFAULT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(FAULT_SYMTAB): $(FAULT_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(FAULT_NOSYM) --out $@
+
+$(FAULT_ELF): $(PAYLOAD_SRCS) $(LDS) $(FAULT_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DFAULT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(FAULT_SYMTAB)
+
+faultelf: $(FAULT_ELF)
 
 qemu:
 	@if [ -z "$(PAYLOAD_SRCS)" ]; then \

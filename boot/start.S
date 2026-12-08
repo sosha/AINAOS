@@ -128,6 +128,10 @@ bl uart_puts
 bl mmu_init
 bl mmu_dump
 
+#ifdef FAULT_SELFTEST
+bl fault_selftest
+#endif
+
 // Initialize GIC: QEMU virt GIC-400 at 0x08000000/0x08010000, MT6795 GIC-400 at 0x10221000/0x10222000.
 // 32-bit addresses need movz+movk: a plain `mov` cannot encode them in one instruction.
 #ifdef UART_MT6795
@@ -238,3 +242,106 @@ b 1b
 __stack_space:
 .skip 4096
 __stack_top:
+
+#ifdef FAULT_SELFTEST
+// ---- fault decoder self-test (issue #21) -------------------------------
+// Only built with -DFAULT_SELFTEST (make faultelf). It exercises the pure
+// decoder on synthetic ESRs, then the guarded peek/poke recovery, then takes
+// one real data abort so the full dump path (decode + symbols + unwind) runs.
+.section .text
+.type fault_selftest, @function
+fault_selftest:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+
+    adr x0, msg_st_begin
+    bl uart_puts
+
+    adrp x19, st_esrs
+    add x19, x19, :lo12:st_esrs
+    mov x20, #8
+1:
+    ldr x0, [x19], #8
+    bl fault_describe
+    subs x20, x20, #1
+    b.ne 1b
+
+    adr x0, msg_st_decode_ok
+    bl uart_puts
+
+    // Guarded read of an address outside the 39-bit VA: must recover, not panic.
+    movz x1, #0x0080, lsl #32
+    bl peek
+    adrp x9, g_fault_status
+    add x9, x9, :lo12:g_fault_status
+    ldr x19, [x9]
+    str xzr, [x9]
+    adr x0, msg_st_peek
+    bl uart_puts
+    mov x0, x19
+    bl uart_puthex
+    adr x0, msg_st_crlf
+    bl uart_puts
+
+    // Guarded write to the same address: must return 1 and keep running.
+    movz x1, #0x0080, lsl #32
+    mov x2, #0x41
+    bl poke
+    adrp x9, g_fault_status
+    add x9, x9, :lo12:g_fault_status
+    ldr x19, [x9]
+    str xzr, [x9]
+    adr x0, msg_st_poke
+    bl uart_puts
+    mov x0, x19
+    bl uart_puthex
+    adr x0, msg_st_crlf
+    bl uart_puts
+
+    adr x0, msg_st_guarded
+    bl uart_puts
+
+    // Unguarded fault from a framed function: the dump must name it.
+    bl fault_selftest_trigger
+
+    adr x0, msg_st_no_fault
+    bl uart_puts
+    ldp x29, x30, [sp], #16
+    ret
+
+.type fault_selftest_trigger, @function
+fault_selftest_trigger:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    movz x1, #0x0080, lsl #32
+    ldr x0, [x1]
+    ldp x29, x30, [sp], #16
+    ret
+
+.section .rodata
+.align 3
+st_esrs:
+    .quad 0x0000000096000047   // data abort same EL, write, translation L3
+    .quad 0x000000009600000f   // data abort same EL, read, permission L3
+    .quad 0x0000000096000021   // data abort same EL, alignment
+    .quad 0x0000000096000000   // data abort same EL, address size L0
+    .quad 0x000000009600000b   // data abort same EL, access flag L3
+    .quad 0x0000000086000007   // instruction abort same EL, translation L3
+    .quad 0x0000000056000000   // SVC (AArch64) #0
+    .quad 0x0000000000000000   // undefined instruction
+
+msg_st_begin:
+    .asciz "FAULT-SELFTEST: decode table\r\n"
+msg_st_decode_ok:
+    .asciz "FAULT-SELFTEST: decode ok\r\n"
+msg_st_peek:
+    .asciz "FAULT-SELFTEST: peek status=0x"
+msg_st_poke:
+    .asciz "FAULT-SELFTEST: poke status=0x"
+msg_st_guarded:
+    .asciz "FAULT-SELFTEST: guarded ok\r\n"
+msg_st_no_fault:
+    .asciz "FAULT-SELFTEST: FAIL (no fault taken)\r\n"
+msg_st_crlf:
+    .asciz "\r\n"
+#endif
