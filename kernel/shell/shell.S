@@ -70,6 +70,8 @@ shell_run:
     bl uart_puts
 
 #ifdef UART_MT6795
+    bl kpd_init
+    bl touch_probe
     // Resident LLM startup inference (#69): start PID daemon & run initial status prompt
     adr x0, arg_llm_def
     bl llm_host_query
@@ -118,11 +120,19 @@ rl_loop:
     cmn w0, #1                       // -1 = empty
     b.ne rl_got
     // With RX IRQs routed, sleep until the handler fills the ring. In polled
-    // mode (RX IRQ not wired, e.g. MT6795) keep polling so no bytes are lost.
+    // mode (RX IRQ not wired, e.g. MT6795) keep polling so no bytes are lost,
+    // and check hardware keypad buttons to navigate UI without a UART cable.
     adrp x9, g_uart_irq
     add x9, x9, :lo12:g_uart_irq
     ldr x9, [x9]
-    cbz x9, rl_loop
+    cbnz x9, rl_wfi
+#ifdef UART_MT6795
+    bl kpd_poll
+    cbz x0, rl_loop
+    bl kpd_dispatch_event
+#endif
+    b rl_loop
+rl_wfi:
     wfi
     b rl_loop
 
@@ -588,6 +598,18 @@ shell_execute:
     bl str_eq
     cbnz w0, do_focus
 
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_kpd
+    bl str_eq
+    cbnz w0, do_kpd
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_touch
+    bl str_eq
+    cbnz w0, do_touch
+
     b do_unknown
 
 do_help:
@@ -947,6 +969,11 @@ do_screen:
     adr x1, arg_harness
     bl str_eq
     mov w21, #2
+    cbnz w0, 1f
+    mov x0, x20
+    adr x1, arg_console
+    bl str_eq
+    mov w21, #3
     cbz w0, tap_bad
 1:
     mov w0, w21
@@ -1000,6 +1027,104 @@ do_focus:
     bl ui_set_focus
     adr x0, msg_focus_ok
     bl uart_puts
+    b exec_done
+
+// kpd [<mask_dec> [<hold_ms_dec>]] — status or injected debounced press/hold/release test
+do_kpd:
+    mov x0, x19
+    bl parse_dec
+    cbnz w2, 1f
+    bl kpd_status
+    b exec_done
+1:
+    mov x20, x0                      // mask
+    mov x0, x1
+    bl parse_dec
+    mov w21, #40                     // default short press 40 ms
+    cbz w2, 2f
+    mov w21, w0
+2:
+    mov w0, w20
+    bl kpd_inject
+    bl kpd_poll                      // detect edge change
+    mov x0, #35000
+    bl udelay                        // settle past 30ms debounce
+    bl kpd_poll                      // latch debounced press
+    cmp w21, #600
+    b.lo 3f
+    mov x0, x21
+    bl task_sleep                    // hold past 600ms long-press threshold
+    bl kpd_poll                      // emit KPD_EVT_LONG cleanly (one-shot)
+    mov x22, x0
+    mov x0, #0
+    bl kpd_inject
+    bl kpd_poll
+    mov x0, #35000
+    bl udelay
+    bl kpd_poll
+    b 4f
+3:
+    mov x0, #0
+    bl kpd_inject
+    bl kpd_poll
+    mov x0, #35000
+    bl udelay
+    bl kpd_poll                      // emit release short event
+    mov x22, x0
+4:
+    mov x0, x22
+    bl kpd_dispatch_event
+    adr x0, msg_kpd_evt
+    bl uart_puts
+    mov x0, x22
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+// touch [<x_lo> <y_lo> <xy_hi>] — probe I2C2 0x20 or decode RMI4 coords & tap UI
+do_touch:
+    mov x0, x19
+    bl parse_dec
+    cbnz w2, 1f
+    bl touch_probe
+    b exec_done
+1:
+    mov x20, x0                      // x_lo (or raw x for F11)
+    mov x0, x1
+    bl parse_dec
+    cbz w2, tap_bad
+    mov x21, x0                      // y_lo
+    mov x0, x1
+    bl parse_dec
+    mov w22, #0
+    cbz w2, 2f
+    mov w22, w0                      // xy_hi
+2:
+    sub sp, sp, #16
+    mov w0, #1                       // finger down
+    mov w1, w20
+    mov w2, w21
+    mov w3, w22
+    add x4, sp, #0
+    add x5, sp, #4
+    bl touch_decode_rmi
+    ldr w20, [sp, #0]
+    ldr w21, [sp, #4]
+    add sp, sp, #16
+    adr x0, msg_tp_xy
+    bl uart_puts
+    mov x0, x20
+    bl uart_putdec
+    adr x0, msg_comma
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    mov x0, x20
+    mov x1, x21
+    bl ui_tap
     b exec_done
 
 do_unknown:
@@ -1147,9 +1272,11 @@ msg_help:
            "  llm [prompt]      run resident NEON LLM inference\r\n" \
            "  cap [id]          list or invoke capability registry\r\n" \
            "  tap <x> <y>       simulate touch hit-test on UI\r\n" \
-           "  screen <mode>     home | lock | harness\r\n" \
+           "  screen <mode>     home | lock | harness | console\r\n" \
            "  drawer <tab>      core | capture | tools | system\r\n" \
            "  focus <0..5>      move Slab-Metro tile focus ring\r\n" \
+           "  kpd [m [ms]]      MT6795 keypad status or debounced test\r\n" \
+           "  touch [x y [hi]]  Synaptics I2C2 probe or RMI4 tap decode\r\n" \
            "  panic             take a synchronous fault\r\n" \
            "  reboot            PSCI SYSTEM_RESET\r\n" \
            "  poweroff          PSCI SYSTEM_OFF\r\n"
@@ -1173,10 +1300,13 @@ cmd_tap:      .asciz "tap"
 cmd_screen:   .asciz "screen"
 cmd_drawer:   .asciz "drawer"
 cmd_focus:    .asciz "focus"
+cmd_kpd:      .asciz "kpd"
+cmd_touch:    .asciz "touch"
 arg_llm_def:  .asciz "status"
 arg_home:     .asciz "home"
 arg_lock:     .asciz "lock"
 arg_harness:  .asciz "harness"
+arg_console:  .asciz "console"
 arg_core:     .asciz "core"
 arg_capture:  .asciz "capture"
 arg_tools:    .asciz "tools"
@@ -1214,3 +1344,6 @@ msg_none:     .asciz "none\r\n"
 msg_screen_ok: .asciz "screen: "
 msg_drawer_ok: .asciz "drawer: "
 msg_focus_ok:  .asciz "focus: updated\r\n"
+msg_kpd_evt:   .asciz "kpd: evt="
+msg_tp_xy:     .asciz "touch: xy="
+msg_comma:     .asciz ","

@@ -123,6 +123,14 @@ send "screen home"          || true
 send "drawer core"          || true
 send "focus 0"              || true
 send "peek 0x4815ccd0"      || true
+send "kpd"                  || true
+send "kpd 1"                || true
+send "kpd 1 650"            || true
+send "peek 0x48d674f0"      || true
+send "kpd 1 650"            || true
+send "screen home"          || true
+send "touch"                || true
+send "touch 44 44 17"       || true
 
 exec 3>&-
 kill "$qpid" 2>/dev/null || true
@@ -158,6 +166,12 @@ expect "tap: hit=1"                                     "tapping Harness bar ope
 expect "peek 0x00000000480546C0 = 0xFF2B6AFFFF2B6AFF"   "Harness Workspace top header is orange (#FF6A2B)"
 expect "CAM.OPEN  [STUB] calls=1"                       "capability call counter incremented by tap/LLM"
 expect "peek 0x000000004815CCD0 = 0xFF5EFFDFFF5EFFDF"   "focus 0 draws lime focus border around Harness bar"
+expect "kpd: raw=0x0000000000000000 events=0"           "kpd initial state clean"
+expect "kpd: evt=1"                                     "kpd debounced short press emits NEXT (1)"
+expect "kpd: evt=4"                                     "kpd >=600ms long press emits one-shot LONG (4)"
+expect "peek 0x0000000048D674F0 = 0xFF5EFFDFFF5EFFDF"   "long press toggled Full-Screen Console view (#42/#46)"
+expect "touch: I2C2 0x20 mfr_id=0x0000000000000001"     "I2C2 Synaptics 0x20 RMI4 probe succeeds (#44/#45)"
+expect "touch: xy=300,300"                              "Synaptics 12-bit RMI4 coords decode cleanly and trigger tap"
 
 if grep -qF "unknown command: junk" "$log"; then
     echo "  FAIL: aborted 'junk' before ESC was executed"

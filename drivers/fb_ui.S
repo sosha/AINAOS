@@ -49,6 +49,18 @@ g_ui_drawer:
 .global g_ui_focus_p1
 g_ui_focus_p1:
     .zero 4                          // 0=none, 1..6 = focus index + 1
+.global g_con_row_col
+g_con_row_col:
+    .zero (CON_ROWS * 4)             // per-row RGBA8888 ANSI SGR color (0 = default COL_PAPER)
+.global g_con_cur_fg
+g_con_cur_fg:
+    .zero 4                          // active SGR RGBA8888 color (0 = COL_PAPER)
+.global g_con_esc_st
+g_con_esc_st:
+    .zero 4                          // 0=plain, 1=saw ESC, 2=inside CSI '['
+.global g_con_esc_val
+g_con_esc_val:
+    .zero 4                          // parsed decimal CSI/SGR parameter
 
 .section .text
 .align 4
@@ -70,11 +82,18 @@ con_newline:
     add x11, x11, :lo12:g_con_col
     str wzr, [x11]
 
-    // Clear new line head byte
+    // Clear new line head byte & apply active SGR color to new row
     adrp x12, g_con_buf
     add x12, x12, :lo12:g_con_buf
     lsl x13, x10, #6
     strb wzr, [x12, x13]
+
+    adrp x12, g_con_cur_fg
+    add x12, x12, :lo12:g_con_cur_fg
+    ldr w13, [x12]
+    adrp x14, g_con_row_col
+    add x14, x14, :lo12:g_con_row_col
+    str w13, [x14, x10, lsl #2]
 
     // Update count (max CON_ROWS) & head when full
     adrp x11, g_con_count
@@ -101,11 +120,134 @@ con_newline:
     ret
 
 // fb_console_putc(w0 = ch) — capture character into diagnostic console ring.
+// Handles \r, \n, \b, \t, ANSI \033[K (clear to EOL) and \033[3Xm SGR colors (#42).
 // Strict leaf contract: preserves x1-x8 and x19-x30; clobbers only x0, x9-x15.
 .global fb_console_putc
 .type fb_console_putc, @function
 fb_console_putc:
     and w0, w0, #0xff
+
+    // Check active ESC / CSI escape parser state
+    adrp x9, g_con_esc_st
+    add x9, x9, :lo12:g_con_esc_st
+    ldr w10, [x9]
+    cbz w10, con_plain
+
+    cmp w10, #1
+    b.ne con_in_csi
+    // Saw 0x1B: '[' starts CSI, anything else cancels
+    cmp w0, #'['
+    b.ne con_esc_reset
+    mov w10, #2
+    str w10, [x9]
+    adrp x11, g_con_esc_val
+    add x11, x11, :lo12:g_con_esc_val
+    str wzr, [x11]
+    ret
+
+con_in_csi:
+    // Digits 0..9 accumulate SGR parameter
+    cmp w0, #'0'
+    b.lo con_csi_check_sep
+    cmp w0, #'9'
+    b.hi con_csi_check_sep
+    adrp x11, g_con_esc_val
+    add x11, x11, :lo12:g_con_esc_val
+    ldr w12, [x11]
+    mov w13, #10
+    mul w12, w12, w13
+    sub w14, w0, #'0'
+    add w12, w12, w14
+    str w12, [x11]
+    ret
+
+con_csi_check_sep:
+    cmp w0, #0x40
+    b.lo con_csi_ignore              // ';', '?' etc. stay in CSI
+    // Final byte (0x40..0x7E) finishes CSI sequence
+    str wzr, [x9]
+    cmp w0, #'K'
+    b.eq con_csi_erase_eol
+    cmp w0, #'m'
+    b.ne con_esc_done
+
+    // Map ANSI SGR code -> Slab-Metro RGBA8888 token (#42)
+    adrp x11, g_con_esc_val
+    add x11, x11, :lo12:g_con_esc_val
+    ldr w12, [x11]
+    mov w13, #0                      // 0 -> COL_PAPER
+    cmp w12, #0
+    b.eq con_set_sgr
+    cmp w12, #37
+    b.eq con_set_sgr
+    cmp w12, #31
+    b.ne 1f
+    LOAD_U32 w13, COL_ORANGE
+    b con_set_sgr
+1:
+    cmp w12, #32
+    b.eq 2f
+    cmp w12, #33
+    b.ne 3f
+2:
+    LOAD_U32 w13, COL_LIME
+    b con_set_sgr
+3:
+    cmp w12, #35
+    b.ne 4f
+    LOAD_U32 w13, COL_LILAC
+    b con_set_sgr
+4:
+    cmp w12, #34
+    b.eq 5f
+    cmp w12, #36
+    b.ne con_esc_done
+5:
+    LOAD_U32 w13, COL_SKY
+con_set_sgr:
+    adrp x10, g_con_cur_fg
+    add x10, x10, :lo12:g_con_cur_fg
+    str w13, [x10]
+    adrp x11, g_con_cur_row
+    add x11, x11, :lo12:g_con_cur_row
+    ldr w12, [x11]
+    adrp x14, g_con_row_col
+    add x14, x14, :lo12:g_con_row_col
+    str w13, [x14, x12, lsl #2]
+con_esc_done:
+    ret
+
+con_csi_erase_eol:
+    adrp x11, g_con_cur_row
+    add x11, x11, :lo12:g_con_cur_row
+    ldr w12, [x11]
+    adrp x13, g_con_col
+    add x13, x13, :lo12:g_con_col
+    ldr w14, [x13]
+    adrp x15, g_con_buf
+    add x15, x15, :lo12:g_con_buf
+    lsl x12, x12, #6
+    add x15, x15, x12
+    strb wzr, [x15, x14]
+    ret
+
+con_csi_ignore:
+    ret
+con_esc_reset:
+    str wzr, [x9]
+    // Fall through cleanly to process plain character
+
+con_plain:
+    cmp w0, #0x1b                    // ESC starts ANSI sequence filter
+    b.ne 10f
+    mov w10, #1
+    str w10, [x9]
+    ret
+10:
+    cmp w0, #0x09                    // '\t' -> replace with spaces
+    b.ne 11f
+    mov w0, #' '
+11:
     cmp w0, #0x0d                    // '\r'
     b.ne 1f
     adrp x9, g_con_col
@@ -381,6 +523,8 @@ fb_ui_render:
     b.eq ui_screen_lock
     cmp w10, #2
     b.eq ui_screen_harness
+    cmp w10, #3
+    b.eq ui_screen_console
 
     // Screen 0: HOME (Metro Panorama + Accordion Drawers)
     LOAD_U32 w0, COL_INK
@@ -835,40 +979,12 @@ ui_home_console:
     mov w5, #3
     bl fb_draw_text
 
-    // Render captured console lines (scale 3, row step 36 px)
-    adrp x9, g_con_head
-    add x9, x9, :lo12:g_con_head
-    ldr w19, [x9]                    // head
-    adrp x9, g_con_count
-    add x9, x9, :lo12:g_con_count
-    ldr w20, [x9]                    // count
-    cmp w20, #CON_ROWS
-    b.ls 1f
-    mov w20, #CON_ROWS
-1:
-    mov w21, #0                      // i = 0
-    adrp x22, g_con_buf
-    add x22, x22, :lo12:g_con_buf
-ui_con_loop:
-    cmp w21, w20
-    b.hs ui_con_done
-    add w9, w19, w21
-    cmp w9, #CON_ROWS
-    b.lo 2f
-    sub w9, w9, #CON_ROWS
-2:
-    lsl x9, x9, #6
-    add x2, x22, x9                  // line string ptr
+    // Render captured console lines + ANSI color + block cursor via shared helper
     mov x0, #72
-    mov w10, #36
-    mul w10, w21, w10
-    add x1, x10, #1154               // y = 1154 + i * 36
-    LOAD_U32 w3, COL_PAPER
-    mov w4, #0
-    mov w5, #3
-    bl fb_draw_text
-    add w21, w21, #1
-    b ui_con_loop
+    mov x1, #1154
+    mov w2, #3
+    mov w3, #36
+    bl ui_draw_console_rows
 ui_con_done:
 
     // 8. Bottom Lumen Accordion Tabs (y=2272..2516)
@@ -1309,6 +1425,141 @@ ui_screen_harness:
     bl fb_draw_text
     b ui_blit_backbuf
 
+// ui_draw_console_rows(x0 = base_x, x1 = base_y, w2 = scale, w3 = row_step)
+// Shared renderer for Dashboard console box and Fullscreen console (#42).
+ui_draw_console_rows:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+
+    mov x23, x0                      // base_x
+    mov x24, x1                      // base_y
+    mov w27, w2                      // scale
+    mov w28, w3                      // row_step
+
+    adrp x9, g_con_head
+    add x9, x9, :lo12:g_con_head
+    ldr w19, [x9]                    // head
+    adrp x9, g_con_count
+    add x9, x9, :lo12:g_con_count
+    ldr w20, [x9]                    // count
+    cmp w20, #CON_ROWS
+    b.ls 1f
+    mov w20, #CON_ROWS
+1:
+    mov w21, #0                      // i = 0
+    adrp x22, g_con_buf
+    add x22, x22, :lo12:g_con_buf
+    adrp x25, g_con_row_col
+    add x25, x25, :lo12:g_con_row_col
+2:
+    cmp w21, w20
+    b.hs 4f
+    add w9, w19, w21
+    cmp w9, #CON_ROWS
+    b.lo 3f
+    sub w9, w9, #CON_ROWS
+3:
+    lsl x10, x9, #6
+    add x2, x22, x10                 // line string ptr
+    ldr w3, [x25, x9, lsl #2]        // ANSI row color or 0
+    cbnz w3, 35f
+    LOAD_U32 w3, COL_PAPER
+35:
+    mov x0, x23
+    mul w10, w21, w28
+    add x1, x24, x10
+    mov w4, #0
+    mov w5, w27
+    bl fb_draw_text
+    add w21, w21, #1
+    b 2b
+4:
+    // Draw visible lime cursor block on current active line
+    cbz w20, 5f
+    adrp x9, g_con_col
+    add x9, x9, :lo12:g_con_col
+    ldr w10, [x9]
+    cmp w10, #CON_COLS
+    b.ls 45f
+    mov w10, #CON_COLS
+45:
+    lsl w11, w27, #3                 // char_w = 8 * scale
+    mul w10, w10, w11
+    add x0, x23, x10                 // cursor x
+    sub w12, w20, #1
+    mul w12, w12, w28
+    add x1, x24, x12                 // cursor y
+    mov w2, w11
+    mov w3, w11
+    LOAD_U32 w4, COL_LIME
+    bl fb_rect
+5:
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// ---- Screen 3: Full-Screen Framebuffer Console (#42) --------------------
+ui_screen_console:
+    LOAD_U32 w0, COL_INK
+    bl fb_clear
+    mov x0, #48
+    mov x1, #48
+    mov x2, #1344
+    mov x3, #96
+    LOAD_U32 w4, COL_ORANGE
+    bl fb_rect
+    mov x0, #76
+    mov x1, #80
+    adr x2, ui_fcon_hdr
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #4
+    bl fb_draw_text
+
+    mov x0, #48
+    mov x1, #164
+    mov x2, #1344
+    mov x3, #2240
+    LOAD_U32 w4, COL_CARD
+    bl fb_rect
+    mov x0, #48
+    mov x1, #164
+    mov x2, #1344
+    mov x3, #2240
+    mov w4, #3
+    LOAD_U32 w5, COL_PAPER
+    bl fb_rect_outline
+
+    mov x0, #76
+    mov x1, #200
+    mov w2, #3
+    mov w3, #72
+    bl ui_draw_console_rows
+
+    mov x0, #48
+    mov x1, #2436
+    mov x2, #1344
+    mov x3, #76
+    LOAD_U32 w4, COL_LIME
+    bl fb_rect
+    mov x0, #76
+    mov x1, #2462
+    adr x2, ui_fcon_foot
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl fb_draw_text
+    b ui_blit_backbuf
+
 // ---- Public UI State & Touch/Hit-Test Controls (#56, #117) -------------
 .global ui_set_screen
 .type ui_set_screen, @function
@@ -1522,3 +1773,5 @@ ui_focus_boxes:
     .word 48,  732, 656,  324        // 3: Tile 3 (MMU)
     .word 736, 732, 656,  324        // 4: Tile 4 (eMMC)
     .word 48,  2272, 1344, 76        // 5: Bottom Tab 1
+ui_fcon_hdr:   .asciz "AINAOS FULL CONSOLE"
+ui_fcon_foot:  .asciz "ESC/HOME: DASHBOARD   ANSI SGR + CURSOR LIVE"
