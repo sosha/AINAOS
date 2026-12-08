@@ -159,8 +159,16 @@ afs_mount:
     cmp w22, #AINAFS_BLOCK_SIZE
     b.ne mount_blocksize_fail
 
-    // CRC32 check (optional for now)
-    // TODO: implement CRC32 of superblock excluding crc32 field
+    // CRC32 check: compute CRC32 of superblock excluding the crc32 field at 0x03C
+    // Superblock is 64 bytes (0x000-0x03F), crc32 field at 0x03C-0x03F
+    mov x0, #0xFFFFFFFF
+    mov x1, x21                      // superblock buffer
+    mov x2, #0x3C                    // length before crc32 field (60 bytes)
+    bl afs_crc32
+    mvn w0, w0                       // final xor
+    ldr w22, [x21, #0x03C]           // stored crc32
+    cmp w0, w22
+    b.ne mount_crc_fail
 
     // Cache superblock fields
     ldr x22, [x21, #0x010]           // total_blocks
@@ -216,6 +224,9 @@ mount_version_fail:
     mov x0, #EINVAL
     b mount_done
 mount_blocksize_fail:
+    mov x0, #EINVAL
+    b mount_done
+mount_crc_fail:
     mov x0, #EINVAL
     b mount_done
 
@@ -2407,6 +2418,51 @@ rename_done:
     ldp x29, x30, [sp], #16
     ret
 .size afs_rename, . - afs_rename
+
+// ------------------------------------------------------------
+// afs_crc32(crc, data, len) -> x0 (updated crc)
+//   CRC-32/ISO-HDLC (polynomial 0xEDB88320, reflected).
+//   Initial value should be 0xFFFFFFFF, final xor 0xFFFFFFFF.
+// ------------------------------------------------------------
+.global afs_crc32
+.type afs_crc32, @function
+afs_crc32:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+
+    mov x19, x0                      // crc
+    mov x20, x1                      // data
+    mov x21, x2                      // len
+
+    // Polynomial 0xEDB88320 (reflected)
+    mov w22, #0x8320
+    movk w22, #0xEDB8, lsl #16
+
+    cbz x21, 3f
+1:
+    ldrb w23, [x20], #1
+    eor w19, w19, w23
+    mov w24, #8
+2:
+    tbz w19, #0, 4f
+    lsr w19, w19, #1
+    eor w19, w19, w22
+    b 5f
+4:
+    lsr w19, w19, #1
+5:
+    subs w24, w24, #1
+    b.ne 2b
+    subs x21, x21, #1
+    b.ne 1b
+3:
+    mov x0, x19
+
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size afs_crc32, . - afs_crc32
 
 .section .rodata
 msg_mount:
