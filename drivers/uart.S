@@ -102,10 +102,16 @@ uart_init:
     add x4, x4, :lo12:uart_is_pl011
     ldr x4, [x4]
     cbz x4, uart_init_16550
-    // PL011 path: set UARTCR (0x30) = UARTEN | TXE
+    // PL011 path: configure the line and enable RX here, not just in
+    // uart_rx_init (issue #100). Bytes typed or piped during boot must land in
+    // the RX FIFO instead of being discarded while RXE = 0. LCR_H is set
+    // before UARTEN so the FIFO is enabled and bytes are 8-bit.
+    add x2, x0, #0x2c
+    mov w4, #0x70            // WLEN=8 bits (0x60) | FEN (0x10)
+    str w4, [x2]             // UARTLCR_H
     add x2, x0, #0x30
-    mov w4, #0x101           // UARTEN=1, TXE=1
-    str w4, [x2]
+    mov w4, #0x301           // UARTEN=1, TXE=1, RXE=1
+    str w4, [x2]             // UARTCR
     b uart_init_done
 uart_init_16550:
     // DLAB=1, DLL = divisor low (offset 0x0c LCR)
@@ -275,18 +281,25 @@ uart_rx_init:
     ldr x10, [x10]
     cbz x10, rx_init_16550
 
-    // PL011: disable, set LCR_H = 8N1 + FIFO, re-enable with RXE, then unmask
-    // the receive interrupt and clear any stale one.
-    mov w11, #0
-    str w11, [x9, #0x30]             // UARTCR = 0
-    mov w11, #0x70                   // WLEN=8 bits (0x60) | FEN (0x10)
-    str w11, [x9, #0x2c]             // UARTLCR_H
-    mov w11, #0x301                  // UARTEN | TXE | RXE
+    // PL011: uart_init already set LCR_H = 8N1 + FIFO and UARTCR =
+    // UARTEN|TXE|RXE. Do NOT write UARTCR = 0 here: disabling the UART flushes
+    // the receive FIFO, which drops any type-ahead buffered during boot
+    // (issue #100). OR the enable bits in place so a live FIFO survives, then
+    // unmask the receive interrupt and clear any stale one.
+    ldr w11, [x9, #0x30]             // UARTCR (read current)
+    mov w12, #0x301                  // UARTEN | TXE | RXE
+    orr w11, w11, w12                // ensure RXE without disabling UART
     str w11, [x9, #0x30]             // UARTCR
     mov w11, #0x10
     str w11, [x9, #0x44]             // UARTICR = RXIC (clear stale)
     mov w11, #0x10
     str w11, [x9, #0x38]             // UARTIMSC = RXIM (unmask RX)
+    // Drain any bytes that arrived before the RX interrupt was live (boot-time
+    // type-ahead, issue #100). Relying on the interrupt to re-assert for data
+    // already in the FIFO is not portable: QEMU latches the RX interrupt level
+    // and a cleared/late-armed mask leaves buffered bytes stranded. Moving them
+    // into the software ring here means the shell sees them as normal input.
+    bl uart_rx_irq
     b rx_init_route
 
 rx_init_16550:

@@ -23,6 +23,17 @@ The same driver serves two register layouts, selected at `uart_set_base()` time:
 
 The PL011 RX interrupt is GIC **SPI 1 → INTID 33** on QEMU `virt`.
 
+## Boot-time type-ahead (issue #100)
+
+`uart_init` sets `UARTCR = 0x301` (`UARTEN | TXE | RXE`) and
+`UARTLCR_H = 0x70` (8-bit, FIFO) immediately, so bytes typed or piped while the
+machine is still booting land in the RX FIFO instead of being discarded. Later,
+`uart_rx_init` must not write `UARTCR = 0` to reconfigure: disabling the UART
+flushes the FIFO and drops that type-ahead. It instead ORs the enable bits in
+place, unmasks `RXIM`, and then drains the FIFO into the software ring with
+`uart_rx_irq`, so buffered bytes reach the shell even if the interrupt does not
+re-assert for data that arrived before it was enabled.
+
 ## 16550 registers used (MT6795)
 
 | Offset | Register | Use |
@@ -60,8 +71,8 @@ this mode instead of `wfi`, so no input is lost between timer ticks.
 | Function | Signature | Description |
 |---|---|---|
 | `uart_set_base` | `(x0=base)` | Select the layout from the base address |
-| `uart_init` | `(x0=base, x1=divisor)` | Configure the line |
-| `uart_rx_init` | `(x0=irq)` | Enable RX and route the IRQ (`0` disables IRQ RX) |
+| `uart_init` | `(x0=base, x1=divisor)` | Configure the line and enable RX (`UARTCR = 0x301`) |
+| `uart_rx_init` | `(x0=irq)` | Unmask the RX IRQ, drain buffered RX, route the IRQ (`0` disables IRQ RX) |
 | `uart_rx_irq` | `()` | Drain the RX FIFO into the ring (IRQ handler) |
 | `uart_getc_nb` | `() -> w0` | Next byte, or `-1` when empty |
 | `uart_putc` | `(w1=char)` | Blocking TX byte |
@@ -85,4 +96,6 @@ dispatches:
   panic.
 - `tests/unit/test_shell_polled.sh` — polled fallback (`make shellpoll`).
 - `tests/unit/test_boot_prompt.sh` — prompt within the 5 s budget (#27).
+- `tests/unit/test_boot_typeahead.sh` — a line piped in during boot is executed
+  intact (`zz` and `help`), i.e. no boot-time type-ahead loss (#100).
 - `tests/unit/test_irq_spurious.sh` — unknown/spurious IRQ (`make irqself`).
