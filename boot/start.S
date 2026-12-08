@@ -122,6 +122,22 @@ bl uart_puts
 adr x0, msg_v01
 bl uart_puts
 
+#ifdef UART_RX_HOLD
+    // Test-only window for the boot-time type-ahead test (#100). Hold the
+    // machine here for ~300 ms after RX has been enabled but before the shell
+    // exists, so the host can deliver input deterministically. If uart_init()
+    // did not enable RXE, the bytes delivered here are dropped by the PL011
+    // and the test fails; timer_init() has not run yet, so read CNTFRQ directly.
+    mrs x9, cntfrq_el0
+    lsr x9, x9, #2                   // quarter of a second
+    mrs x10, cntpct_el0
+    add x10, x10, x9
+1:
+    mrs x11, cntpct_el0
+    cmp x11, x10
+    b.lo 1b
+#endif
+
 // Initialize MMU + caches (identity map 0x0-0x7FFFFFFFFF = 512 GB, 39-bit VA).
 // UART, GIC and timer MMIO must keep working after this point: the identity
 // map marks the first 1 GB Device-nGnRnE (issue #20).

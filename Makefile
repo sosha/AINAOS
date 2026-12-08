@@ -51,6 +51,7 @@ EXEC_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).exec.nosym.elf
 EXEC_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).exec.S
 FLAT_ELF     := $(BUILD)/flat_hello.elf
 FLAT_AINA    := $(BUILD)/flat_hello.aina
+TYPEAHEAD_ELF := $(BUILD)/ainaos.$(PLATFORM).typeahead.elf
 GEN_SYMTAB   := tools/gen_symtab.py
 MKAINABIN    := tools/mkainabin.py
 LDS     := boot/linker.ld
@@ -75,7 +76,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf timer-soak
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf typeaheadelf timer-soak
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -229,6 +230,16 @@ $(EXEC_ELF): $(PAYLOAD_SRCS) $(LDS) $(EXEC_SYMTAB) $(FLAT_AINA)
 
 execelf: $(EXEC_ELF)
 
+# Boot-time type-ahead image (#100): the default shell image plus a ~300 ms
+# hold after uart_init enables RX. That gives the host test a deterministic
+# window to deliver input before the shell exists, without weakening the check
+# (bytes are still dropped if RX is disabled during boot).
+$(TYPEAHEAD_ELF): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DUART_RX_HOLD -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+typeaheadelf: $(TYPEAHEAD_ELF)
+
 timer-soak: $(SOAK_ELF)
 	bash tests/soak/timer_soak.sh $(SOAK_ELF)
 
@@ -310,5 +321,6 @@ help:
 	@echo "  make smpelf     build the SMP secondary bring-up image (#25)"
 	@echo "  make el0elf     build the EL0/syscall acceptance image (#51)"
 	@echo "  make execelf    build the flat-binary loader acceptance image (#52)"
+	@echo "  make typeaheadelf build the boot-time type-ahead test image (#100)"
 	@echo "  make timer-soak run the 10-minute tick-stability soak (opt-in)"
 	@echo "  make clean      remove build/"

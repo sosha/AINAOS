@@ -6,9 +6,15 @@
 # (UARTCR = UARTEN|TXE, RXE = 0), so anything sent before uart_rx_init() ran
 # was discarded. Symptoms: `help` arrived as `elp`, and `zz` produced no echo.
 #
-# This feeds a line to QEMU's stdin immediately (before the prompt appears),
-# exactly like `printf 'zz\n' | qemu ...`, and requires the shell to execute
-# the whole command.
+# The line is written while the machine is still booting, before the shell
+# prompt appears, and the shell must execute the whole command. The test image
+# (`make typeaheadelf`) holds the CPU for ~300 ms right after uart_init()
+# enables RX, giving the host a deterministic delivery window. Input is
+# released only after the guest prints its first UART output, so it cannot race
+# QEMU's own startup (bytes reaching a PL011 with RXE=0 are dropped by the
+# device, which no kernel can recover). The check is not weakened: if
+# uart_init() leaves RXE off, the bytes delivered during the hold are dropped
+# and the commands never run.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -18,18 +24,41 @@ cd "$root"
 echo "== test_boot_typeahead =="
 fail=0
 
-make --no-print-directory PLATFORM=qemu build >/dev/null
+make --no-print-directory PLATFORM=qemu typeaheadelf >/dev/null
 
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
-# run_boot_input <line> — pipe one line straight into the serial console at
-# boot, capture the transcript, and stop QEMU after a few seconds.
+# run_boot_input <line> — feed one line to the serial console while the machine
+# is still booting, capture the transcript, and stop QEMU after a few seconds.
+#
+# QEMU reads stdin from a FIFO so the writer can hold the input back until the
+# guest has enabled UART RX (proven by its first output). Opening the FIFO
+# read-write avoids the usual open-for-read/open-for-write deadlock.
 run_boot_input() {
+    line="$1"
     : >"$log"
-    printf '%s\n' "$1" | timeout 5 qemu-system-aarch64 -M virt \
+    fifo=$(mktemp -u)
+    mkfifo "$fifo"
+
+    exec 9<>"$fifo"
+    timeout 5 qemu-system-aarch64 -M virt \
         -cpu cortex-a53 -m 512M -nographic -nic none \
-        -kernel build/ainaos.qemu.elf >"$log" 2>&1 || true
+        -kernel build/ainaos.qemu.typeahead.elf <&9 >"$log" 2>&1 &
+    qpid=$!
+
+    # Wait for the guest's first output. uart_init() runs immediately before it
+    # and enables RX, so the console can no longer discard our bytes.
+    for _ in $(seq 1 500); do
+        grep -qF "AINAOS" "$log" && break
+        kill -0 "$qpid" 2>/dev/null || break
+        sleep 0.01
+    done
+    printf '%s\n' "$line" >&9
+    exec 9>&-
+
+    wait "$qpid" || true
+    rm -f "$fifo"
 }
 
 # `zz` is the exact case that produced no echo at all before the fix. Reaching
