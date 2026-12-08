@@ -196,6 +196,16 @@ bl sched_init
     b el0_idle
 #endif
 
+#ifdef EXEC_SELFTEST
+    // Flat-binary loader acceptance (#52): load the embedded image (after a
+    // deliberately corrupted copy is rejected), then hand the CPU to it. The
+    // idle loop keeps the scheduler alive after the process exits.
+    msr daifclr, #2
+    bl flat_selftest
+    bl task_yield
+    b exec_idle
+#endif
+
 #ifdef IRQ_SELFTEST
     // Unknown/spurious IRQ acceptance (#22): mask the timer, inject an SGI
     // (INTID 0, not handled by the dispatcher), and confirm exactly one
@@ -312,6 +322,14 @@ el0_idle:
     bl task_yield
     wfi
     b el0_idle
+#endif
+
+#ifdef EXEC_SELFTEST
+// Idle loop for the loader test: same pattern as el0_idle.
+exec_idle:
+    bl task_yield
+    wfi
+    b exec_idle
 #endif
 
 .section .rodata

@@ -46,7 +46,13 @@ SMP_SYMTAB   := $(BUILD)/symtab.$(PLATFORM).smp.S
 EL0_ELF      := $(BUILD)/ainaos.$(PLATFORM).el0.elf
 EL0_NOSYM    := $(BUILD)/ainaos.$(PLATFORM).el0.nosym.elf
 EL0_SYMTAB   := $(BUILD)/symtab.$(PLATFORM).el0.S
+EXEC_ELF     := $(BUILD)/ainaos.$(PLATFORM).exec.elf
+EXEC_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).exec.nosym.elf
+EXEC_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).exec.S
+FLAT_ELF     := $(BUILD)/flat_hello.elf
+FLAT_AINA    := $(BUILD)/flat_hello.aina
 GEN_SYMTAB   := tools/gen_symtab.py
+MKAINABIN    := tools/mkainabin.py
 LDS     := boot/linker.ld
 
 RUNTIME_DIRS := boot kernel drivers fs user platform
@@ -69,7 +75,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf timer-soak
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf timer-soak
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -202,6 +208,27 @@ $(EL0_ELF): $(PAYLOAD_SRCS) $(LDS) $(EL0_SYMTAB)
 
 el0elf: $(EL0_ELF)
 
+# Flat AINA user binary (#52): linked at the fixed user window, wrapped by
+# tools/mkainabin.py, then embedded into the loader acceptance image.
+$(FLAT_ELF): user/flat_hello.S user/flat.ld
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DFLAT_USER_BUILD -T user/flat.ld -o $@ user/flat_hello.S
+
+$(FLAT_AINA): $(FLAT_ELF) $(MKAINABIN)
+	$(PYTHON) $(MKAINABIN) --elf $(FLAT_ELF) --out $@
+
+$(EXEC_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(FLAT_AINA)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DEXEC_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(EXEC_SYMTAB): $(EXEC_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(EXEC_NOSYM) --out $@
+
+$(EXEC_ELF): $(PAYLOAD_SRCS) $(LDS) $(EXEC_SYMTAB) $(FLAT_AINA)
+	$(CC) $(AARCH64_FLAGS) -DEXEC_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(EXEC_SYMTAB)
+
+execelf: $(EXEC_ELF)
+
 timer-soak: $(SOAK_ELF)
 	bash tests/soak/timer_soak.sh $(SOAK_ELF)
 
@@ -282,5 +309,6 @@ help:
 	@echo "  make irqself    build the unknown/spurious IRQ self-test image (#22)"
 	@echo "  make smpelf     build the SMP secondary bring-up image (#25)"
 	@echo "  make el0elf     build the EL0/syscall acceptance image (#51)"
+	@echo "  make execelf    build the flat-binary loader acceptance image (#52)"
 	@echo "  make timer-soak run the 10-minute tick-stability soak (opt-in)"
 	@echo "  make clean      remove build/"

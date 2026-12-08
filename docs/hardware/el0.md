@@ -194,7 +194,8 @@ exception or kernel panic.
 ## Limits / next steps
 
 - One fixed 2 MB slab per task, copied in by the kernel. No paging, no
-  `mmap`, no on-demand stack growth.
+  `mmap`, no on-demand stack growth. `kernel/exec/flat.S` (#52) fills the slab
+  from a validated flat AINA binary; see `docs/hardware/flat-bin.md`.
 - User text is writable and user data is executable: no W^X split yet.
 - The kernel has no `TTBR1`; `TTBR0` carries both the kernel identity map and
   the current user window, at the cost of re-cloning 4 KB per task.
@@ -211,4 +212,5 @@ exception or kernel panic.
 - `kernel/sched/sched.S` — `task_create_user`, `user_trampoline`, `TTBR0` switch
 - `boot/vectors.S` — slots 8/9
 - `user/el0test.S` — the acceptance program
+- `docs/hardware/flat-bin.md` — the flat executable format and loader (#52)
 - `PLAN.md` §3.5 (memory map), §3.6 (syscall ABI)
