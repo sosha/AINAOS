@@ -60,9 +60,9 @@ RUNTIME_DIRS := boot kernel drivers fs user platform
 PAYLOAD_SRCS := $(shell find $(RUNTIME_DIRS) -type f \( -name '*.S' -o -name '*.s' \) 2>/dev/null)
 
 ifeq ($(PLATFORM),mt6795)
-    # Keep all found files including platform/mt6795/init.S
+    # Keep all found files including platform/mt6795/init.S and drivers/mmc_mtk.S
 else
-    PAYLOAD_SRCS := $(filter-out platform/mt6795/init.S,$(PAYLOAD_SRCS))
+    PAYLOAD_SRCS := $(filter-out platform/mt6795/init.S drivers/mmc_mtk.S,$(PAYLOAD_SRCS))
 endif
 
 # Ensure start.S (entry point) is linked first so the flat binary starts at _start, not panic
