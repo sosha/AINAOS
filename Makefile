@@ -43,6 +43,9 @@ IRQ_SYMTAB   := $(BUILD)/symtab.$(PLATFORM).irqself.S
 SMP_ELF      := $(BUILD)/ainaos.$(PLATFORM).smp.elf
 SMP_NOSYM    := $(BUILD)/ainaos.$(PLATFORM).smp.nosym.elf
 SMP_SYMTAB   := $(BUILD)/symtab.$(PLATFORM).smp.S
+EL0_ELF      := $(BUILD)/ainaos.$(PLATFORM).el0.elf
+EL0_NOSYM    := $(BUILD)/ainaos.$(PLATFORM).el0.nosym.elf
+EL0_SYMTAB   := $(BUILD)/symtab.$(PLATFORM).el0.S
 GEN_SYMTAB   := tools/gen_symtab.py
 LDS     := boot/linker.ld
 
@@ -66,7 +69,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf timer-soak
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf timer-soak
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -186,6 +189,19 @@ $(SMP_ELF): $(PAYLOAD_SRCS) $(LDS) $(SMP_SYMTAB)
 
 smpelf: $(SMP_ELF)
 
+# EL0 / syscall acceptance image (#51): one embedded user program runs at EL0.
+$(EL0_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DEL0_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(EL0_SYMTAB): $(EL0_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(EL0_NOSYM) --out $@
+
+$(EL0_ELF): $(PAYLOAD_SRCS) $(LDS) $(EL0_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DEL0_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(EL0_SYMTAB)
+
+el0elf: $(EL0_ELF)
+
 timer-soak: $(SOAK_ELF)
 	bash tests/soak/timer_soak.sh $(SOAK_ELF)
 
@@ -265,5 +281,6 @@ help:
 	@echo "  make shellpoll  build the polled-RX shell image (MT6795 fallback)"
 	@echo "  make irqself    build the unknown/spurious IRQ self-test image (#22)"
 	@echo "  make smpelf     build the SMP secondary bring-up image (#25)"
+	@echo "  make el0elf     build the EL0/syscall acceptance image (#51)"
 	@echo "  make timer-soak run the 10-minute tick-stability soak (opt-in)"
 	@echo "  make clean      remove build/"

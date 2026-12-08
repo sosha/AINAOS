@@ -11,8 +11,8 @@
 //   5     0x280    Current EL SPx  IRQ                   irq_handler
 //   6     0x300    Current EL SPx  FIQ                   panic
 //   7     0x380    Current EL SPx  SError                panic
-//   8     0x400    Lower EL A64    Synchronous           fault_entry   ← EL0 (future)
-//   9     0x480    Lower EL A64    IRQ                   panic
+//   8     0x400    Lower EL A64    Synchronous           el0_sync_entry
+//   9     0x480    Lower EL A64    IRQ                   irq_handler
 //   10    0x500    Lower EL A64    FIQ                   panic
 //   11    0x580    Lower EL A64    SError                panic
 //   12    0x600    Lower EL A32    Synchronous           panic
@@ -53,8 +53,10 @@ __vectors_start2:
     .balign 128
     b panic                       // slot 7: SError(SPx)
     .balign 128
-    b fault_entry                 // slot 8: sync (lower EL A64)
-    .rept 7
+    b el0_sync_entry              // slot 8: sync (lower EL A64)
+    .balign 128
+    b irq_handler                 // slot 9: IRQ  (lower EL A64)
+    .rept 6
     .balign 128
     b panic
     .endr

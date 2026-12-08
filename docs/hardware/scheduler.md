@@ -44,8 +44,9 @@ then returns to the interrupted instruction.
 | +144 | 8 | `stack_top` |
 | +152 | 8 | `wake_ns` (absolute `timer_uptime_ns` deadline) |
 
-`elr_el1`/`spsr_el1`/`ttbr0_el1`/`tpidr_el0` are saved for the future
-preemptive/user-process path; the current cooperative switch does not use them.
+`elr_el1`/`spsr_el1`/`ttbr0_el1`/`tpidr_el0` are used by the EL0 path
+(`task_create_user`, see `docs/hardware/el0.md`); the cooperative kernel-thread
+switch itself only needs the callee-saved registers and `x30`.
 
 ## API
 
@@ -53,6 +54,7 @@ preemptive/user-process path; the current cooperative switch does not use them.
 |---|---|---|
 | `sched_init` | `()` | Zero the TCB array, make task 0 `RUNNING` |
 | `task_create` | `(x0=entry, x1=stack_top) -> x0=id` | Create a `READY` task, or 0 on failure |
+| `task_create_user` | `(x0=entry, x1=kernel_stack_top, x2=user_stack_top) -> x0=id` | Create a `READY` EL0 task with its own `TTBR0` (issue #51) |
 | `task_yield` | `()` | Save current, round-robin to the next `READY` task |
 | `task_sleep` | `(x0=ms)` | Block for **at least** `ms`, then yield |
 | `task_exit` | `(x0=id)` | Mark a task `EXITED`, yield away |
@@ -97,6 +99,18 @@ task 2 RUNNING sp=0x000000004008DF90 top=0x000000004008E000 used=0x70
 `used = stack_top - sp` is the high-water mark of the current frame, not a
 lifetime peak (there is no stack painting yet).
 
+## User tasks (EL0)
+
+A user task is the same TCB with two extra pieces of state: `ttbr0` points at a
+per-task level-1 table that maps the task's 2 MB slab at the fixed user window,
+and `x19` holds the user stack top for the first switch. The resume point is
+`user_trampoline`, which moves `x19` into `SP_EL0`, clears it and `eret`s to
+`entry` at EL0. Syscalls and EL0 faults are handled by `kernel/el0.S`; the
+details, ABI and acceptance log are in `docs/hardware/el0.md`.
+
+`task_yield` writes `TTBR0_EL1` and flushes (`tlbi vmalle1`) only when the
+selected task's table differs from the current one.
+
 ## Testing
 
 `tests/unit/test_sched.sh` (part of `make test`) checks two things:
@@ -110,6 +124,7 @@ lifetime peak (there is no stack painting yet).
 ## References
 
 - `kernel/sched/sched.S` — implementation
+- `kernel/el0.S`, `kernel/syscall.S`, `user/el0test.S` — EL0 path and test
 - `kernel/irq/irq.S` — `sched_wake` call site
 - `drivers/timer.S` — `timer_uptime_ns`, tick
 - `PLAN.md` §3.6, §4 Phase 2 task 5

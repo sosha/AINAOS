@@ -209,9 +209,18 @@ found_ready:
     msr elr_el1, x10
     ldr x10, [x7, #TCB_SPSR]
     msr spsr_el1, x10
+    // Switch address space. Kernel-only tasks all share the kernel table, so
+    // the expensive invalidate is skipped unless the base actually changes.
     ldr x10, [x7, #TCB_TTBR0]
+    mrs x11, ttbr0_el1
+    cmp x10, x11
+    b.eq 5f
     msr ttbr0_el1, x10
+    dsb ish
+    tlbi vmalle1
+    dsb ish
     isb
+5:
     ldr x10, [x7, #TCB_TPIDR]
     msr tpidr_el0, x10
 
@@ -294,6 +303,109 @@ create_fail:
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
+
+
+// ------------------------------------------------------------
+// task_create_user(entry=x0, kernel_stack_top=x1, user_stack_top=x2)
+//   -> task_id in x0, or -1.
+//
+// The task starts life as an ordinary coroutine whose resume point is
+// user_trampoline. task_yield restores ELR_EL1 = entry, SPSR_EL1 = EL0t and the
+// per-task TTBR0 before `ret`ing to the trampoline, which installs SP_EL0 and
+// eret's to EL0.
+//
+// The kernel stack top is the task's SP_EL1: every EL0 -> EL1 exception lands
+// on it, and task_yield saves/restores it like any other task stack.
+// ------------------------------------------------------------
+.global task_create_user
+.type task_create_user, @function
+task_create_user:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+
+    mov x19, x0                      // user entry
+    mov x20, x1                      // kernel stack top
+    mov x21, x2                      // user stack top
+
+    adrp x23, g_tcb_array
+    add x23, x23, :lo12:g_tcb_array
+    mov x22, #0                      // candidate id
+find_user_slot:
+    cmp x22, #MAX_TASKS
+    b.ge create_user_fail
+    mov x9, #TCB_SIZE
+    mul x9, x22, x9
+    add x24, x23, x9                 // x24 = TCB base
+    ldr w9, [x24, #TCB_STATE]
+    cbz w9, user_slot_found
+    add x22, x22, #1
+    b find_user_slot
+
+user_slot_found:
+    // Zero the register save area, leaving x19 = user stack top for the
+    // trampoline (it is not a live user register yet).
+    stp xzr, xzr, [x24, #TCB_X19 + 16]
+    stp xzr, xzr, [x24, #TCB_X19 + 32]
+    stp xzr, xzr, [x24, #TCB_X19 + 48]
+    stp xzr, xzr, [x24, #TCB_X19 + 64]
+    str xzr, [x24, #TCB_X19 + 8]
+    str xzr, [x24, #TCB_X29]
+    str xzr, [x24, #TCB_WAKE]
+    str x21, [x24, #TCB_X19]
+
+    str x20, [x24, #TCB_SP]
+    str x20, [x24, #TCB_STACK]
+    adrp x9, user_trampoline
+    add x9, x9, :lo12:user_trampoline
+    str x9, [x24, #TCB_X30]
+    str x19, [x24, #TCB_ELR]
+    mov w9, #0x340                   // EL0t, D/A/F masked, IRQs enabled
+    str w9, [x24, #TCB_SPSR]
+    str xzr, [x24, #TCB_TPIDR]
+
+    // Build this task's level-1/level-2 tables.
+    mov x0, x22
+    bl user_space_create
+    cbz x0, create_user_release
+    str x0, [x24, #TCB_TTBR0]
+
+    str w22, [x24, #TCB_TASK_ID]
+    mov w9, #ST_READY
+    str w9, [x24, #TCB_STATE]
+
+    adrp x9, g_task_count
+    add x9, x9, :lo12:g_task_count
+    ldr w10, [x9]
+    add w10, w10, #1
+    str w10, [x9]
+
+    mov x0, x22
+    b create_user_done
+
+create_user_release:
+    str wzr, [x24, #TCB_STATE]
+create_user_fail:
+    mov x0, #-1
+create_user_done:
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size task_create_user, . - task_create_user
+
+// First entry of a user task. Runs at EL1h on the task kernel stack after the
+// coroutine switch; x19 holds the user stack top stashed by task_create_user.
+// ELR_EL1/SPSR_EL1/TTBR0_EL1 were restored by task_yield.
+.type user_trampoline, @function
+user_trampoline:
+    msr sp_el0, x19
+    mov x19, #0
+    eret
+.size user_trampoline, . - user_trampoline
 
 
 // ------------------------------------------------------------

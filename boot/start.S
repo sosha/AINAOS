@@ -186,6 +186,16 @@ bl sched_init
     b park_main
 #endif
 
+#ifdef EL0_SELFTEST
+    // EL0 acceptance image (#51): create one user task, enable IRQs and hand
+    // the CPU to it. The idle loop below keeps yielding so a user task that
+    // yields or sleeps is scheduled again.
+    msr daifclr, #2
+    bl el0_selftest_setup
+    bl task_yield
+    b el0_idle
+#endif
+
 #ifdef IRQ_SELFTEST
     // Unknown/spurious IRQ acceptance (#22): mask the timer, inject an SGI
     // (INTID 0, not handled by the dispatcher), and confirm exactly one
@@ -293,6 +303,15 @@ sched_idle:
     bl task_yield
     wfi
     b sched_idle
+#endif
+
+#ifdef EL0_SELFTEST
+// Idle loop for the EL0 test: task 0 is IDLE, so each task_yield dispatches a
+// READY user task; wfi parks until the timer wakes a sleeper.
+el0_idle:
+    bl task_yield
+    wfi
+    b el0_idle
 #endif
 
 .section .rodata
