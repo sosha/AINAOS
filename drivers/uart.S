@@ -195,7 +195,8 @@ path_16550:
 2:
     strb w1, [x2]                    // TX holding reg write
 uart_putc_done:
-    ret
+    mov w0, w1
+    b fb_console_putc
 
 // uart_puts - ...
 

@@ -11,8 +11,9 @@ platform_init:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
 
-    // Probe LK DTB & active DISP_OVL0 framebuffer and draw #17 test pattern.
+    // Probe LK DTB & active DISP_OVL0 framebuffer and render initial Slab-Metro UI.
     bl fb_lk_probe
+    bl fb_ui_render
 
     ldp x29, x30, [sp], #16
     ret

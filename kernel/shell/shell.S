@@ -69,6 +69,8 @@ shell_run:
     adr x0, msg_banner
     bl uart_puts
 
+    bl fb_ui_render
+
 shell_prompt:
     adr x0, msg_prompt
     bl uart_puts
@@ -484,6 +486,12 @@ shell_execute:
     bl str_eq
     cbnz w0, do_poweroff
 
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_ui
+    bl str_eq
+    cbnz w0, do_ui
+
     b do_unknown
 
 do_help:
@@ -680,6 +688,46 @@ do_poweroff:
     bl uart_puts
     b exec_done
 
+do_ui:
+    mov x0, x19
+10:
+    ldrb w9, [x0]
+    cmp w9, #0x20
+    b.ne 11f
+    add x0, x0, #1
+    b 10b
+11:
+    cbz w9, 1f                       // no args: re-render active framebuffer
+    bl debug_guard
+    cbnz w0, exec_done
+    mov x0, x19
+    bl parse_hex
+    cbz w2, 2f
+    mov x20, x0
+    bl fb_is_valid_ram
+    cbz w0, 2f
+    mov x0, x20
+    mov x1, #1440
+    mov x2, #2560
+    mov x3, #5760
+    bl fb_set_mode
+    b 1f
+2:
+    adr x0, msg_badhex
+    bl uart_puts
+    b exec_done
+1:
+    bl fb_ui_render
+    adr x0, msg_ui
+    bl uart_puts
+    adrp x9, g_fb_base
+    add x9, x9, :lo12:g_fb_base
+    ldr x0, [x9]
+    bl uart_puthex
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
 do_unknown:
     adr x0, msg_unknown
     bl uart_puts
@@ -821,6 +869,7 @@ msg_help:
            "  peek <hex>        read 64-bit word (guarded)\r\n" \
            "  poke <hex> <hex>  write 64-bit word (guarded)\r\n" \
            "  debug [on|off]    enable/disable peek and poke\r\n" \
+           "  ui [hex]          render Slab-Metro dashboard\r\n" \
            "  panic             take a synchronous fault\r\n" \
            "  reboot            PSCI SYSTEM_RESET\r\n" \
            "  poweroff          PSCI SYSTEM_OFF\r\n"
@@ -837,6 +886,7 @@ cmd_poke:     .asciz "poke"
 cmd_panic:    .asciz "panic"
 cmd_reboot:   .asciz "reboot"
 cmd_poweroff: .asciz "poweroff"
+cmd_ui:       .asciz "ui"
 arg_on:       .asciz "on"
 arg_off:      .asciz "off"
 msg_uptime:   .asciz "uptime: "
@@ -862,3 +912,5 @@ msg_poweroff:
     .asciz "poweroff: PSCI SYSTEM_OFF\r\n"
 msg_poweroff_fail:
     .asciz "poweroff failed\r\n"
+msg_ui:
+    .asciz "ui: fb=0x"

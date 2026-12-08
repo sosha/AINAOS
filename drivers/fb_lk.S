@@ -39,6 +39,21 @@ g_fb_height:
 .global g_fb_stride
 g_fb_stride:
     .zero 4
+.global g_fb_ovl_en
+g_fb_ovl_en:
+    .zero 4
+.global g_fb_ovl_size
+g_fb_ovl_size:
+    .zero 4
+.global g_fb_ovl_pitch
+g_fb_ovl_pitch:
+    .zero 4
+.global g_fb_dtb_fb
+g_fb_dtb_fb:
+    .zero 8
+.global g_fb_source
+g_fb_source:
+    .zero 4                         // 0 = none, 1 = OVL0, 2 = DTB
 
 .section .text
 .align 4
@@ -398,6 +413,9 @@ fb_lk_probe:
     mov x0, x19
     bl fb_lk_find_dtb
     mov x20, x0                      // x20 = DTB fb_base (or 0)
+    adrp x9, g_fb_dtb_fb
+    add x9, x9, :lo12:g_fb_dtb_fb
+    str x20, [x9]
     adr x0, msg_dtb_fb
     bl uart_puts
     mov x0, x20
@@ -412,14 +430,23 @@ fb_lk_probe:
     add x1, x24, #OVL0_EN
     bl peek32
     mov w21, w0                      // OVL0_EN
+    adrp x9, g_fb_ovl_en
+    add x9, x9, :lo12:g_fb_ovl_en
+    str w21, [x9]
 
     add x1, x24, #OVL0_L0_SIZE
     bl peek32
     mov w22, w0                      // (h << 16) | w
+    adrp x9, g_fb_ovl_size
+    add x9, x9, :lo12:g_fb_ovl_size
+    str w22, [x9]
 
     add x1, x24, #OVL0_L0_PITCH
     bl peek32
     mov w23, w0                      // stride (bytes)
+    adrp x9, g_fb_ovl_pitch
+    add x9, x9, :lo12:g_fb_ovl_pitch
+    str w23, [x9]
 
     add x1, x24, #OVL0_L0_ADDR
     bl peek32
@@ -445,14 +472,19 @@ fb_lk_probe:
     bl uart_puts
 
     // 3. Choose active RAM fb_base (prefer OVL0_L0_ADDR, fallback to DTB fb_base)
+    mov w24, #1                      // source = OVL0
     mov x0, x19
     bl fb_is_valid_ram
     cbnz w0, 1f
+    mov w24, #2                      // source = DTB
     mov x19, x20
     mov x0, x19
     bl fb_is_valid_ram
     cbz w0, fb_probe_done
 1:
+    adrp x9, g_fb_source
+    add x9, x9, :lo12:g_fb_source
+    str w24, [x9]
     // Pick sane geometry: prefer OVL0_L0_SIZE/PITCH if populated, else 1440x2560
     ubfx w20, w22, #0, #16           // width
     ubfx w21, w22, #16, #16          // height
@@ -495,14 +527,250 @@ fb_draw_now:
     adr x0, msg_crlf
     bl uart_puts
 
+fb_probe_done:
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// fb_set_mode(x0 = base, x1 = width, x2 = height, x3 = stride)
+// Override active framebuffer geometry (used by probe and QEMU unit tests).
+.global fb_set_mode
+.type fb_set_mode, @function
+fb_set_mode:
+    adrp x9, g_fb_base
+    add x9, x9, :lo12:g_fb_base
+    str x0, [x9]
+    adrp x9, g_fb_width
+    add x9, x9, :lo12:g_fb_width
+    str w1, [x9]
+    adrp x9, g_fb_height
+    add x9, x9, :lo12:g_fb_height
+    str w2, [x9]
+    adrp x9, g_fb_stride
+    add x9, x9, :lo12:g_fb_stride
+    str w3, [x9]
+    ret
+
+// fb_info(x0 = out_struct_or_0) -> x0 = base, x1 = width, x2 = height, x3 = stride
+// If x0 != 0 writes { u64 base, u32 width, u32 height, u32 stride, u32 fmt(1=RGBA8888) }.
+.global fb_info
+.type fb_info, @function
+fb_info:
+    mov x9, x0
+    adrp x10, g_fb_base
+    add x10, x10, :lo12:g_fb_base
+    ldr x0, [x10]
+    adrp x10, g_fb_width
+    add x10, x10, :lo12:g_fb_width
+    ldr w1, [x10]
+    adrp x10, g_fb_height
+    add x10, x10, :lo12:g_fb_height
+    ldr w2, [x10]
+    adrp x10, g_fb_stride
+    add x10, x10, :lo12:g_fb_stride
+    ldr w3, [x10]
+    cbz x9, 1f
+    str x0, [x9, #0]
+    str w1, [x9, #8]
+    str w2, [x9, #12]
+    str w3, [x9, #16]
+    mov w10, #1                      // fmt = 1 (RGBA8888 little-endian)
+    str w10, [x9, #20]
+1:
+    ret
+
+// fb_pixel(x0 = x, x1 = y, w2 = rgba) — clipped 32-bpp pixel write
+.global fb_pixel
+.type fb_pixel, @function
+fb_pixel:
+    adrp x9, g_fb_base
+    add x9, x9, :lo12:g_fb_base
+    ldr x10, [x9]
+    cbz x10, 1f
+    adrp x9, g_fb_width
+    add x9, x9, :lo12:g_fb_width
+    ldr w11, [x9]
+    cmp x0, x11
+    b.hs 1f
+    adrp x9, g_fb_height
+    add x9, x9, :lo12:g_fb_height
+    ldr w12, [x9]
+    cmp x1, x12
+    b.hs 1f
+    adrp x9, g_fb_stride
+    add x9, x9, :lo12:g_fb_stride
+    ldr w13, [x9]
+    mul x11, x1, x13
+    add x10, x10, x11
+    str w2, [x10, x0, lsl #2]
+1:
+    ret
+
+// fb_rect(x0 = x, x1 = y, x2 = w, x3 = h, w4 = rgba) — clipped solid rectangle
+.global fb_rect
+.type fb_rect, @function
+fb_rect:
+    adrp x9, g_fb_base
+    add x9, x9, :lo12:g_fb_base
+    ldr x10, [x9]                    // x10 = fb_base
+    cbz x10, rect_done
+    adrp x9, g_fb_width
+    add x9, x9, :lo12:g_fb_width
+    ldr w11, [x9]                    // x11 = fb_width
+    adrp x9, g_fb_height
+    add x9, x9, :lo12:g_fb_height
+    ldr w12, [x9]                    // x12 = fb_height
+    adrp x9, g_fb_stride
+    add x9, x9, :lo12:g_fb_stride
+    ldr w13, [x9]                    // x13 = stride
+
+    // Clamp against screen bounds (unsigned bounds: offscreen if x >= fb_width or y >= fb_height)
+    cmp x0, x11
+    b.hs rect_done
+    cmp x1, x12
+    b.hs rect_done
+    cbz x2, rect_done
+    cbz x3, rect_done
+
+    sub x14, x11, x0                 // max_w = fb_width - x
+    cmp x2, x14
+    csel x2, x2, x14, lo
+    sub x14, x12, x1                 // max_h = fb_height - y
+    cmp x3, x14
+    csel x3, x3, x14, lo
+
+    mul x14, x1, x13
+    add x10, x10, x14
+    add x10, x10, x0, lsl #2         // x10 = top-left pixel ptr
+    lsl x14, x2, #2                  // row byte span (not used if walking x15)
+
+rect_row:
+    mov x15, #0
+rect_col:
+    cmp x15, x2
+    b.hs rect_next_row
+    str w4, [x10, x15, lsl #2]
+    add x15, x15, #1
+    b rect_col
+rect_next_row:
+    add x10, x10, x13
+    subs x3, x3, #1
+    b.ne rect_row
+rect_done:
+    ret
+
+// fb_clear(w0 = rgba) — fill the active framebuffer with solid color
+.global fb_clear
+.type fb_clear, @function
+fb_clear:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov w4, w0
+    adrp x9, g_fb_width
+    add x9, x9, :lo12:g_fb_width
+    ldr w2, [x9]
+    adrp x9, g_fb_height
+    add x9, x9, :lo12:g_fb_height
+    ldr w3, [x9]
+    mov x0, #0
+    mov x1, #0
+    bl fb_rect
+    ldp x29, x30, [sp], #16
+    ret
+
+// fb_rect_outline(x0 = x, x1 = y, x2 = w, x3 = h, w4 = thick, w5 = rgba)
+.global fb_rect_outline
+.type fb_rect_outline, @function
+fb_rect_outline:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    mov x19, x0                      // x
+    mov x20, x1                      // y
+    mov x21, x2                      // w
+    mov x22, x3                      // h
+    mov w23, w4                      // thick
+    mov w24, w5                      // color
+    cbz w23, 1f
+    // Top bar: (x, y, w, thick)
+    mov x3, x23
+    mov w4, w24
+    bl fb_rect
+    // Bottom bar: (x, y + h - thick, w, thick)
+    mov x0, x19
+    add x1, x20, x22
+    sub x1, x1, x23
+    mov x2, x21
+    mov x3, x23
+    mov w4, w24
+    bl fb_rect
+    // Left bar: (x, y, thick, h)
     mov x0, x19
     mov x1, x20
-    mov x2, x21
+    mov x2, x23
     mov x3, x22
-    bl fb_lk_draw_pattern
+    mov w4, w24
+    bl fb_rect
+    // Right bar: (x + w - thick, y, thick, h)
+    add x0, x19, x21
+    sub x0, x0, x23
+    mov x1, x20
+    mov x2, x23
+    mov x3, x22
+    mov w4, w24
+    bl fb_rect
+1:
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
 
-    // Trigger display pipeline: enable MM_MUTEX0 (+0x020), pulse OVL0_TRIG (+0x010)
-    // if OVL0_EN is set, then trigger DSI0 refresh for CMD_MODE panels (S6E3HA0).
+// fb_flush() — clean D-cache to PoC across framebuffer and trigger MT6795 DSI0 scanout.
+.global fb_flush
+.type fb_flush, @function
+fb_flush:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    adrp x9, g_fb_base
+    add x9, x9, :lo12:g_fb_base
+    ldr x10, [x9]
+    cbz x10, 9f
+    adrp x9, g_fb_height
+    add x9, x9, :lo12:g_fb_height
+    ldr w11, [x9]
+    adrp x9, g_fb_stride
+    add x9, x9, :lo12:g_fb_stride
+    ldr w12, [x9]
+    mul x11, x11, x12
+    add x11, x10, x11
+    bic x10, x10, #63
+1:
+    cmp x10, x11
+    b.hs 2f
+    dc cvac, x10
+    add x10, x10, #64
+    b 1b
+2:
+    dsb sy
+#ifdef PLATFORM_MT6795
+    bl fb_hw_trigger
+#endif
+9:
+    ldp x29, x30, [sp], #16
+    ret
+
+// fb_hw_trigger() — pulse MM_MUTEX0 / OVL0_TRIG / DSI0 CMD_MODE refresh on MT6795.
+.type fb_hw_trigger, @function
+fb_hw_trigger:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x24, x25, [sp, #-16]!
+
     movz x24, #0x1402, lsl #16       // MM_MUTEX_BASE = 0x14020000
     add x1, x24, #0x020              // DISP_REG_CONFIG_MUTEX0_EN
     bl peek32
@@ -522,7 +790,6 @@ fb_draw_now:
     mov w10, #1
     str w10, [x24, #0x010]           // DISP_REG_OVL_TRIG = 1
 11:
-    // Check DSI0_MODE_CTRL (+0x014) safely via peek32 before touching DSI0.
     movz x24, #0x1401, lsl #16
     movk x24, #0xB000                // DSI0_BASE = 0x1401B000
     add x1, x24, #0x014              // DSI_MODE_CTRL
@@ -530,12 +797,11 @@ fb_draw_now:
     adrp x9, g_fault_status
     add x9, x9, :lo12:g_fault_status
     ldr x9, [x9]
-    cbnz x9, fb_probe_done
+    cbnz x9, fb_trig_done
 
     tst w0, #3                       // MODE == 0 -> DSI_CMD_MODE
     b.ne fb_dsi_start
 
-    // Bounded wait for DSI_INTSTA (+0x00C) bit 31 (BUSY) clear
     mov w10, #0x10000
 fb_wait_dsi:
     ldr w11, [x24, #0x00C]
@@ -554,10 +820,8 @@ fb_dsi_start:
     str w11, [x24, #0x000]           // DSI_START = 1
     dsb sy
 
-fb_probe_done:
-    ldp x23, x24, [sp], #16
-    ldp x21, x22, [sp], #16
-    ldp x19, x20, [sp], #16
+fb_trig_done:
+    ldp x24, x25, [sp], #16
     ldp x29, x30, [sp], #16
     ret
 
@@ -572,5 +836,5 @@ msg_ovl:        .asciz "FB: ovl_en=0x"
 msg_size:       .asciz " size=0x"
 msg_pitch:      .asciz " pitch=0x"
 msg_addr:       .asciz " l0_addr=0x"
-msg_draw:       .asciz "FB: drawing test pattern at 0x"
+msg_draw:       .asciz "FB: active base=0x"
 msg_crlf:       .asciz "\r\n"
