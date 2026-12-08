@@ -15,14 +15,14 @@ cd "$root"
 echo "== test_sched =="
 fail=0
 
-# --- Part 1: visible alternation (normal image) ------------------------
-make --no-print-directory PLATFORM=qemu build >/dev/null
+# --- Part 1: visible alternation (scheduler demo image) ----------------
+make --no-print-directory PLATFORM=qemu scheddemo >/dev/null
 
 log1=$(mktemp)
 set +e
 timeout 3 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
     -display none -serial stdio -nic none \
-    -kernel build/ainaos.qemu.elf >"$log1" 2>&1
+    -kernel build/ainaos.qemu.scheddemo.elf >"$log1" 2>&1
 set -e
 
 t1=$(grep -o 'T1 ' "$log1" | wc -l)

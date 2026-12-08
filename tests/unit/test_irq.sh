@@ -13,6 +13,9 @@
 # to save/restore the full context, corrupts or stops the task stream.
 # `secure=on` boots at EL3; the payload must drop to non-secure EL1 and program
 # the secure-owned GIC group/PMR state, or the PPI is never delivered (#98).
+#
+# The T1/T2 streams come from the scheduler demo image (the default image now
+# boots the interactive shell); both share the same kernel and IRQ code.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -21,7 +24,7 @@ cd "$root"
 
 echo "== test_irq_handler =="
 
-make --no-print-directory PLATFORM=qemu build >/dev/null
+make --no-print-directory PLATFORM=qemu scheddemo >/dev/null
 
 log=$(mktemp)
 ilog=$(mktemp)
@@ -37,7 +40,7 @@ run_case() {
     set +e
     timeout 2 qemu-system-aarch64 -M "$machine" -cpu cortex-a53 -m 512M \
         -nographic -nic none -d int -D "$ilog" \
-        -kernel build/ainaos.qemu.elf >"$log" 2>&1
+        -kernel build/ainaos.qemu.scheddemo.elf >"$log" 2>&1
     set -e
 
     t1=$(grep -o 'T1 ' "$log" | wc -l)

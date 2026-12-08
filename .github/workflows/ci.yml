@@ -48,11 +48,47 @@ jobs:
           rm -f tests/_gate_test.bin
           echo "no-blob gate correctly rejected the file"
 
-      - name: Build
-        run: make
+      # Build both targets on every push (issue #28): the same kernel sources
+      # must assemble and link for QEMU and for the MT6795 payload.
+      - name: Build QEMU
+        run: make PLATFORM=qemu build
 
-      - name: Test
-        run: make test
+      - name: Build MT6795
+        run: make PLATFORM=mt6795 build
 
-      - name: Size
-        run: make size
+      # `make test` includes tests/unit/test_boot_prompt.sh, which boots the
+      # QEMU image and asserts the "AINAOS> " prompt appears within 5 s.
+      - name: Test (QEMU smoke + unit tests)
+        run: |
+          mkdir -p ci-logs
+          make test 2>&1 | tee ci-logs/test.log
+
+      - name: Size (QEMU)
+        run: make PLATFORM=qemu size
+
+      - name: Size (MT6795)
+        run: make PLATFORM=mt6795 size
+
+      - name: "Gate self-test: size must fail"
+        run: |
+          # A 9 MB file exceeds the 8 MB full-payload budget.
+          mkdir -p build
+          head -c 9437184 /dev/zero > build/_size_test.bin
+          if bash tools/check_size.sh build/_size_test.bin; then
+            echo "ERROR: size gate did not fail on an oversized image"
+            rm -f build/_size_test.bin
+            exit 1
+          fi
+          rm -f build/_size_test.bin
+          echo "size gate correctly rejected an oversized image"
+
+      - name: Upload build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ainaos-build
+          path: |
+            build/*.elf
+            build/*.bin
+            ci-logs/*.log
+          if-no-files-found: warn

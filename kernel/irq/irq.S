@@ -85,12 +85,23 @@ irq_handler:
     str x10, [x9]
 
     cmp x19, #30                     // timer PPI 30
-    b.ne 1f
+    b.ne 2f
     // Re-arm before EOI: the generic timer is level-sensitive, so programming
     // the next compare value drops the line before we signal the GIC.
     bl timer_rearm
     bl timer_tick                    // g_tick_counter++
     bl sched_wake                    // SLEEPING -> READY when its tick is due
+    b 1f
+2:
+    // UART RX (issue #22). The ID is platform-specific and stored by
+    // uart_rx_init; g_uart_irq = 0 means RX is disabled.
+    adrp x9, g_uart_irq
+    add x9, x9, :lo12:g_uart_irq
+    ldr x9, [x9]
+    cbz x9, 1f
+    cmp x19, x9
+    b.ne 1f
+    bl uart_rx_irq
 1:
     mov x0, x19
     bl gic_eoi

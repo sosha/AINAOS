@@ -244,3 +244,18 @@ gic_route:
     bl gic_enable_irq             // x0=irq
     ldp x29, x30, [sp], #16
     ret
+
+// gic_trigger_sgi(x0 = SGI number 0-15) — raise a software interrupt on CPU0.
+// Used by the unknown-IRQ self-test (issue #22): SGIs are edge-triggered and
+// are not handled by the dispatcher, so they exercise the "spurious/unknown
+// IRQ" path (ack, count, EOI, return).
+.global gic_trigger_sgi
+.type gic_trigger_sgi, @function
+gic_trigger_sgi:
+    adrp x9, gicd_base
+    add x9, x9, :lo12:gicd_base
+    ldr x9, [x9]
+    mov w10, #0x00010000          // target list = CPU0 (bit 16)
+    orr w10, w10, w0             // | SGI number
+    str w10, [x9, #0xF00]        // GICD_SGIR
+    ret

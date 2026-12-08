@@ -180,7 +180,48 @@ bl led_heartbeat
 // Initialize the scheduler (main/idle = task 0).
 bl sched_init
 
-#ifdef CORE_SELFTEST
+#ifdef IRQ_SELFTEST
+    // Unknown/spurious IRQ acceptance (#22): mask the timer, inject an SGI
+    // (INTID 0, not handled by the dispatcher), and confirm exactly one
+    // interrupt is delivered, counted and EOId. If the handler locked up on an
+    // unexpected ID, the udelay and the PASS line would never print.
+    msr daifclr, #2
+    mov x0, #30
+    bl gic_disable_irq              // stop the timer from adding to the count
+    adrp x9, g_irq_counter
+    add x9, x9, :lo12:g_irq_counter
+    ldr x19, [x9]                   // count before
+    mov x0, #0
+    mov x1, #0x40
+    bl gic_route                    // enable SGI 0
+    mov x0, #0
+    bl gic_trigger_sgi              // raise SGI 0 on CPU0
+    mov x0, #20000
+    bl udelay                       // 20 ms
+    adrp x9, g_irq_counter
+    add x9, x9, :lo12:g_irq_counter
+    ldr x20, [x9]                   // count after
+    sub x21, x20, x19               // delivered interrupts
+    mov x0, #30
+    mov x1, #0x40
+    bl gic_route                    // restore the timer PPI
+
+    adr x0, msg_irqst
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_irqst_tail
+    bl uart_puts
+    cmp x21, #1
+    b.ne 1f
+    adr x0, msg_irqst_ok
+    bl uart_puts
+    b park_main
+1:
+    adr x0, msg_irqst_fail
+    bl uart_puts
+    b park_main
+#elif defined(CORE_SELFTEST)
     // Core acceptance self-test (#23 timer, #24 scheduler). IRQs must be on
     // for the tick counter and for sleep/wake.
     msr daifclr, #2
@@ -190,15 +231,14 @@ bl sched_init
 #endif
     bl sched_selftest_setup
     b sched_idle
-#else
-    // Create task 1: prints "T1 " and yields, forever.
+#elif defined(SCHED_DEMO)
+    // T1/T2 demo (issue #24 acceptance): two kernel threads alternate.
     adr x0, task1_entry
     adrp x1, task_stacks
     add x1, x1, :lo12:task_stacks
     add x1, x1, #4096
     bl task_create
 
-    // Create task 2: prints "T2 " and yields, forever.
     adr x0, task2_entry
     adrp x1, task_stacks
     add x1, x1, :lo12:task_stacks
@@ -211,6 +251,27 @@ bl sched_init
     msr daifclr, #2
 
     // Yield to task 1 so tasks 1 and 2 alternate.
+    bl task_yield
+    b park_main
+#else
+    // Default: interactive shell (issue #26). Enable the UART RX interrupt and
+    // route it, then run the shell as task 1; task 0 becomes the idle task.
+#if defined(SHELL_POLLED) || defined(UART_MT6795)
+    // Polled RX: MT6795 UART3 IRQ is unverified, and SHELL_POLLED forces the
+    // polled path for testing. uart_getc_nb falls back to the hardware FIFO.
+    mov x0, #0
+#else
+    mov x0, #33                      // QEMU virt PL011 SPI 1
+#endif
+    bl uart_rx_init
+
+    adr x0, shell_entry
+    adrp x1, task_stacks
+    add x1, x1, :lo12:task_stacks
+    add x1, x1, #4096
+    bl task_create
+
+    msr daifclr, #2
     bl task_yield
     b park_main
 #endif
@@ -369,6 +430,19 @@ msg_st_no_fault:
     .asciz "FAULT-SELFTEST: FAIL (no fault taken)\r\n"
 msg_st_crlf:
     .asciz "\r\n"
+#endif
+
+#ifdef IRQ_SELFTEST
+// ---- unknown/spurious IRQ self-test messages (#22) ----------------------
+.section .rodata
+msg_irqst:
+    .asciz "IRQ-SELFTEST: unknown-ID count="
+msg_irqst_tail:
+    .asciz "\r\n"
+msg_irqst_ok:
+    .asciz "IRQ-SELFTEST: PASS (unknown IRQ delivered and EOId)\r\n"
+msg_irqst_fail:
+    .asciz "IRQ-SELFTEST: FAIL (unexpected count)\r\n"
 #endif
 
 #ifdef CORE_SELFTEST

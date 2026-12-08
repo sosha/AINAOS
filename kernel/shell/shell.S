@@ -1,0 +1,864 @@
+// kernel/shell/shell.S — AINAOS interactive shell (issue #26).
+//
+// Runs as a kernel task (task 1). Input arrives through the UART RX ring
+// (drivers/uart.S, issue #22); when the ring is empty the task parks in wfi
+// and the timer/UART IRQ wakes it. All output is polled UART TX.
+//
+// Commands: help, echo, history, uptime, tasks, irq, mem, peek, poke, debug,
+// panic, reboot, poweroff. peek/poke go through the guarded accessors in
+// kernel/irq/fault.S, so a bad address returns instead of panicking, and they
+// are gated behind the runtime `debug` flag.
+//
+// The line editor supports backspace and command history (up/down arrows,
+// plus the `history` command).
+//
+// Issue #26.
+
+.section .bss
+.balign 8
+shell_line:
+    .skip 128
+.balign 8
+shell_cmd:
+    .skip 32
+
+// Command history: 8 entries of 128 bytes, stored as a ring.
+.balign 8
+g_shell_debug:
+    .skip 8                          // 1 = peek/poke allowed (set at run)
+hist_count:
+    .skip 8                          // valid entries (<= HIST_MAX)
+hist_next:
+    .skip 8                          // ring slot for the next push
+hist_view:
+    .skip 8                          // current browse position in readline
+hist_buf:
+    .skip 128 * 8
+
+.equ HIST_MAX, 8
+.equ HIST_LINE, 128
+
+.section .text
+.align 4
+
+// ------------------------------------------------------------
+// shell_entry — task entry point.
+// ------------------------------------------------------------
+.global shell_entry
+.type shell_entry, @function
+shell_entry:
+    bl shell_run
+1:
+    wfi
+    b 1b
+
+// ------------------------------------------------------------
+// shell_run — banner, then read/execute loop.
+// ------------------------------------------------------------
+.type shell_run, @function
+shell_run:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+
+    // peek/poke are enabled by default; `debug off` disables them.
+    adrp x9, g_shell_debug
+    add x9, x9, :lo12:g_shell_debug
+    mov x10, #1
+    str x10, [x9]
+
+    adr x0, msg_banner
+    bl uart_puts
+
+shell_prompt:
+    adr x0, msg_prompt
+    bl uart_puts
+
+    adrp x0, shell_line
+    add x0, x0, :lo12:shell_line
+    bl shell_readline
+
+    adrp x0, shell_line
+    add x0, x0, :lo12:shell_line
+    bl shell_execute
+
+    b shell_prompt
+
+// ------------------------------------------------------------
+// shell_readline(x0 = buffer) -> x0 = length.
+// Blocks: wfi while the ring is empty. Handles CR/LF, backspace, DEL,
+// printable ASCII, and up/down arrows for command history. Echoes characters
+// as they arrive.
+// ------------------------------------------------------------
+.type shell_readline, @function
+shell_readline:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0                      // buffer
+    mov x20, #0                      // length
+
+    // Start browsing at "new line" (view == count).
+    adrp x9, hist_count
+    add x9, x9, :lo12:hist_count
+    ldr x10, [x9]
+    adrp x9, hist_view
+    add x9, x9, :lo12:hist_view
+    str x10, [x9]
+
+rl_loop:
+    bl uart_getc_nb
+    cmn w0, #1                       // -1 = empty
+    b.ne rl_got
+    // With RX IRQs routed, sleep until the handler fills the ring. In polled
+    // mode (RX IRQ not wired, e.g. MT6795) keep polling so no bytes are lost.
+    adrp x9, g_uart_irq
+    add x9, x9, :lo12:g_uart_irq
+    ldr x9, [x9]
+    cbz x9, rl_loop
+    wfi
+    b rl_loop
+
+rl_got:
+    cmp w0, #0x1b                    // ESC: ANSI arrow sequence
+    b.eq rl_esc
+    cmp w0, #0x0d                    // CR
+    b.eq rl_eol
+    cmp w0, #0x0a                    // LF
+    b.eq rl_eol
+    cmp w0, #0x7f                    // DEL
+    b.eq rl_back
+    cmp w0, #0x08                    // BS
+    b.eq rl_back
+    cmp w0, #0x20
+    b.lo rl_loop                     // ignore other control chars
+    cmp w0, #0x7e
+    b.hi rl_loop
+    cmp x20, #126                    // leave room for NUL
+    b.ge rl_loop
+    strb w0, [x19, x20]
+    add x20, x20, #1
+    mov w1, w0
+    bl uart_putc
+    b rl_loop
+
+rl_back:
+    cbz x20, rl_loop
+    sub x20, x20, #1
+    mov w1, #0x08                    // "\b \b"
+    bl uart_putc
+    mov w1, #0x20
+    bl uart_putc
+    mov w1, #0x08
+    bl uart_putc
+    b rl_loop
+
+// ---- history navigation ------------------------------------------------
+rl_esc:
+    bl uart_getc_block               // expect '['
+    cmp w0, #'['
+    b.ne rl_loop
+    bl uart_getc_block
+    cmp w0, #'A'                     // up
+    b.eq rl_up
+    cmp w0, #'B'                     // down
+    b.eq rl_down
+    b rl_loop
+
+rl_up:
+    adrp x9, hist_view
+    add x9, x9, :lo12:hist_view
+    ldr x10, [x9]
+    cbz x10, rl_loop                 // already at the oldest entry
+    sub x10, x10, #1
+    str x10, [x9]
+    mov x0, x10
+    bl hist_at
+    b rl_show
+
+rl_down:
+    adrp x9, hist_view
+    add x9, x9, :lo12:hist_view
+    ldr x10, [x9]
+    adrp x11, hist_count
+    add x11, x11, :lo12:hist_count
+    ldr x11, [x11]
+    cmp x10, x11
+    b.ge rl_loop                     // already at the new line
+    add x10, x10, #1
+    str x10, [x9]
+    cmp x10, x11
+    b.eq rl_clear                    // past the newest entry: empty line
+    mov x0, x10
+    bl hist_at
+    b rl_show
+
+rl_clear:
+    mov x20, #0
+    mov w9, #0
+    strb w9, [x19]
+    b rl_redraw
+
+rl_show:                             // x0 = history entry
+    mov x9, #0
+1:
+    ldrb w10, [x0, x9]
+    cbz w10, 2f
+    cmp x9, #126
+    b.ge 2f
+    strb w10, [x19, x9]
+    add x9, x9, #1
+    b 1b
+2:
+    strb wzr, [x19, x9]
+    mov x20, x9
+    b rl_redraw
+
+rl_redraw:
+    adr x0, msg_erase                // "\r\033[K" then prompt + line
+    bl uart_puts
+    adr x0, msg_prompt
+    bl uart_puts
+    mov x0, x19
+    mov x1, x20
+    bl uart_write_n
+    b rl_loop
+
+rl_eol:
+    mov w9, #0
+    strb w9, [x19, x20]              // NUL-terminate
+    cbz x20, 1f
+    mov x0, x19
+    mov x1, x20
+    bl hist_push
+1:
+    mov w1, #0x0d
+    bl uart_putc
+    mov w1, #0x0a
+    bl uart_putc
+    mov x0, x20
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// ------------------------------------------------------------
+// uart_getc_block -> w0 = next byte, blocking. Preserves x19/x20.
+// ------------------------------------------------------------
+.type uart_getc_block, @function
+uart_getc_block:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+1:
+    bl uart_getc_nb
+    cmn w0, #1
+    b.ne 2f
+    adrp x9, g_uart_irq
+    add x9, x9, :lo12:g_uart_irq
+    ldr x9, [x9]
+    cbz x9, 1b                       // polled mode: keep polling
+    wfi
+    b 1b
+2:
+    ldp x29, x30, [sp], #16
+    ret
+
+// ------------------------------------------------------------
+// uart_write_n(x0 = ptr, x1 = len) — write len bytes.
+// ------------------------------------------------------------
+.type uart_write_n, @function
+uart_write_n:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x21, x22, [sp, #-16]!
+    mov x21, x0
+    mov x22, x1
+1:
+    cbz x22, 2f
+    ldrb w1, [x21], #1
+    bl uart_putc
+    sub x22, x22, #1
+    b 1b
+2:
+    ldp x21, x22, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// ------------------------------------------------------------
+// hist_push(x0 = line, x1 = len) — append a line to the history ring.
+// Preserves x19/x20.
+// ------------------------------------------------------------
+.type hist_push, @function
+hist_push:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    mov x19, x0
+    mov x20, x1
+
+    adrp x9, hist_next
+    add x9, x9, :lo12:hist_next
+    ldr x21, [x9]                    // ring slot 0..7
+    lsl x22, x21, #7                 // slot * 128
+    adrp x10, hist_buf
+    add x10, x10, :lo12:hist_buf
+    add x22, x10, x22                // destination
+
+    mov x9, #0
+1:
+    cmp x9, x20
+    b.ge 2f
+    cmp x9, #126
+    b.ge 2f
+    ldrb w10, [x19, x9]
+    strb w10, [x22, x9]
+    add x9, x9, #1
+    b 1b
+2:
+    strb wzr, [x22, x9]
+
+    adrp x9, hist_next
+    add x9, x9, :lo12:hist_next
+    add x10, x21, #1
+    and x10, x10, #7
+    str x10, [x9]
+
+    adrp x9, hist_count
+    add x9, x9, :lo12:hist_count
+    ldr x10, [x9]
+    cmp x10, #HIST_MAX
+    b.ge 3f
+    add x10, x10, #1
+    str x10, [x9]
+3:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// ------------------------------------------------------------
+// hist_at(x0 = logical index 0..count-1) -> x0 = entry pointer.
+// ------------------------------------------------------------
+.type hist_at, @function
+hist_at:
+    adrp x9, hist_next
+    add x9, x9, :lo12:hist_next
+    ldr x9, [x9]                     // next
+    adrp x10, hist_count
+    add x10, x10, :lo12:hist_count
+    ldr x10, [x10]                   // count
+    sub x9, x9, x10                  // oldest = next - count
+    add x9, x9, x0                   // + logical index
+    and x9, x9, #7
+    lsl x9, x9, #7
+    adrp x10, hist_buf
+    add x10, x10, :lo12:hist_buf
+    add x0, x10, x9
+    ret
+
+// ------------------------------------------------------------
+// shell_execute(x0 = line) — tokenise and dispatch.
+// ------------------------------------------------------------
+.type shell_execute, @function
+shell_execute:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    mov x19, x0                      // cursor
+
+    // Skip leading spaces.
+1:
+    ldrb w0, [x19]
+    cmp w0, #0x20
+    b.ne 2f
+    add x19, x19, #1
+    b 1b
+2:
+    cbz w0, exec_done                // empty line
+
+    // Copy the command token into shell_cmd (max 31 chars).
+    mov x9, #0
+    adrp x10, shell_cmd
+    add x10, x10, :lo12:shell_cmd
+3:
+    ldrb w0, [x19]
+    cbz w0, 4f
+    cmp w0, #0x20
+    b.eq 4f
+    cmp x9, #31
+    b.ge 5f
+    strb w0, [x10, x9]
+    add x9, x9, #1
+5:
+    add x19, x19, #1
+    b 3b
+4:
+    mov w0, #0
+    strb w0, [x10, x9]               // NUL-terminate the token
+
+    // Skip spaces to the argument string.
+6:
+    ldrb w0, [x19]
+    cmp w0, #0x20
+    b.ne 7f
+    add x19, x19, #1
+    b 6b
+7:
+    // x19 = args (possibly empty)
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_help
+    bl str_eq
+    cbnz w0, do_help
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_echo
+    bl str_eq
+    cbnz w0, do_echo
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_history
+    bl str_eq
+    cbnz w0, do_history
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_debug
+    bl str_eq
+    cbnz w0, do_debug
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_uptime
+    bl str_eq
+    cbnz w0, do_uptime
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_tasks
+    bl str_eq
+    cbnz w0, do_tasks
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_irq
+    bl str_eq
+    cbnz w0, do_irq
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_mem
+    bl str_eq
+    cbnz w0, do_mem
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_peek
+    bl str_eq
+    cbnz w0, do_peek
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_poke
+    bl str_eq
+    cbnz w0, do_poke
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_panic
+    bl str_eq
+    cbnz w0, do_panic
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_reboot
+    bl str_eq
+    cbnz w0, do_reboot
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_poweroff
+    bl str_eq
+    cbnz w0, do_poweroff
+
+    b do_unknown
+
+do_help:
+    adr x0, msg_help
+    bl uart_puts
+    b exec_done
+
+do_echo:
+    mov x0, x19
+    bl uart_puts
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+do_history:
+    adr x0, msg_hist_hdr
+    bl uart_puts
+    adrp x9, hist_count
+    add x9, x9, :lo12:hist_count
+    ldr x22, [x9]                    // count
+    mov x20, #0                      // logical index
+h_loop:
+    cmp x20, x22
+    b.ge exec_done
+    mov x0, x20
+    bl hist_at
+    mov x21, x0                      // entry pointer
+    adr x0, msg_hist_sep
+    bl uart_puts
+    add x0, x20, #1                  // 1-based numbering
+    bl uart_putdec
+    adr x0, msg_hist_sep2
+    bl uart_puts
+    mov x0, x21
+    bl uart_puts
+    adr x0, msg_crlf
+    bl uart_puts
+    add x20, x20, #1
+    b h_loop
+
+do_debug:
+    // `debug on` / `debug off` toggles the peek/poke gate; `debug` shows it.
+    ldrb w0, [x19]
+    cbz w0, d_show
+    mov x0, x19
+    adr x1, arg_on
+    bl str_eq
+    cbnz w0, d_on
+    mov x0, x19
+    adr x1, arg_off
+    bl str_eq
+    cbnz w0, d_off
+    b d_show
+d_on:
+    mov x9, #1
+    b d_set
+d_off:
+    mov x9, #0
+d_set:
+    adrp x10, g_shell_debug
+    add x10, x10, :lo12:g_shell_debug
+    str x9, [x10]
+d_show:
+    adr x0, msg_debug
+    bl uart_puts
+    adrp x9, g_shell_debug
+    add x9, x9, :lo12:g_shell_debug
+    ldr x0, [x9]
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+do_uptime:
+    adr x0, msg_uptime
+    bl uart_puts
+    bl timer_uptime_ms
+    bl uart_putdec
+    adr x0, msg_ticks
+    bl uart_puts
+    bl timer_tick_count
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+do_tasks:
+    bl task_dump
+    b exec_done
+
+do_irq:
+    adr x0, msg_irq
+    bl uart_puts
+    adrp x9, g_irq_counter
+    add x9, x9, :lo12:g_irq_counter
+    ldr x0, [x9]
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+do_mem:
+    adr x0, msg_mem
+    bl uart_puts
+    adrp x0, __bss_start
+    add x0, x0, :lo12:__bss_start
+    bl uart_puthex
+    adr x0, msg_mem_bss
+    bl uart_puts
+    adrp x0, __bss_end
+    add x0, x0, :lo12:__bss_end
+    bl uart_puthex
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+do_peek:
+    bl debug_guard
+    cbnz w0, exec_done
+    mov x0, x19
+    bl parse_hex
+    cbnz w2, 1f
+    adr x0, msg_badhex
+    bl uart_puts
+    b exec_done
+1:
+    mov x20, x0                      // address
+    adr x0, msg_peek
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_eq
+    bl uart_puts
+    mov x1, x20
+    bl peek
+    bl uart_puthex
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+do_poke:
+    bl debug_guard
+    cbnz w0, exec_done
+    mov x0, x19
+    bl parse_hex
+    cbnz w2, 1f
+    adr x0, msg_badhex
+    bl uart_puts
+    b exec_done
+1:
+    mov x20, x0                      // address
+    mov x0, x1                       // next token
+    bl parse_hex
+    cbnz w2, 2f
+    adr x0, msg_badhex
+    bl uart_puts
+    b exec_done
+2:
+    mov x2, x0                       // value
+    mov x1, x20                      // address
+    bl poke
+    mov x20, x0                      // 0 = ok, 1 = fault
+    adr x0, msg_poke
+    bl uart_puts
+    mov x0, x20
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+do_panic:
+    adr x0, msg_panic
+    bl uart_puts
+    brk #0                           // synchronous exception -> fault dump
+    b exec_done
+
+do_reboot:
+    adr x0, msg_reboot
+    bl uart_puts
+    movz x0, #0x0009
+    movk x0, #0x8400, lsl #16        // PSCI SYSTEM_RESET
+    hvc #0
+    adr x0, msg_reboot_fail
+    bl uart_puts
+    b exec_done
+
+do_poweroff:
+    adr x0, msg_poweroff
+    bl uart_puts
+    movz x0, #0x0008
+    movk x0, #0x8400, lsl #16        // PSCI SYSTEM_OFF
+    hvc #0
+    adr x0, msg_poweroff_fail
+    bl uart_puts
+    b exec_done
+
+do_unknown:
+    adr x0, msg_unknown
+    bl uart_puts
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    bl uart_puts
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+exec_done:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// ------------------------------------------------------------
+// str_eq(x0, x1) -> w0 = 1 if both NUL-terminated strings are equal.
+// Clobbers x2/x3.
+// ------------------------------------------------------------
+.type str_eq, @function
+str_eq:
+1:
+    ldrb w2, [x0], #1
+    ldrb w3, [x1], #1
+    cmp w2, w3
+    b.ne 2f
+    cbz w2, 3f
+    b 1b
+2:
+    mov w0, #0
+    ret
+3:
+    mov w0, #1
+    ret
+
+// ------------------------------------------------------------
+// parse_hex(x0 = string) -> x0 = value, x1 = next pointer, w2 = 1 ok / 0 bad.
+// Skips leading spaces and an optional 0x/0X prefix; stops at NUL or space.
+// ------------------------------------------------------------
+.type parse_hex, @function
+parse_hex:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+
+1:                                   // skip leading spaces
+    ldrb w3, [x0]
+    cmp w3, #0x20
+    b.ne 2f
+    add x0, x0, #1
+    b 1b
+2:                                   // optional 0x / 0X
+    cmp w3, #'0'
+    b.ne 3f
+    ldrb w4, [x0, #1]
+    orr w4, w4, #0x20
+    cmp w4, #'x'
+    b.ne 3f
+    add x0, x0, #2
+3:
+    mov x9, #0                       // value
+    mov w10, #0                      // saw a digit
+5:
+    ldrb w3, [x0]
+    cbz w3, 6f
+    cmp w3, #0x20
+    b.eq 6f
+    cmp w3, #'0'
+    b.lt 7f
+    cmp w3, #'9'
+    b.le 8f
+    orr w11, w3, #0x20               // fold A-F to a-f
+    cmp w11, #'a'
+    b.lt 7f
+    cmp w11, #'f'
+    b.gt 7f
+    sub w3, w11, #('a' - 10)
+    b 9f
+8:
+    sub w3, w3, #'0'
+9:
+    lsl x9, x9, #4
+    add x9, x9, x3
+    mov w10, #1
+    add x0, x0, #1
+    b 5b
+6:
+    mov x1, x0                       // next pointer
+    mov w2, w10
+    mov x0, x9
+    ldp x29, x30, [sp], #16
+    ret
+7:
+    mov x1, x0
+    mov w2, #0
+    mov x0, #0
+    ldp x29, x30, [sp], #16
+    ret
+
+// ------------------------------------------------------------
+// debug_guard -> w0 = 1 (and a message printed) if peek/poke are disabled.
+// ------------------------------------------------------------
+.type debug_guard, @function
+debug_guard:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    adrp x9, g_shell_debug
+    add x9, x9, :lo12:g_shell_debug
+    ldr x9, [x9]
+    cbnz x9, 1f
+    adr x0, msg_debug_off
+    bl uart_puts
+    mov w0, #1
+    ldp x29, x30, [sp], #16
+    ret
+1:
+    mov w0, #0
+    ldp x29, x30, [sp], #16
+    ret
+
+.section .rodata
+msg_banner:
+    .asciz "\r\nAINAOS shell v0.1\r\nType 'help' for commands.\r\n"
+msg_prompt:
+    .asciz "AINAOS> "
+msg_crlf:
+    .asciz "\r\n"
+msg_unknown:
+    .asciz "unknown command: "
+msg_help:
+    .asciz "commands:\r\n" \
+           "  help              this text\r\n" \
+           "  echo <text>       print text\r\n" \
+           "  history           previous commands\r\n" \
+           "  uptime            ms since boot and ticks\r\n" \
+           "  tasks             task table (state, stack usage)\r\n" \
+           "  irq               interrupt count\r\n" \
+           "  mem               bss start/end addresses\r\n" \
+           "  peek <hex>        read 64-bit word (guarded)\r\n" \
+           "  poke <hex> <hex>  write 64-bit word (guarded)\r\n" \
+           "  debug [on|off]    enable/disable peek and poke\r\n" \
+           "  panic             take a synchronous fault\r\n" \
+           "  reboot            PSCI SYSTEM_RESET\r\n" \
+           "  poweroff          PSCI SYSTEM_OFF\r\n"
+cmd_help:     .asciz "help"
+cmd_echo:     .asciz "echo"
+cmd_history:  .asciz "history"
+cmd_debug:    .asciz "debug"
+cmd_uptime:   .asciz "uptime"
+cmd_tasks:    .asciz "tasks"
+cmd_irq:      .asciz "irq"
+cmd_mem:      .asciz "mem"
+cmd_peek:     .asciz "peek"
+cmd_poke:     .asciz "poke"
+cmd_panic:    .asciz "panic"
+cmd_reboot:   .asciz "reboot"
+cmd_poweroff: .asciz "poweroff"
+arg_on:       .asciz "on"
+arg_off:      .asciz "off"
+msg_uptime:   .asciz "uptime: "
+msg_ticks:    .asciz " ms ticks="
+msg_irq:      .asciz "irq: "
+msg_mem:      .asciz "mem: bss_start=0x"
+msg_mem_bss:  .asciz " bss_end=0x"
+msg_badhex:   .asciz "bad hex\r\n"
+msg_peek:     .asciz "peek 0x"
+msg_eq:       .asciz " = 0x"
+msg_poke:     .asciz "poke status="
+msg_erase:    .asciz "\r\033[K"
+msg_hist_hdr: .asciz "history:\r\n"
+msg_hist_sep: .asciz "  "
+msg_hist_sep2: .asciz "  "
+msg_debug:    .asciz "debug: "
+msg_debug_off: .asciz "peek/poke disabled (debug off)\r\n"
+msg_panic:    .asciz "panic: taking a synchronous fault\r\n"
+msg_reboot:   .asciz "reboot: PSCI SYSTEM_RESET\r\n"
+msg_reboot_fail:
+    .asciz "reboot failed\r\n"
+msg_poweroff:
+    .asciz "poweroff: PSCI SYSTEM_OFF\r\n"
+msg_poweroff_fail:
+    .asciz "poweroff failed\r\n"

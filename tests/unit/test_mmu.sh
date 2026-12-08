@@ -8,6 +8,8 @@
 #     up as missing output or a data abort),
 #   - no data abort or fault diagnostic is taken.
 #
+# The T1/T2 streams come from the scheduler demo image (the default image now
+# boots the interactive shell). Both are built from the same kernel sources.
 # The identity map must keep the first 1 GB Device-nGnRnE (GIC/UART) and the
 # RAM blocks Normal WB; enabling SCTLR_EL1.M/C/I with a bad MAIR/TCR makes the
 # first MMIO access after the switch fault.
@@ -19,7 +21,7 @@ cd "$root"
 
 echo "== test_mmu_caches =="
 
-make --no-print-directory PLATFORM=qemu build >/dev/null
+make --no-print-directory PLATFORM=qemu scheddemo >/dev/null
 
 log=$(mktemp)
 ilog=$(mktemp)
@@ -28,7 +30,7 @@ trap 'rm -f "$log" "$ilog"' EXIT
 set +e
 timeout 2 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
     -nographic -nic none -d int -D "$ilog" \
-    -kernel build/ainaos.qemu.elf >"$log" 2>&1
+    -kernel build/ainaos.qemu.scheddemo.elf >"$log" 2>&1
 set -e
 
 t1=$(grep -o 'T1 ' "$log" | wc -l)

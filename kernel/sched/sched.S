@@ -429,6 +429,7 @@ task_dump:
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
     stp x23, x24, [sp, #-16]!
+    mov x24, x29                     // live SP proxy for the running task
 
     adr x0, msg_task_hdr
     bl uart_puts
@@ -458,7 +459,17 @@ dump_loop:
 
     adr x0, msg_sp
     bl uart_puts
+
+    // SP: the live SP for the running task, the saved SP otherwise.
     ldr x0, [x21, #TCB_SP]
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    ldr x10, [x9]
+    cmp x20, x10
+    b.ne 1f
+    mov x0, x24
+1:
+    mov x23, x0                      // x23 = sp
     bl uart_puthex
 
     adr x0, msg_top
@@ -467,8 +478,7 @@ dump_loop:
     bl uart_puthex
 
     ldr x0, [x21, #TCB_STACK]
-    ldr x1, [x21, #TCB_SP]
-    sub x23, x0, x1                 // used = top - sp
+    sub x23, x0, x23                 // used = top - sp
     adr x0, msg_used
     bl uart_puts
     mov x0, x23

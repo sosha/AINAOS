@@ -21,6 +21,24 @@ uart_base:
 uart_is_pl011:
     .quad 0
 
+// ---- receive ring (issue #22) -------------------------------------------
+// Single producer (UART RX IRQ) / single consumer (shell). Indices are
+// 32-bit; the buffer is 256 bytes and indices are masked to 0xff. head is
+// advanced by the consumer, tail by the producer.
+.section .bss
+.balign 8
+.global g_uart_irq
+g_uart_irq:
+    .zero 8                          // routed RX IRQ ID (0 = RX disabled)
+.balign 4
+uart_rx_head:
+    .zero 4
+uart_rx_tail:
+    .zero 4
+.balign 4
+uart_rx_buf:
+    .skip 256
+
 .section .text
 .align 4
 
@@ -229,9 +247,234 @@ min_done:
     ldp x29, x30, [sp], #16
     ret
 
+// ---- UART receive (issue #22) -------------------------------------------
+// uart_rx_init(x0=irq) — enable the UART receiver and route its IRQ.
+//   QEMU PL011: RXIM (UARTIMSC bit 4); IRQ 33 (SPI 1).
+//   16550/MT6795: IER bit 0; the IRQ number is platform-specific.
+// x0 = 0 disables RX (used on MT6795 until the UART3 IRQ is verified).
+.global uart_rx_init
+.type uart_rx_init, @function
+uart_rx_init:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0
+
+    adrp x9, g_uart_irq
+    add x9, x9, :lo12:g_uart_irq
+    str x19, [x9]
+    cbz x19, rx_init_done            // 0 = RX disabled
+
+    adrp x9, uart_base
+    add x9, x9, :lo12:uart_base
+    ldr x9, [x9]
+    cbz x9, rx_init_done
+
+    adrp x10, uart_is_pl011
+    add x10, x10, :lo12:uart_is_pl011
+    ldr x10, [x10]
+    cbz x10, rx_init_16550
+
+    // PL011: disable, set LCR_H = 8N1 + FIFO, re-enable with RXE, then unmask
+    // the receive interrupt and clear any stale one.
+    mov w11, #0
+    str w11, [x9, #0x30]             // UARTCR = 0
+    mov w11, #0x70                   // WLEN=8 bits (0x60) | FEN (0x10)
+    str w11, [x9, #0x2c]             // UARTLCR_H
+    mov w11, #0x301                  // UARTEN | TXE | RXE
+    str w11, [x9, #0x30]             // UARTCR
+    mov w11, #0x10
+    str w11, [x9, #0x44]             // UARTICR = RXIC (clear stale)
+    mov w11, #0x10
+    str w11, [x9, #0x38]             // UARTIMSC = RXIM (unmask RX)
+    b rx_init_route
+
+rx_init_16550:
+    // 16550: enable "received data available" in IER.
+    ldrb w11, [x9, #0x04]
+    orr w11, w11, #1
+    strb w11, [x9, #0x04]
+
+rx_init_route:
+    mov x0, x19
+    mov x1, #0x40
+    bl gic_route
+
+rx_init_done:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// uart_rx_push(w0 = byte) — append to the ring, dropping if full.
+// Leaf function: only clobbers x9-x15 so callers may keep values in x19+.
+.type uart_rx_push, @function
+uart_rx_push:
+    adrp x9, uart_rx_tail
+    add x9, x9, :lo12:uart_rx_tail
+    ldr w10, [x9]                    // tail
+    adrp x11, uart_rx_head
+    add x11, x11, :lo12:uart_rx_head
+    ldr w12, [x11]                   // head
+    add w13, w10, #1
+    and w13, w13, #0xff              // next tail
+    cmp w13, w12
+    b.eq 1f                          // full: drop the byte
+    adrp x14, uart_rx_buf
+    add x14, x14, :lo12:uart_rx_buf
+    and w15, w10, #0xff
+    add x14, x14, x15
+    strb w0, [x14]
+    dmb ish                          // publish data before the tail
+    str w13, [x9]
+1:
+    ret
+
+// uart_rx_irq — drain the RX FIFO into the ring. Called from the IRQ handler.
+.global uart_rx_irq
+.type uart_rx_irq, @function
+uart_rx_irq:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+
+    adrp x19, uart_base
+    add x19, x19, :lo12:uart_base
+    ldr x19, [x19]
+    cbz x19, rx_irq_done
+
+    adrp x20, uart_is_pl011
+    add x20, x20, :lo12:uart_is_pl011
+    ldr x20, [x20]
+    cbz x20, rx_irq_16550
+
+    // PL011: read UARTDR until the RX FIFO is empty (FR.RXFE = bit 4).
+pl011_rx_loop:
+    ldr w21, [x19, #0x18]            // UARTFR
+    tst w21, #0x10                   // RXFE
+    b.ne pl011_rx_clear
+    ldr w21, [x19]                   // UARTDR (read clears the RX IRQ)
+    and w0, w21, #0xff
+    bl uart_rx_push
+    b pl011_rx_loop
+pl011_rx_clear:
+    mov w21, #0x10
+    str w21, [x19, #0x44]            // UARTICR = RXIC
+    b rx_irq_done
+
+    // 16550: read RBR while LSR.DR = bit 0.
+rx_irq_16550:
+rx16550_loop:
+    ldrb w21, [x19, #0x14]           // LSR
+    tst w21, #1                      // DR
+    b.eq rx_irq_done
+    ldrb w21, [x19]                  // RBR
+    mov w0, w21
+    bl uart_rx_push
+    b rx16550_loop
+
+rx_irq_done:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// uart_getc_nb -> w0 = next byte (0-255), or -1 if the ring is empty.
+.global uart_getc_nb
+.type uart_getc_nb, @function
+uart_getc_nb:
+    adrp x9, uart_rx_head
+    add x9, x9, :lo12:uart_rx_head
+    ldr w10, [x9]                    // head
+    adrp x11, uart_rx_tail
+    add x11, x11, :lo12:uart_rx_tail
+    ldr w12, [x11]                   // tail
+    cmp w10, w12
+    b.eq 2f                          // empty: maybe poll the hardware
+    dmb ish                          // observe data before the tail
+    adrp x13, uart_rx_buf
+    add x13, x13, :lo12:uart_rx_buf
+    and w14, w10, #0xff
+    add x13, x13, x14
+    ldrb w0, [x13]
+    add w10, w10, #1
+    and w10, w10, #0xff
+    str w10, [x9]
+    ret
+2:
+    // Polled fallback when the RX interrupt is not routed (e.g. MT6795 until
+    // its UART IRQ is verified). With RX IRQs on, an empty ring means the
+    // handler has nothing more to drain, so report empty.
+    adrp x9, g_uart_irq
+    add x9, x9, :lo12:g_uart_irq
+    ldr x9, [x9]
+    cbnz x9, 4f                      // RX IRQ enabled: ring is authoritative
+    adrp x9, uart_base
+    add x9, x9, :lo12:uart_base
+    ldr x9, [x9]
+    cbz x9, 4f
+    adrp x10, uart_is_pl011
+    add x10, x10, :lo12:uart_is_pl011
+    ldr x10, [x10]
+    cbz x10, 3f
+    // PL011: UARTFR.RXFE (bit 4) clear means a byte is waiting.
+    ldr w11, [x9, #0x18]
+    tst w11, #0x10
+    b.ne 4f
+    ldr w0, [x9]
+    and w0, w0, #0xff
+    ret
+3:
+    // 16550: LSR.DR (bit 0) set means a byte is waiting.
+    ldrb w11, [x9, #0x14]
+    tst w11, #1
+    b.eq 4f
+    ldrb w0, [x9]
+    ret
+4:
+    mov w0, #-1
+    ret
+
+// uart_putdec — print x0 as an unsigned decimal integer.
+.global uart_putdec
+.type uart_putdec, @function
+uart_putdec:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    mov x19, x0
+    mov x22, #10
+    cbnz x19, 1f
+    mov w1, #48                      // "0"
+    bl uart_putc
+    b 9f
+1:
+    mov x20, #1                      // divisor = largest power of 10 <= value
+2:
+    udiv x21, x19, x22
+    cmp x20, x21
+    b.hi 3f
+    mul x20, x20, x22
+    b 2b
+3:
+    udiv x21, x19, x20               // digit
+    msub x19, x21, x20, x19          // value -= digit * divisor
+    add w1, w21, #48
+    bl uart_putc
+    udiv x20, x20, x22               // divisor /= 10
+    cbnz x20, 3b
+9:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
 .size uart_init, . - uart_init
 .size uart_putc, . - uart_putc
 .size uart_puts, . - uart_puts
 .size uart_puthex, . - uart_puthex
 .size uart_puthex_min, . - uart_puthex_min
+.size uart_rx_init, . - uart_rx_init
+.size uart_rx_irq, . - uart_rx_irq
+.size uart_getc_nb, . - uart_getc_nb
+.size uart_putdec, . - uart_putdec
 .size uart_set_base, . - uart_set_base

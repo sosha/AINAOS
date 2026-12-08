@@ -31,6 +31,15 @@ CORE_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).core.S
 SOAK_ELF     := $(BUILD)/ainaos.$(PLATFORM).soak.elf
 SOAK_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).soak.nosym.elf
 SOAK_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).soak.S
+SCHED_ELF    := $(BUILD)/ainaos.$(PLATFORM).scheddemo.elf
+SCHED_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).scheddemo.nosym.elf
+SCHED_SYMTAB := $(BUILD)/symtab.$(PLATFORM).scheddemo.S
+POLL_ELF     := $(BUILD)/ainaos.$(PLATFORM).polled.elf
+POLL_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).polled.nosym.elf
+POLL_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).polled.S
+IRQ_ELF      := $(BUILD)/ainaos.$(PLATFORM).irqself.elf
+IRQ_NOSYM    := $(BUILD)/ainaos.$(PLATFORM).irqself.nosym.elf
+IRQ_SYMTAB   := $(BUILD)/symtab.$(PLATFORM).irqself.S
 GEN_SYMTAB   := tools/gen_symtab.py
 LDS     := boot/linker.ld
 
@@ -54,7 +63,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf timer-soak
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself timer-soak
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -120,6 +129,46 @@ $(SOAK_ELF): $(PAYLOAD_SRCS) $(LDS) $(SOAK_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DCORE_SELFTEST -DTIMER_SOAK -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SOAK_SYMTAB)
 
 soakelf: $(SOAK_ELF)
+
+# T1/T2 scheduler demo image (issue #24 acceptance: visible alternation).
+$(SCHED_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DSCHED_DEMO -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(SCHED_SYMTAB): $(SCHED_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(SCHED_NOSYM) --out $@
+
+$(SCHED_ELF): $(PAYLOAD_SRCS) $(LDS) $(SCHED_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DSCHED_DEMO -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SCHED_SYMTAB)
+
+scheddemo: $(SCHED_ELF)
+
+# Polled-RX shell image: exercises the uart_getc_nb hardware fallback used on
+# MT6795 until its UART IRQ is wired. Built from the same kernel sources.
+$(POLL_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DSHELL_POLLED -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(POLL_SYMTAB): $(POLL_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(POLL_NOSYM) --out $@
+
+$(POLL_ELF): $(PAYLOAD_SRCS) $(LDS) $(POLL_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DSHELL_POLLED -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(POLL_SYMTAB)
+
+shellpoll: $(POLL_ELF)
+
+# Unknown/spurious IRQ self-test image (issue #22).
+$(IRQ_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DIRQ_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(IRQ_SYMTAB): $(IRQ_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(IRQ_NOSYM) --out $@
+
+$(IRQ_ELF): $(PAYLOAD_SRCS) $(LDS) $(IRQ_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DIRQ_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(IRQ_SYMTAB)
+
+irqself: $(IRQ_ELF)
 
 timer-soak: $(SOAK_ELF)
 	bash tests/soak/timer_soak.sh $(SOAK_ELF)
@@ -196,5 +245,8 @@ help:
 	@echo "  make check      no-C and no-blob gates"
 	@echo "  make faultelf   build the fault self-test image (issue #21)"
 	@echo "  make coreelf    build the timer/scheduler self-test image (#23/#24)"
+	@echo "  make scheddemo  build the T1/T2 scheduler demo image (#24)"
+	@echo "  make shellpoll  build the polled-RX shell image (MT6795 fallback)"
+	@echo "  make irqself    build the unknown/spurious IRQ self-test image (#22)"
 	@echo "  make timer-soak run the 10-minute tick-stability soak (opt-in)"
 	@echo "  make clean      remove build/"

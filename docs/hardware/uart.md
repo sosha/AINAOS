@@ -1,0 +1,88 @@
+# UART driver and receive path (AINAOS)
+
+Issues #22 (UART RX interrupt) and #26 (shell). Status: implemented and tested
+under QEMU (interrupt path) and via the polled fallback.
+
+The same driver serves two register layouts, selected at `uart_set_base()` time:
+
+| Platform | Base | Layout | Console |
+|---|---|---|---|
+| QEMU `virt` | `0x09000000` | PL011 | `-nographic` |
+| MT6795 | `0x11002000` (UART0) / `0x11005000` (UART3) | 8250/16550-compatible | `ttyMT3,921600n1` |
+
+## PL011 registers used
+
+| Offset | Register | Use |
+|---|---|---|
+| `0x00` | `UARTDR` | TX write / RX read (read clears the RX interrupt) |
+| `0x18` | `UARTFR` | bit 4 `RXFE` (RX FIFO empty), bit 5 `TXFE`, bit 7 `TXFF` |
+| `0x2C` | `UARTLCR_H` | line control (`0x70` = 8 bits, FIFO enabled) |
+| `0x30` | `UARTCR` | control (`0x301` = UARTEN, TXE, RXE) |
+| `0x38` | `UARTIMSC` | interrupt mask (bit 4 `RXIM`) |
+| `0x44` | `UARTICR` | interrupt clear (bit 4 `RXIC`) |
+
+The PL011 RX interrupt is GIC **SPI 1 → INTID 33** on QEMU `virt`.
+
+## 16550 registers used (MT6795)
+
+| Offset | Register | Use |
+|---|---|---|
+| `0x00` | `THR` / `RBR` | TX / RX byte |
+| `0x04` | `IER` | bit 0 "received data available" |
+| `0x08` | `FCR` | FIFO enable + clear |
+| `0x0C` | `LCR` | line control (DLAB, 8N1) |
+| `0x14` | `LSR` | bit 0 `DR` (data ready), bit 5 `THRE` |
+
+The MT6795 UART IRQ number is **not verified** on hardware yet, so
+`uart_rx_init(0)` leaves the interrupt path off on that platform.
+
+## Receive ring
+
+A single-producer / single-consumer ring decouples the IRQ handler from the
+shell:
+
+- 256-byte buffer, 8-bit head/tail indices (masked to `0xff`).
+- Producer (`uart_rx_irq`, in IRQ context) drains the hardware FIFO and advances
+  the tail after a `dmb ish`.
+- Consumer (`uart_getc_nb`, in task context) reads the byte before advancing the
+  head after a `dmb ish`.
+- A full ring drops new bytes rather than blocking the IRQ handler.
+
+## Polled fallback
+
+When the RX interrupt is not routed (`g_uart_irq == 0`, e.g. MT6795),
+`uart_getc_nb` polls the hardware FIFO directly (`UARTFR.RXFE` for PL011,
+`LSR.DR` for the 16550) and returns `-1` when empty. The shell busy-polls in
+this mode instead of `wfi`, so no input is lost between timer ticks.
+
+## API
+
+| Function | Signature | Description |
+|---|---|---|
+| `uart_set_base` | `(x0=base)` | Select the layout from the base address |
+| `uart_init` | `(x0=base, x1=divisor)` | Configure the line |
+| `uart_rx_init` | `(x0=irq)` | Enable RX and route the IRQ (`0` disables IRQ RX) |
+| `uart_rx_irq` | `()` | Drain the RX FIFO into the ring (IRQ handler) |
+| `uart_getc_nb` | `() -> w0` | Next byte, or `-1` when empty |
+| `uart_putc` | `(w1=char)` | Blocking TX byte |
+| `uart_puts` | `(x0=str)` | Blocking NUL-terminated string |
+| `uart_puthex` | `(x0=value)` | 16 hex digits |
+| `uart_putdec` | `(x0=value)` | Unsigned decimal |
+
+## IRQ dispatch
+
+`kernel/irq/irq.S` acknowledges the interrupt, increments `g_irq_counter`, then
+dispatches:
+
+- **INTID 30** → re-arm the timer, `timer_tick`, `sched_wake`.
+- **INTID `g_uart_irq`** (33 on QEMU) → `uart_rx_irq`.
+- Anything else (including the spurious ID 1023) → counted and EOI'd.
+
+## Tests
+
+- `tests/unit/test_shell.sh` — interrupt path: prompt, help, echo, history,
+  up-arrow recall, uptime, tasks, mem, peek, the debug gate, unknown command,
+  panic.
+- `tests/unit/test_shell_polled.sh` — polled fallback (`make shellpoll`).
+- `tests/unit/test_boot_prompt.sh` — prompt within the 5 s budget (#27).
+- `tests/unit/test_irq_spurious.sh` — unknown/spurious IRQ (`make irqself`).

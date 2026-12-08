@@ -58,6 +58,7 @@ bl gic_init
 | `gic_ack` | `() -> x0` | Read IAR, return IRQ ID |
 | `gic_eoi` | `(x0=irq)` | Write EOIR |
 | `gic_route` | `(x0=irq, x1=priority)` | Convenience: set priority + enable |
+| `gic_trigger_sgi` | `(x0=sgi)` | Raise a software interrupt on CPU0 (self-test) |
 
 ## IRQ handler flow
 
@@ -70,20 +71,30 @@ vector slot 5 (IRQ, SPx)
        │     timer_rearm()    → program next CNTP_CVAL
        │     timer_tick()     → g_tick_counter++
        │     sched_wake()     → SLEEPING → READY when a deadline passed
+       ├─ else if ID == g_uart_irq (33 on QEMU):
+       │     uart_rx_irq()    → drain the RX FIFO into the ring
+       ├─ else: (spurious/unknown)
+       │     count it and fall through — never loops, never panics
        ├─ gic_eoi(x0)         → write EOIR
        └─ eret                → back to the interrupted instruction
 ```
 
+Unknown IDs (including the spurious ID 1023) are acknowledged, counted and
+EOId without special handling, so an unexpected interrupt cannot lock up the
+kernel. `tests/unit/test_irq_spurious.sh` raises SGI 0 (which the dispatcher
+does not handle) and verifies exactly one interrupt is delivered and EOId.
+
 The handler does not switch tasks (issue #96); see `docs/hardware/scheduler.md`
 and `docs/hardware/timer.md`.
 
-## Routing plan (next)
+## Routing plan
 
 - **Timer PPI 30**: implemented — `timer_init` programs `CNTP_CVAL_EL0` /
   `CNTP_CTL_EL0` and calls `gic_route(30, 0x40)`.
-- **UART RX**: configure PL011 RX interrupt, route via GIC.
-- **IRQ counter**: `g_irq_counter` is incremented on every IRQ. The `irq` shell
-  command (v0.2) will read it.
+- **UART RX**: implemented — `uart_rx_init` configures the PL011/16550 receive
+  interrupt and calls `gic_route(irq, 0x40)` (QEMU SPI 1 → INTID 33).
+- **IRQ counter**: `g_irq_counter` is incremented on every IRQ; the `irq`
+  shell command reads it.
 
 ## References
 
