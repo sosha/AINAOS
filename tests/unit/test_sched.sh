@@ -22,7 +22,7 @@ log1=$(mktemp)
 set +e
 timeout 3 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
     -display none -serial stdio -nic none \
-    -kernel build/ainaos.qemu.scheddemo.elf >"$log1" 2>&1
+    -kernel build/ainaos.qemu.scheddemo.elf </dev/null >"$log1" 2>&1
 set -e
 
 t1=$(grep -o 'T1 ' "$log1" | wc -l)

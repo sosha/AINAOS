@@ -203,7 +203,7 @@ test: check build
 	@for t in tests/unit/*.sh; do \
 		[ -e "$$t" ] || continue; \
 		echo "== $$t =="; \
-		bash "$$t"; \
+		bash "$$t" </dev/null; \
 	done
 
 SELFTEST_LOG := /tmp/ainaos_selftest.log

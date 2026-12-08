@@ -30,7 +30,7 @@ trap 'rm -f "$log" "$ilog"' EXIT
 set +e
 timeout 2 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
     -nographic -nic none -d int -D "$ilog" \
-    -kernel build/ainaos.qemu.scheddemo.elf >"$log" 2>&1
+    -kernel build/ainaos.qemu.scheddemo.elf </dev/null >"$log" 2>&1
 set -e
 
 t1=$(grep -o 'T1 ' "$log" | wc -l)

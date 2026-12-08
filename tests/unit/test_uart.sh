@@ -24,7 +24,7 @@ trap 'rm -f "$log"' EXIT
 set +e
 timeout 5 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
     -nographic -nic none \
-    -kernel build/ainaos.qemu.elf >"$log" 2>&1
+    -kernel build/ainaos.qemu.elf </dev/null >"$log" 2>&1
 code=$?
 set -e
 

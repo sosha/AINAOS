@@ -65,6 +65,17 @@ force-added `.bin` file must make the corresponding gate fail.
 
 The `blu-xl/` submodule is not checked out in CI; nothing in the build needs it.
 
+## QEMU output capture in tests
+
+Every non-interactive `qemu-system-aarch64 ... -nographic` invocation in
+`tests/` redirects stdin from `/dev/null`. `-nographic` muxes the QEMU monitor
+onto stdio, so an inherited pipe (for example CI's `make test 2>&1 | tee`) can
+inject monitor key sequences and leave the serial capture empty on newer QEMU
+(issues #95, #101). The `make test` loop also runs each script with
+`</dev/null` as a backstop. Tests that deliberately type into the console open
+their own pipe or FIFO instead (`test_boot_typeahead.sh`, `test_shell.sh`,
+`test_shell_polled.sh`).
+
 ## Boot image layout
 
 `tools/mkbootimg.py` writes the classic (header_version 0) Android boot image

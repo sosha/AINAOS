@@ -51,7 +51,8 @@ done
 log="$tmp/serial.log"
 set +e
 timeout 3 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
-    -nographic -nic none -kernel build/ainaos.qemu.bin >"$log" 2>&1
+    -nographic -nic none -kernel build/ainaos.qemu.bin \
+    </dev/null >"$log" 2>&1
 set -e
 
 if grep -q "AINAOS boot/start.S v0.1" "$log"; then
