@@ -688,7 +688,7 @@ init_done_ok:
 
 // ------------------------------------------------------------
 // mmc_read_block(lba, buffer, count) -> x0 (blocks read or <0 error)
-//   Single-block PIO read for now (count must be 1).
+//   Supports single-block (CMD17) and multi-block (CMD18) PIO reads.
 // ------------------------------------------------------------
 .global mmc_read_block
 .type mmc_read_block, @function
@@ -709,10 +709,60 @@ mmc_read_block:
     ldr x23, [x22]
     cbz x23, read_fail_init
 
-    // Only support single block for now
-    cmp x21, #1
-    b.ne read_fail_count
+    // Check count
+    cbz x21, read_fail_count
 
+    // Choose command: CMD17 for single, CMD18 for multi
+    cmp x21, #1
+    beq read_single
+
+    // Multi-block read: CMD18
+    mov x0, #CMD18
+    mov x1, x19                      // LBA
+    mov x2, #RSP_R1
+    mov x3, #1                       // with_data
+    mov x4, #1                       // read
+    bl mmc_send_cmd
+    cbnz x0, read_fail_cmd
+
+    // Set block count
+    mov x0, #0x40                    // SDC_BLK_NUM
+    mov x1, x21
+    bl mmc_reg_write
+
+    // PIO read multiple blocks
+    mov x22, x20                     // dest buffer
+    mov x23, x21                     // remaining blocks
+    adrp x24, g_mmc_block_size
+    add x24, x24, :lo12:g_mmc_block_size
+    ldr w24, [x24]                   // block size
+
+read_multi_loop:
+    mov x0, x22
+    mov x1, x24
+    bl mmc_pio_read_block
+    cbnz x0, 1f
+    mov x0, #-3
+    b read_done
+
+1:
+    add x22, x22, x24                // advance buffer
+    subs x23, x23, #1
+    b.ne read_multi_loop
+
+    // Send CMD12 to stop multi-block transfer
+    mov x0, #12                      // CMD12
+    mov x1, #0
+    mov x2, #RSP_R1B
+    mov x3, #0
+    mov x4, #0
+    bl mmc_send_cmd
+    // Ignore CMD12 errors
+
+    mov x0, x21                      // return count
+    b read_done
+
+read_single:
     // CMD17: READ_SINGLE_BLOCK
     mov x0, #CMD17
     mov x1, x19                      // LBA
@@ -733,11 +783,11 @@ mmc_read_block:
     add x1, x1, :lo12:g_mmc_block_size
     ldr w1, [x1]
     bl mmc_pio_read_block
-    cbnz x0, 1f
+    cbnz x0, 2f
     mov x0, #-3
     b read_done
 
-1:  // Success
+2:  // Success
     mov x0, #1                       // 1 block read
 
 read_done:
@@ -758,6 +808,176 @@ read_fail_cmd:
     b read_done
 
 .size mmc_read_block, . - mmc_read_block
+
+// ------------------------------------------------------------
+// mmc_write_block(lba, buffer, count) -> x0 (blocks written or <0 error)
+//   Supports single-block (CMD24) and multi-block (CMD25) PIO writes.
+// ------------------------------------------------------------
+.global mmc_write_block
+.type mmc_write_block, @function
+mmc_write_block:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+
+    mov x19, x0                      // lba
+    mov x20, x1                      // buffer
+    mov x21, x2                      // count
+
+    // Ensure initialized
+    adrp x22, g_mmc_initialized
+    add x22, x22, :lo12:g_mmc_initialized
+    ldr x23, [x22]
+    cbz x23, write_fail_init
+
+    // Check count
+    cbz x21, write_fail_count
+
+    // Choose command: CMD24 for single, CMD25 for multi
+    cmp x21, #1
+    beq write_single
+
+    // Multi-block write: CMD25
+    mov x0, #25                      // CMD25
+    mov x1, x19                      // LBA
+    mov x2, #RSP_R1
+    mov x3, #1                       // with_data
+    mov x4, #0                       // write
+    bl mmc_send_cmd
+    cbnz x0, write_fail_cmd
+
+    // Set block count
+    mov x0, #0x40                    // SDC_BLK_NUM
+    mov x1, x21
+    bl mmc_reg_write
+
+    // PIO write multiple blocks
+    mov x22, x20                     // src buffer
+    mov x23, x21                     // remaining blocks
+    adrp x24, g_mmc_block_size
+    add x24, x24, :lo12:g_mmc_block_size
+    ldr w24, [x24]                   // block size
+
+write_multi_loop:
+    // Wait for FIFO ready (TXDATA)
+    mov x0, #0x14                    // MSDC_FIFOCS
+    bl mmc_reg_read
+    tbnz w0, #1, write_fifo_ready    // TXFIFOCNT > 0 means space available
+    // Simple polling - in real hardware check FIFO count
+    // For now just proceed
+
+write_fifo_ready:
+    mov x0, x22
+    mov x1, x24
+    bl mmc_pio_write_block
+    cbnz x0, 1f
+    mov x0, #-3
+    b write_done
+
+1:
+    add x22, x22, x24                // advance buffer
+    subs x23, x23, #1
+    b.ne write_multi_loop
+
+    // Send CMD12 to stop multi-block transfer
+    mov x0, #12                      // CMD12
+    mov x1, #0
+    mov x2, #RSP_R1B
+    mov x3, #0
+    mov x4, #0
+    bl mmc_send_cmd
+    // Ignore CMD12 errors
+
+    mov x0, x21                      // return count
+    b write_done
+
+write_single:
+    // CMD24: WRITE_SINGLE_BLOCK
+    mov x0, #24                      // CMD24
+    mov x1, x19                      // LBA
+    mov x2, #RSP_R1
+    mov x3, #1                       // with_data
+    mov x4, #0                       // write
+    bl mmc_send_cmd
+    cbnz x0, write_fail_cmd
+
+    // Set block count = 1
+    mov x0, #0x40                    // SDC_BLK_NUM
+    mov w1, #1
+    bl mmc_reg_write
+
+    // PIO write
+    mov x0, x20                      // buffer
+    adrp x1, g_mmc_block_size
+    add x1, x1, :lo12:g_mmc_block_size
+    ldr w1, [x1]
+    bl mmc_pio_write_block
+    cbnz x0, 2f
+    mov x0, #-3
+    b write_done
+
+2:  // Success
+    mov x0, #1                       // 1 block written
+
+write_done:
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+write_fail_init:
+    mov x0, #-10
+    b write_done
+write_fail_count:
+    mov x0, #-11
+    b write_done
+write_fail_cmd:
+    mov x0, #-12
+    b write_done
+
+.size mmc_write_block, . - mmc_write_block
+
+// ------------------------------------------------------------
+// mmc_pio_write_block(buffer, size) -> x0 (bytes written or 0 error)
+// ------------------------------------------------------------
+.global mmc_pio_write_block
+.type mmc_pio_write_block, @function
+mmc_pio_write_block:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+
+    mov x19, x0                      // buffer
+    mov x20, x1                      // size
+
+    // Wait for data phase ready
+    mov x0, #DATA_TIMEOUT_MS
+    bl mmc_wait_data_done
+    cbnz x0, pio_write_done
+
+    // Write to TXDATA port (FIFO) - 32-bit writes
+    mov x21, x20
+    lsr x21, x21, #2                 // number of 32-bit words
+    mov x22, x19                     // src pointer
+1:
+    ldr w0, [x22], #4
+    mov x1, #0x18                    // MSDC_TXDATA
+    str w0, [x1]
+    subs x21, x21, #1
+    b.ne 1b
+
+    mov x0, x20                      // return bytes written
+
+pio_write_done:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size mmc_pio_write_block, . - mmc_pio_write_block
 
 // ------------------------------------------------------------
 // mmc_print_info() - prints CID, CSD, capacity via uart_puts/uart_puthex

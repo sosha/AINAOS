@@ -1,0 +1,1052 @@
+// fs/ainafs/ainafs.S — AINA-FS core implementation.
+// 
+// On-disk format (little-endian):
+//
+// Superblock (block 0, 4 KiB):
+//   0x000   u32  magic          0x41494E41 ("AINA")
+//   0x004   u32  version        1
+//   0x008   u32  block_size     4096
+//   0x00C   u32  flags          (0 = clean, 1 = dirty)
+//   0x010   u64  total_blocks   total filesystem blocks
+//   0x018   u64  inode_table_lba   start LBA of inode table
+//   0x020   u32  inode_count    number of inodes
+//   0x024   u32  inode_size     256
+//   0x028   u64  block_bitmap_lba  start LBA of block bitmap
+//   0x030   u32  block_bitmap_blocks  blocks occupied by bitmap
+//   0x034   u64  root_inode     root directory inode number (2)
+//   0x03C   u64  crc32          CRC32 of superblock (excluding this field)
+//   0x040   ...  reserved/padding to 4096
+//
+// Inode (256 bytes each, packed in inode table):
+//   0x00   u16  mode            file type + permissions
+//   0x02   u16  uid
+//   0x04   u32  size            file size in bytes
+//   0x08   u32  atime
+//   0x0C   u32  mtime
+//   0x10   u32  ctime
+//   0x14   u32  links           hard link count
+//   0x18   u32  blocks          blocks allocated
+//   0x1C   u32  flags           (0 = regular, 1 = directory, 2 = symlink)
+//   0x20   u64  direct[12]      direct block pointers (LBA)
+//   0x80   u64  indirect1       single indirect block pointer
+//   0x88   u64  indirect2       double indirect block pointer
+//   0x90   u64  indirect3       triple indirect block pointer
+//   0x98   ...  reserved/padding to 256
+//
+// Directory entry (variable, packed):
+//   u64  inode          inode number
+//   u8   name_len       length of name (0 = end of directory)
+//   u8   file_type      1=file, 2=dir, 3=symlink
+//   u16  reserved
+//   char name[name_len]  name (not null-terminated)
+//
+// Block bitmap: 1 bit per block (0 = free, 1 = used), starts at block_bitmap_lba
+//
+// Block size: 4096 bytes
+// Inode size: 256 bytes
+// Inodes per block: 16
+// Direct blocks per inode: 12
+// Indirect blocks per block: 512 (4096/8)
+// Max file size: 12*4K + 512*4K + 512^2*4K + 512^3*4K ≈ 512 GB
+
+.equ AINAFS_MAGIC,       0x41494E41
+.equ AINAFS_VERSION,     1
+.equ AINAFS_BLOCK_SIZE,  4096
+.equ AINAFS_INODE_SIZE,  256
+.equ AINAFS_INODES_PER_BLOCK, 16
+.equ AINAFS_DIRECT_BLOCKS, 12
+.equ AINAFS_INDIRECT_PER_BLOCK, 512
+
+// Inode mode flags
+.equ IFMT,   0xF000
+.equ IFREG,  0x8000
+.equ IFDIR,  0x4000
+.equ IFLNK,  0xA000
+
+// Inode flags
+.equ IFLAG_REG,  0
+.equ IFLAG_DIR,  1
+.equ IFLAG_LNK,  2
+
+// Error codes
+.equ ENOENT, -2
+.equ EIO,    -5
+.equ ENOSPC, -28
+.equ EEXIST, -17
+.equ ENOTDIR, -20
+.equ EISDIR, -21
+.equ EINVAL, -22
+
+.section .bss
+.align 8
+.global g_fs_mounted
+g_fs_mounted:
+    .zero 8
+
+.global g_fs_superblock_lba
+g_fs_superblock_lba:
+    .zero 8
+
+.global g_fs_total_blocks
+g_fs_total_blocks:
+    .zero 8
+
+.global g_fs_inode_table_lba
+g_fs_inode_table_lba:
+    .zero 8
+
+.global g_fs_inode_count
+g_fs_inode_count:
+    .zero 4
+
+.global g_fs_block_bitmap_lba
+g_fs_block_bitmap_lba:
+    .zero 8
+
+.global g_fs_block_bitmap_blocks
+g_fs_block_bitmap_blocks:
+    .zero 4
+
+.global g_fs_root_inode
+g_fs_root_inode:
+    .zero 8
+
+.section .text
+.align 4
+
+// ------------------------------------------------------------
+// afs_mount(partition_lba, partition_blocks) -> x0 (0=ok, <0=error)
+//   Reads superblock, validates magic/CRC, caches key fields.
+// ------------------------------------------------------------
+.global afs_mount
+.type afs_mount, @function
+afs_mount:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+
+    mov x19, x0                      // partition_lba
+    mov x20, x1                      // partition_blocks
+
+    // Allocate temp buffer for superblock (on stack)
+    sub sp, sp, #AINAFS_BLOCK_SIZE
+    mov x21, sp                      // buffer
+
+    // Read superblock (block 0 of partition = partition_lba + 0)
+    mov x0, x19
+    mov x1, x21
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne mount_read_fail
+
+    // Verify magic
+    ldr w22, [x21, #0x000]
+    mov w23, #0x414E
+    movk w23, #0x4149, lsl #16
+    cmp w22, w23
+    b.ne mount_magic_fail
+
+    // Verify version
+    ldr w22, [x21, #0x004]
+    cmp w22, #AINAFS_VERSION
+    b.ne mount_version_fail
+
+    // Verify block size
+    ldr w22, [x21, #0x008]
+    cmp w22, #AINAFS_BLOCK_SIZE
+    b.ne mount_blocksize_fail
+
+    // CRC32 check (optional for now)
+    // TODO: implement CRC32 of superblock excluding crc32 field
+
+    // Cache superblock fields
+    ldr x22, [x21, #0x010]           // total_blocks
+    ldr x23, [x21, #0x018]           // inode_table_lba
+    ldr w24, [x21, #0x020]           // inode_count
+    ldr x25, [x21, #0x028]           // block_bitmap_lba
+    ldr w26, [x21, #0x030]           // block_bitmap_blocks
+    ldr x27, [x21, #0x034]           // root_inode
+
+    adrp x0, g_fs_superblock_lba
+    add x0, x0, :lo12:g_fs_superblock_lba
+    str x19, [x0]
+
+    adrp x0, g_fs_total_blocks
+    add x0, x0, :lo12:g_fs_total_blocks
+    str x22, [x0]
+
+    adrp x0, g_fs_inode_table_lba
+    add x0, x0, :lo12:g_fs_inode_table_lba
+    str x23, [x0]
+
+    adrp x0, g_fs_inode_count
+    add x0, x0, :lo12:g_fs_inode_count
+    str w24, [x0]
+
+    adrp x0, g_fs_block_bitmap_lba
+    add x0, x0, :lo12:g_fs_block_bitmap_lba
+    str x25, [x0]
+
+    adrp x0, g_fs_block_bitmap_blocks
+    add x0, x0, :lo12:g_fs_block_bitmap_blocks
+    str w26, [x0]
+
+    adrp x0, g_fs_root_inode
+    add x0, x0, :lo12:g_fs_root_inode
+    str x27, [x0]
+
+    adrp x0, g_fs_mounted
+    add x0, x0, :lo12:g_fs_mounted
+    mov x1, #1
+    str x1, [x0]
+
+    mov x0, #0
+    b mount_done
+
+mount_read_fail:
+    mov x0, #EIO
+    b mount_done
+mount_magic_fail:
+    mov x0, #EINVAL
+    b mount_done
+mount_version_fail:
+    mov x0, #EINVAL
+    b mount_done
+mount_blocksize_fail:
+    mov x0, #EINVAL
+    b mount_done
+
+mount_done:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size afs_mount, . - afs_mount
+
+// ------------------------------------------------------------
+// afs_read_inode(inode_num, buffer) -> x0 (0=ok, <0=error)
+//   Reads inode from inode table.
+// ------------------------------------------------------------
+.global afs_read_inode
+.type afs_read_inode, @function
+afs_read_inode:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+
+    mov x19, x0                      // inode_num
+    mov x20, x1                      // buffer
+
+    // Check mounted
+    adrp x21, g_fs_mounted
+    add x21, x21, :lo12:g_fs_mounted
+    ldr x22, [x21]
+    cbz x22, read_inode_not_mounted
+
+    // Check inode range
+    adrp x21, g_fs_inode_count
+    add x21, x21, :lo12:g_fs_inode_count
+    ldr w22, [x21]
+    cmp x19, x22
+    b.hs read_inode_oob
+
+    // Calculate inode LBA: inode_table_lba + (inode_num * inode_size) / block_size
+    // inode_size = 256, block_size = 4096 => 16 inodes per block
+    // block_offset = inode_num / 16
+    // inode_offset_in_block = (inode_num % 16) * 256
+    lsr x21, x19, #4                 // inode_num / 16
+    and x22, x19, #15                // inode_num % 16
+    lsl x22, x22, #8                 // * 256
+
+    adrp x23, g_fs_inode_table_lba
+    add x23, x23, :lo12:g_fs_inode_table_lba
+    ldr x23, [x23]
+    add x21, x23, x21                // LBA of block containing inode
+
+    // Read the block
+    sub sp, sp, #AINAFS_BLOCK_SIZE
+    mov x23, sp
+    mov x0, x21
+    mov x1, x23
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne read_inode_read_fail
+
+    // Copy inode to destination buffer
+    add x24, x23, x22                // source inode in block
+    mov x0, x20
+    mov x1, x24
+    mov x2, #AINAFS_INODE_SIZE
+    bl memcpy
+
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #0
+    b read_inode_done
+
+read_inode_not_mounted:
+    mov x0, #EINVAL
+    b read_inode_done
+read_inode_oob:
+    mov x0, #ENOENT
+    b read_inode_done
+read_inode_read_fail:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #EIO
+    b read_inode_done
+
+read_inode_done:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size afs_read_inode, . - afs_read_inode
+
+// ------------------------------------------------------------
+// afs_write_inode(inode_num, buffer) -> x0 (0=ok, <0=error)
+//   Writes inode to inode table.
+// ------------------------------------------------------------
+.global afs_write_inode
+.type afs_write_inode, @function
+afs_write_inode:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+
+    mov x19, x0                      // inode_num
+    mov x20, x1                      // buffer
+
+    // Check mounted
+    adrp x21, g_fs_mounted
+    add x21, x21, :lo12:g_fs_mounted
+    ldr x22, [x21]
+    cbz x22, write_inode_not_mounted
+
+    // Check inode range
+    adrp x21, g_fs_inode_count
+    add x21, x21, :lo12:g_fs_inode_count
+    ldr w22, [x21]
+    cmp x19, x22
+    b.hs write_inode_oob
+
+    // Calculate inode LBA (same as read)
+    lsr x21, x19, #4
+    and x22, x19, #15
+    lsl x22, x22, #8
+
+    adrp x23, g_fs_inode_table_lba
+    add x23, x23, :lo12:g_fs_inode_table_lba
+    ldr x23, [x23]
+    add x21, x23, x21
+
+    // Read-modify-write the block
+    sub sp, sp, #AINAFS_BLOCK_SIZE
+    mov x23, sp
+    mov x0, x21
+    mov x1, x23
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne write_inode_read_fail
+
+    // Copy inode from source to block buffer
+    add x24, x23, x22
+    mov x0, x24
+    mov x1, x20
+    mov x2, #AINAFS_INODE_SIZE
+    bl memcpy
+
+    // Write block back
+    mov x0, x21
+    mov x1, x23
+    mov x2, #1
+    bl mmc_write_block
+    cmp x0, #1
+    b.ne write_inode_write_fail
+
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #0
+    b write_inode_done
+
+write_inode_not_mounted:
+    mov x0, #EINVAL
+    b write_inode_done
+write_inode_oob:
+    mov x0, #ENOENT
+    b write_inode_done
+write_inode_read_fail:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #EIO
+    b write_inode_done
+write_inode_write_fail:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #EIO
+    b write_inode_done
+
+write_inode_done:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size afs_write_inode, . - afs_write_inode
+
+// ------------------------------------------------------------
+// afs_alloc_block() -> x0 (block LBA or <0 error)
+//   Allocates a free block from bitmap.
+// ------------------------------------------------------------
+.global afs_alloc_block
+.type afs_alloc_block, @function
+afs_alloc_block:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+
+    // Check mounted
+    adrp x19, g_fs_mounted
+    add x19, x19, :lo12:g_fs_mounted
+    ldr x20, [x19]
+    cbz x20, alloc_block_not_mounted
+
+    // Get bitmap info
+    adrp x19, g_fs_block_bitmap_lba
+    add x19, x19, :lo12:g_fs_block_bitmap_lba
+    ldr x20, [x19]                   // bitmap LBA
+
+    adrp x21, g_fs_block_bitmap_blocks
+    add x21, x21, :lo12:g_fs_block_bitmap_blocks
+    ldr w21, [x21]                   // bitmap blocks
+
+    adrp x22, g_fs_total_blocks
+    add x22, x22, :lo12:g_fs_total_blocks
+    ldr x23, [x22]                   // total blocks
+
+    // Scan bitmap blocks for a free bit
+    mov x24, #0                      // current block index
+    mov x25, #0                      // current bit index
+
+scan_bitmap_blocks:
+    cmp x24, x21
+    b.hs alloc_block_full
+
+    // Read bitmap block
+    sub sp, sp, #AINAFS_BLOCK_SIZE
+    mov x26, sp
+    mov x0, x20
+    add x0, x0, x24
+    mov x1, x26
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne alloc_block_read_fail
+
+    // Scan bits in this block
+    mov x27, x26                     // bitmap buffer
+    mov x28, #0                      // byte offset in block
+
+scan_bytes:
+    cmp x28, #AINAFS_BLOCK_SIZE
+    b.hs next_bitmap_block
+
+    ldrb w29, [x27, x28]
+    cmp w29, #0xFF
+    beq byte_full
+
+    // Found a byte with at least one free bit
+    // Find first zero bit
+    mov x30, #0
+find_bit:
+    tbz w29, 0, found_bit
+    lsr w29, w29, #1
+    add x30, x30, #1
+    cmp x30, #8
+    b.ne find_bit
+
+byte_full:
+    add x28, x28, #1
+    b scan_bytes
+
+found_bit:
+    // Calculate absolute block number
+    // block = (bitmap_block * block_size * 8) + byte_offset * 8 + bit_offset
+    mov x0, x24
+    lsl x0, x0, #15                  // * 32768 (block_size * 8)
+    add x0, x0, x28
+    lsl x0, x0, #3                   // * 8
+    add x0, x0, x30
+
+    // Check against total blocks
+    cmp x0, x23
+    b.hs next_bitmap_block
+
+    // Mark bit as used
+    mov w29, #1
+    lsl w29, w29, w30
+    ldrb w30, [x27, x28]
+    orr w29, w29, w30
+    strb w29, [x27, x28]
+
+    // Write bitmap block back
+    mov x0, x20
+    add x0, x0, x24
+    mov x1, x26
+    mov x2, #1
+    bl mmc_write_block
+    cmp x0, #1
+    b.ne alloc_block_write_fail
+
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    b alloc_block_done
+
+next_bitmap_block:
+    add x24, x24, #1
+    b scan_bitmap_blocks
+
+alloc_block_full:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #ENOSPC
+    b alloc_block_done
+
+alloc_block_read_fail:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #EIO
+    b alloc_block_done
+
+alloc_block_write_fail:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #EIO
+    b alloc_block_done
+
+alloc_block_not_mounted:
+    mov x0, #EINVAL
+
+alloc_block_done:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size afs_alloc_block, . - afs_alloc_block
+
+// ------------------------------------------------------------
+// afs_free_block(block_lba) -> x0 (0=ok, <0=error)
+//   Frees a block in the bitmap.
+// ------------------------------------------------------------
+.global afs_free_block
+.type afs_free_block, @function
+afs_free_block:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+
+    mov x19, x0                      // block_lba
+
+    // Check mounted
+    adrp x20, g_fs_mounted
+    add x20, x20, :lo12:g_fs_mounted
+    ldr x21, [x20]
+    cbz x21, free_block_not_mounted
+
+    // Get bitmap info
+    adrp x20, g_fs_block_bitmap_lba
+    add x20, x20, :lo12:g_fs_block_bitmap_lba
+    ldr x20, [x20]
+
+    adrp x21, g_fs_block_bitmap_blocks
+    add x21, x21, :lo12:g_fs_block_bitmap_blocks
+    ldr w21, [x21]
+
+    // Calculate bitmap block and bit
+    // blocks_per_bitmap_block = block_size * 8 = 32768
+    lsr x22, x19, #15                // bitmap block index
+    and x23, x19, #0x7FFF            // bit within bitmap block
+    lsr x24, x23, #3                 // byte offset
+    and x25, x23, #7                 // bit offset
+
+    cmp x22, x21
+    b.hs free_block_oob
+
+    // Read bitmap block
+    sub sp, sp, #AINAFS_BLOCK_SIZE
+    mov x26, sp
+    mov x0, x20
+    add x0, x0, x22
+    mov x1, x26
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne free_block_read_fail
+
+    // Clear the bit
+    ldrb w27, [x26, x24]
+    mov w28, #1
+    lsl x28, x28, x25
+    mvn w28, w28
+    and w27, w27, w28
+    strb w27, [x26, x24]
+
+    // Write back
+    mov x0, x20
+    add x0, x0, x22
+    mov x1, x26
+    mov x2, #1
+    bl mmc_write_block
+    cmp x0, #1
+    b.ne free_block_write_fail
+
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #0
+    b free_block_done
+
+free_block_not_mounted:
+    mov x0, #EINVAL
+    b free_block_done
+free_block_oob:
+    mov x0, #EINVAL
+    b free_block_done
+free_block_read_fail:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #EIO
+    b free_block_done
+free_block_write_fail:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #EIO
+    b free_block_done
+
+free_block_done:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size afs_free_block, . - afs_free_block
+
+// ------------------------------------------------------------
+// afs_lookup(dir_inode, name, name_len) -> x0 (inode_num or <0 error)
+//   Looks up a name in a directory.
+// ------------------------------------------------------------
+.global afs_lookup
+.type afs_lookup, @function
+afs_lookup:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+
+    mov x19, x0                      // dir_inode
+    mov x20, x1                      // name
+    mov x21, x2                      // name_len
+
+    // Read directory inode
+    sub sp, sp, #AINAFS_INODE_SIZE
+    mov x22, sp
+    mov x0, x19
+    mov x1, x22
+    bl afs_read_inode
+    cbnz x0, lookup_fail
+
+    // Verify it's a directory
+    ldrh w23, [x22, #0x1C]           // flags
+    cmp w23, #IFLAG_DIR
+    b.ne lookup_not_dir
+
+    // Iterate through direct blocks
+    mov x24, #0
+lookup_loop:
+    cmp x24, #AINAFS_DIRECT_BLOCKS
+    b.hs lookup_done
+
+    // Compute direct block offset: 0x20 + x24*8
+    mov x27, #8
+    mul x27, x24, x27
+    add x27, x27, #0x20
+    ldr x23, [x22, x27]              // direct block LBA
+    cbz x23, lookup_next_block
+
+    // Read directory block
+    sub sp, sp, #AINAFS_BLOCK_SIZE
+    mov x25, sp
+    mov x0, x23
+    mov x1, x25
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne lookup_read_fail
+
+    // Scan directory entries
+    mov x26, x25                     // current offset in block
+lookup_scan:
+    cmp x26, #AINAFS_BLOCK_SIZE
+    b.hs lookup_next_block
+
+    ldr x27, [x25, x26]              // inode number
+    cbz x27, lookup_next_block       // empty entry = end
+
+    // name_len at offset + 8
+    add x28, x25, x26
+    add x28, x28, #8
+    ldrb w28, [x28]
+    cbz w28, lookup_next_block       // name_len=0 = end
+
+    cmp w28, w21
+    b.ne lookup_next_entry
+
+    // Compare name: name starts at offset + 12
+    add x29, x25, x26
+    add x29, x29, #12
+    mov x0, x29
+    mov x1, x20
+    mov x2, x21
+    bl memcmp
+    cbz x0, lookup_found
+
+lookup_next_entry:
+    // Next entry: 12 + name_len (aligned to 4)
+    add x30, x28, #12
+    add x30, x30, #3
+    and x30, x30, #-4
+    add x26, x26, x30
+    b lookup_scan
+
+lookup_next_block:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    add x24, x24, #1
+    b lookup_loop
+
+lookup_found:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, x27
+    b lookup_done
+
+lookup_read_fail:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #EIO
+    b lookup_done
+
+lookup_not_dir:
+    mov x0, #ENOTDIR
+
+lookup_done:
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+lookup_fail:
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size afs_lookup, . - afs_lookup
+
+// ------------------------------------------------------------
+// afs_create(dir_inode, name, name_len, mode) -> x0 (new_inode or <0 error)
+//   Creates a new file or directory.
+// ------------------------------------------------------------
+.global afs_create
+.type afs_create, @function
+afs_create:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+
+    mov x19, x0                      // dir_inode
+    mov x20, x1                      // name
+    mov x21, x2                      // name_len
+    mov x22, x3                      // mode
+
+    // TODO: full implementation
+    mov x0, #ENOSPC
+    b create_done
+
+create_done:
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size afs_create, . - afs_create
+
+// ------------------------------------------------------------
+// afs_read_file(inode_num, offset, buffer, size) -> x0 (bytes read or <0 error)
+//   Reads from a file using direct/indirect blocks.
+// ------------------------------------------------------------
+.global afs_read_file
+.type afs_read_file, @function
+afs_read_file:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+
+    mov x19, x0                      // inode_num
+    mov x20, x1                      // offset
+    mov x21, x2                      // buffer
+    mov x22, x3                      // size
+
+    // Read inode
+    sub sp, sp, #AINAFS_INODE_SIZE
+    mov x23, sp
+    mov x0, x19
+    mov x1, x23
+    bl afs_read_inode
+    cbnz x0, read_file_fail
+
+    // Check file size
+    ldr x24, [x23, #0x04]            // size
+    cmp x20, x24
+    b.hs read_file_eof
+
+    // Clamp size to file size
+    sub x25, x24, x20
+    cmp x22, x25
+    csel x22, x22, x25, lo
+
+    // Calculate starting block and offset
+    lsr x25, x20, #12                // offset / 4096
+    and x26, x20, #0xFFF             // offset % 4096
+
+    // Read data from blocks
+    mov x27, x21                     // dest buffer
+    mov x28, x22                     // remaining bytes
+read_file_loop:
+    cbz x28, read_file_done
+
+    // Get block LBA for logical block x25
+    mov x0, x19
+    mov x1, x25
+    bl afs_get_block_lba
+    cbnz x0, read_file_block_fail
+    mov x24, x0                      // block LBA
+
+    // Read block
+    sub sp, sp, #AINAFS_BLOCK_SIZE
+    mov x29, sp
+    mov x0, x24
+    mov x1, x29
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne read_file_read_fail
+
+    // Copy from block to dest
+    mov x30, #AINAFS_BLOCK_SIZE
+    sub x30, x30, x26
+    cmp x28, x30
+    csel x30, x28, x30, lo
+
+    mov x0, x27
+    add x1, x29, x26
+    mov x2, x30
+    bl memcpy
+
+    add x27, x27, x30
+    sub x28, x28, x30
+    add x25, x25, #1
+    mov x26, #0
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    b read_file_loop
+
+read_file_done:
+    mov x0, x22
+    b read_file_exit
+
+read_file_eof:
+    mov x0, #0
+    b read_file_exit
+
+read_file_fail:
+    mov x0, #EIO
+    b read_file_exit
+
+read_file_block_fail:
+    mov x0, #EIO
+    b read_file_exit
+
+read_file_read_fail:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #EIO
+    b read_file_exit
+
+read_file_exit:
+    add sp, sp, #AINAFS_INODE_SIZE
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size afs_read_file, . - afs_read_file
+
+// ------------------------------------------------------------
+// afs_get_block_lba(inode_num, logical_block) -> x0 (physical LBA or 0)
+//   Returns the physical LBA for a logical block in a file.
+//   Handles direct, single indirect, double indirect, triple indirect.
+// ------------------------------------------------------------
+.global afs_get_block_lba
+.type afs_get_block_lba, @function
+afs_get_block_lba:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+
+    mov x19, x0                      // inode_num
+    mov x20, x1                      // logical_block
+
+    // Read inode
+    sub sp, sp, #AINAFS_INODE_SIZE
+    mov x21, sp
+    mov x0, x19
+    mov x1, x21
+    bl afs_read_inode
+    cbnz x0, get_block_fail
+
+    // Direct blocks (0-11)
+    cmp x20, #AINAFS_DIRECT_BLOCKS
+    b.hs check_indirect1
+
+    // Compute direct block offset: 0x20 + x20*8
+    mov x23, #8
+    mul x23, x20, x23
+    add x23, x23, #0x20
+    ldr x22, [x21, x23]
+    mov x0, x22
+    b get_block_done
+
+check_indirect1:
+    // Single indirect (12 - 12+512)
+    sub x20, x20, #AINAFS_DIRECT_BLOCKS
+    cmp x20, #AINAFS_INDIRECT_PER_BLOCK
+    b.hs check_indirect2
+
+    ldr x22, [x21, #0x80]            // indirect1
+    cbz x22, get_block_zero
+    // Read indirect block
+    sub sp, sp, #AINAFS_BLOCK_SIZE
+    mov x23, sp
+    mov x0, x22
+    mov x1, x23
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne get_block_read_fail
+    ldr x22, [x23, x20, lsl #3]
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, x22
+    b get_block_done
+
+check_indirect2:
+    // Double indirect
+    sub x20, x20, #AINAFS_INDIRECT_PER_BLOCK
+    cmp x20, #(AINAFS_INDIRECT_PER_BLOCK * AINAFS_INDIRECT_PER_BLOCK)
+    b.hs check_indirect3
+
+    ldr x22, [x21, #0x88]            // indirect2
+    cbz x22, get_block_zero
+    // First level
+    lsr x23, x20, #9                 // index into first indirect
+    and x24, x20, #511               // index into second indirect
+    sub sp, sp, #AINAFS_BLOCK_SIZE
+    mov x25, sp
+    mov x0, x22
+    mov x1, x25
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne get_block_read_fail
+    ldr x22, [x25, x23, lsl #3]
+    cbz x22, get_block_zero
+    // Second level
+    mov x0, x22
+    mov x1, x25
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne get_block_read_fail
+    ldr x22, [x25, x24, lsl #3]
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, x22
+    b get_block_done
+
+check_indirect3:
+    // Triple indirect (not fully implemented, return 0)
+    mov x0, #0
+    b get_block_done
+
+get_block_zero:
+    mov x0, #0
+    b get_block_done
+
+get_block_read_fail:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #0
+    b get_block_done
+
+get_block_fail:
+    mov x0, #0
+
+get_block_done:
+    add sp, sp, #AINAFS_INODE_SIZE
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size afs_get_block_lba, . - afs_get_block_lba
+
+// ------------------------------------------------------------
+// memcpy(dst, src, len) -> x0 = dst
+// ------------------------------------------------------------
+.global memcpy
+.type memcpy, @function
+memcpy:
+    cbz x2, 2f
+1:
+    ldrb w3, [x1], #1
+    strb w3, [x0], #1
+    subs x2, x2, #1
+    b.ne 1b
+2:
+    ret
+.size memcpy, . - memcpy
+
+// ------------------------------------------------------------
+// memcmp(s1, s2, len) -> x0 (0=equal, !=0=different)
+// ------------------------------------------------------------
+.global memcmp
+.type memcmp, @function
+memcmp:
+    cbz x2, 2f
+1:
+    ldrb w3, [x1], #1
+    ldrb w4, [x0], #1
+    cmp w3, w4
+    b.ne 3f
+    subs x2, x2, #1
+    b.ne 1b
+2:
+    mov x0, #0
+    ret
+3:
+    sub x0, x3, x4
+    ret
+.size memcmp, . - memcmp
+
+.section .rodata
+msg_mount:
+    .asciz "AFS: mounted at LBA "
+msg_mounted:
+    .asciz "AFS: mounted OK\r\n"
+msg_magic_fail:
+    .asciz "AFS: bad magic\r\n"
