@@ -42,19 +42,26 @@ firmware disagree, the firmware wins and the discrepancy is recorded.
 
 ## Goal
 
-Build a bootable, understandable OS in AArch64 assembly, in layers:
+Build a bootable, understandable OS in AArch64 assembly that boots on the
+BLU Pure XL, runs an **on-device LLM daemon in the background**, and loads a
+**Slab-Metro GUI + Action Harness** (Windows Phone Metro ×
+[Lumen OS 2](https://github.com/dosty340-max/lumen-os-2); see
+[`docs/gui-spec.md`](docs/gui-spec.md)) capable of driving phone functions from
+user input.
 
-1. **v0.1** — a payload that boots from `boot` and proves itself on a real
-   hardware channel (UART, LK framebuffer, or LED).
-2. **v0.2** — MMU, exceptions, GIC, timer, scheduler, UART shell.
-3. **v0.3** — eMMC + GPT + stage-2 loading from `cache` (fast dev loop).
-4. **v0.4** — display console on the 1440×2560 AMOLED.
-5. **v0.5** — touch, keys, battery: a usable PDA.
-6. **v0.6+** — EL0 userland, filesystem, USB, WiFi, then the AINA model layer.
+### Immediate Priority — Funding Demo MVP (ASAP)
+1. **Boot on BLU Pure XL silicon** (`boot` payload, UART0/LK framebuffer output, verified restore).
+2. **Background LLM daemon** running in EL0 (NEON-enabled, large RAM slab, IPC channel).
+3. **Slab-Metro GUI + Action Harness** loaded on the device display, sending user prompts to the background LLM and executing OS/device actions (with full hardware drivers wired cleanly behind the capability registry post-demo).
 
-Non-goals for v1: Android apps, mainline Linux, cellular calls/SMS/LTE, camera,
-a 3B-parameter LLM at 25 tok/s. Those are separate research programmes; see
-`PLAN.md` §3.2 and §10.
+### Phased Roadmap
+1. **v0.1** — payload boots from `boot` and proves itself on a real hardware channel (UART, LK framebuffer, or LED).
+2. **v0.2** — MMU, exceptions, GIC, timer, scheduler, UART shell (QEMU core green; MT6795 GIC/UART fixes queued).
+3. **Demo MVP** — LK framebuffer (`fb_info`/`fb_flush`), NEON/large-slab EL0, background LLM daemon + Slab-Metro GUI & Harness.
+4. **v0.3** — eMMC + GPT + stage-2 loading from `cache` (fast dev loop).
+5. **Post-Demo Full Phone Hardware** — touch, keys, battery, Camera (24 MP/8 MP), Fingerprint (`fpc1020`), WiFi/BT (`MT6630`), Audio (`AK4375`), Sensors, and Phone/Modem (`CCCI`), enabled via [`morluto/rea`](https://github.com/morluto/rea/) reverse engineering and/or Halium-style driver wrapping research.
+
+> **Note:** Full phone capabilities (cellular/modem, 24 MP camera, fingerprint, WiFi) are **post-demo targets** rather than permanent exclusions. Current kernel/ABI work (`mmu.S`, `syscall.S`, `sched.S`) must keep the path open for NEON, >2 MB slabs, framebuffer/input syscalls, IPC, and device-capability routing. See `PLAN.md` §3.2 and §10.
 
 ## Safety first
 
@@ -134,16 +141,15 @@ for targets, budgets, and the no-C/no-blob gates.
 - [x] Device research, stock firmware parsing, boot-image contract verified
 - [x] Correct partition table and scatter
 - [x] Panel and console identified from `lk.bin`
-- [x] Plan of action (`PLAN.md`)
+- [x] Plan of action (`PLAN.md`) and Slab-Metro GUI + Harness spec (`docs/gui-spec.md`)
 - [ ] Phase 0: backups, ground-truth capture, toolchain
-- [ ] Phase 1: first self-built payload boots
-- [ ] Phase 2: kernel core + shell
-- [ ] Phase 3: eMMC + GPT + stage-2 fast loop
-- [ ] Phase 4: display console
-- [ ] Phase 5: touch, keys, battery
-- [ ] Phase 6: EL0 userland
-- [ ] Phase 7: USB and WiFi
-- [ ] Phase 9: AINA model layer
+- [ ] **Demo Critical Path (ASAP):**
+  - [ ] Fix MT6795 GIC/UART blockers (`#80`, `#111`), first flash & LK framebuffer (`#16`, `#17`, `#38`)
+  - [ ] Kernel LLM/GUI prerequisites: FP/NEON, >2 MB slabs, FB/Input/IPC syscalls, TCB reaping (`#112`, `#118`)
+  - [ ] Background LLM daemon (`#67`, `#68`, `#69`)
+  - [ ] Slab-Metro GUI + Action Harness (`#56`, `#117`)
+- [ ] Phase 3+: eMMC + GPT + stage-2 fast loop (`#29`, `#103`, `#104`, `#105`)
+- [ ] Post-Demo Full Phone Hardware: Touch, keys, battery, Camera, Fingerprint (`fpc1020`), WiFi/BT, Modem/Phone, Audio (`#115`, `#116`, `#119`)
 
 ## Contributing
 

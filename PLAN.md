@@ -15,6 +15,13 @@ Primary artifact: a bootable AArch64 assembly payload in the `boot` partition, g
 
 The repo's purpose has changed from "port Linux to the BLU Pure XL" to "write a small OS in AArch64 assembly that runs on the phone". That is a different project, with a different risk profile and a different first milestone.
 
+**Priority Update (2026-12-08) — Demo-First Critical Path:**
+All immediate engineering is directed toward a **fundable hardware demo ASAP**:
+1. **Boot AINAOS on the BLU Pure XL** (UART0 + LK `fb_base` framebuffer + verified restore).
+2. **Run a tiny on-device LLM daemon in the background** (requiring `CPACR_EL1.FPEN` / NEON context switching and >2 MB user slabs in `mmu.S`/`sched.S`).
+3. **Load the Slab-Metro GUI & Action Harness** (Windows Phone Metro × Lumen OS 2 look and feel, specified in `docs/gui-spec.md` and GitHub `#117`), allowing user inputs to invoke the background LLM and execute OS/device actions.
+4. **Post-Demo Full Phone Enablement:** Once the BLU boots the OS + background LLM + GUI Harness, enable all remaining phone hardware (Camera, Fingerprint `fpc1020`, WiFi `MT6630`, Modem/Phone, Audio, Sensors) via [`morluto/rea`](https://github.com/morluto/rea/) reverse engineering (`#119`) and Halium-style driver wrapping research (`#115`).
+
 The strategy is:
 
 1. **Keep the stock boot chain.** BROM → preloader → LK already initialises DRAM, eMMC, the PMIC, the panel and the modem. We replace only the `boot` partition payload. We never touch the preloader.
@@ -271,19 +278,17 @@ Other useful facts:
 - USB device serial and mass-storage/fastboot-like protocol.
 - WiFi (MT6630) and Bluetooth, if time allows.
 
-**v1.0 — AINA**
-- Tiny on-device model running as the first scheduled workload (the "model as resident" demo).
+**v1.0 — AINA (Funding Demo MVP -> Full Phone)**
+- **Demo MVP (Immediate Priority):** Boot AINAOS on BLU Pure XL, run a tiny on-device LLM daemon in the background, and load the **Slab-Metro GUI + Action Harness** (`docs/gui-spec.md`, GitHub `#117`) so user inputs drive OS/device actions via the LLM.
+- **Post-Demo Full Phone:** Enable Camera (24 MP/8 MP), Fingerprint (`fpc1020`), WiFi (`MT6630`), Audio (`AK4375`), Sensors, and Phone/Modem (`CCCI`) via `morluto/rea` reverse engineering (`#119`) and/or Halium-style driver wrapping research (`#115`), wired behind the GUI Harness capability registry.
 - Reproducible builds, no telemetry, documented threat model.
 - Public bring-up write-up and demo video.
 
-### 3.2 Non-goals for v1.0
+### 3.2 Non-goals for the Demo MVP (Deferred to Post-Demo, not dropped)
 
-- Android app compatibility.
-- Mainline Linux or a Linux kernel.
-- Camera (24 MP ISP) — research spike only.
-- Cellular calls/SMS/LTE — research spike only, because the modem stack is a separate OS.
+- Android app compatibility (unless Halium-style driver wrapping `#115` is adopted for specific vendor HALs post-demo).
 - 3B-parameter inference at 25 tok/s on the BLU — physically implausible on a 2.0 GHz A53 with no NPU; that claim belongs on later hardware.
-- A polished consumer product, app store, cloud services.
+- Camera (24 MP ISP), Fingerprint (`fpc1020`), WiFi, and Cellular calls/SMS/LTE are **deferred until after the Demo MVP** (boot + background LLM + GUI Harness) is running on the phone, then tackled via `morluto/rea` RE (`#119`) and Halium-wrapping research (`#115`). Keep the kernel MMU/syscall/IPC/capability design general enough now so these peripherals plug in without rewriting the OS core.
 
 ### 3.3 Design principles
 
@@ -355,8 +360,9 @@ not write above `0x44000000` except for the stage-2 archive.
 ### 3.6 Kernel ABI and core structures
 
 - **Calling convention:** AAPCS64 internally; syscalls use `svc #0`, `x8` = syscall number, `x0–x5` = args, return in `x0`.
-- **Task context:** `x19–x28`, `x29`, `x30`, `sp`, `elr`, `spsr`, `ttbr0`, `tpidr_el0`, FP/SIMD state (save later).
-- **Syscalls (v0.2):** `exit`, `write`, `read`, `yield`, `sleep`, `getpid`, `time`, `mmap` (later), `open/read/write/close` (later), `fb_info`, `fb_flush`, `input_read`.
+- **Task context:** `x19–x28`, `x29`, `x30`, `sp`, `elr`, `spsr`, `ttbr0`, `tpidr_el0`, plus **FP/SIMD (`q0–q31`, `fpsr`, `fpcr`)** with `CPACR_EL1.FPEN` enabled at boot (required for NEON LLM inference and anti-aliased GUI rendering; `#118`).
+- **Memory windows:** Extend beyond the initial 2 MB per-task slab (`USER_SLAB_SIZE = 0x200000`) to support multi-megabyte allocations for LLM weights/KV cache and 1440×2560 framebuffers (`~14.7–29.5 MB`).
+- **Syscalls:** `exit`, `write`, `yield`, `peek`, `poke`, `read`, `sleep`, `getpid`, `time` (implemented), plus `mmap`/`shm_map`, `fb_info`, `fb_flush`, `input_read`, and `ipc_send`/`ipc_recv` for GUI Harness ↔ background LLM ↔ device capabilities (`#118`).
 - **Files:** AINA-FS with 4 KB blocks, inodes, direct/indirect blocks, directories, free bitmap; optional journal later.
 - **Executables:** start with a flat `AINA` binary (`magic`, `version`, `entry`, `text_size`, `data_size`, `bss_size`, `crc32`); add ELF64 later.
 - **Boot archive:** a simple `ustar` tar or a custom table appended to the kernel payload; parsed in assembly. This gives an in-RAM userland before the filesystem exists.
@@ -1136,8 +1142,9 @@ External references to consult:
 | D6 | AINA-FS + flat binary first, ELF later | Simpler in assembly; enough for v1 |
 | D7 | Freeze `blu-xl/` as reference | Preserve the Linux work without letting it define the project |
 | D8 | No blobs or IMEIs in git | Legal and privacy safety |
-| D9 | Defer cellular/camera | They are separate multi-month programmes; v1 must ship without them |
+| D9 | Defer cellular/camera/fingerprint/WiFi until after Demo MVP | Prioritise boot + background LLM + Slab-Metro GUI Harness first for funding demo; tackle full hardware post-demo via `morluto/rea` (`#119`) and Halium-wrapping research (`#115`) |
 | D10 | BLU demo proves residency, not LLM performance | Honest alignment with `pitch.md` and the hardware |
+| D11 | Slab-Metro GUI (`docs/gui-spec.md`, `#117`) | Windows Phone Metro × Lumen OS 2 visual language + AINA Harness capability registry |
 
 ---
 
