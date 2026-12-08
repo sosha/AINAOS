@@ -441,16 +441,18 @@ task_create_user:
     add x20, x20, x22, lsl #12       // slot_id * 4096
 
 user_slot_found:
-    // Zero the register save area, leaving x19 = user stack top for the
-    // trampoline (it is not a live user register yet).
+    // Zero the register save area, leaving (x19, x20, x21) = (user_sp, entry, SPSR)
+    // so user_trampoline installs ELR_EL1/SPSR_EL1/SP_EL0 atomically with IRQs masked.
     stp xzr, xzr, [x24, #TCB_X19 + 16]
     stp xzr, xzr, [x24, #TCB_X19 + 32]
     stp xzr, xzr, [x24, #TCB_X19 + 48]
     stp xzr, xzr, [x24, #TCB_X19 + 64]
-    str xzr, [x24, #TCB_X19 + 8]
     str xzr, [x24, #TCB_X29]
     str xzr, [x24, #TCB_WAKE]
-    str x21, [x24, #TCB_X19]
+    str x21, [x24, #TCB_X19]         // x19 = user stack top
+    str x19, [x24, #TCB_X19 + 8]     // x20 = user entry PC
+    mov w9, #0x340                   // EL0t, D/A/F masked, IRQs enabled
+    str x9,  [x24, #TCB_X19 + 16]    // x21 = user SPSR_EL1
 
     str x20, [x24, #TCB_SP]
     str x20, [x24, #TCB_STACK]
@@ -494,12 +496,17 @@ create_user_done:
 .size task_create_user, . - task_create_user
 
 // First entry of a user task. Runs at EL1h on the task kernel stack after the
-// coroutine switch; x19 holds the user stack top stashed by task_create_user.
-// ELR_EL1/SPSR_EL1/TTBR0_EL1 were restored by task_yield.
+// coroutine switch; x19/x20/x21 hold (user_sp, entry, spsr) so masking IRQs
+// protects the ELR_EL1/SPSR_EL1/eret window from timer IRQ clobbering.
 .type user_trampoline, @function
 user_trampoline:
+    msr daifset, #2
+    msr elr_el1, x20
+    msr spsr_el1, x21
     msr sp_el0, x19
     mov x19, #0
+    mov x20, #0
+    mov x21, #0
     eret
 .size user_trampoline, . - user_trampoline
 

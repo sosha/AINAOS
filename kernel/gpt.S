@@ -53,7 +53,7 @@
 .equ GPT_PART_ARRAY_LBA, 2
 .equ GPT_PART_COUNT, 128
 .equ GPT_PART_ENTRY_SIZE, 128
-.equ GPT_PART_ARRAY_BLOCKS, 4          // 128 * 128 / 512 = 4
+.equ GPT_PART_ARRAY_BLOCKS, 32         // 128 * 128 / 512 = 32 sectors (16 KiB)
 .equ GPT_MBR_SIGNATURE, 0xAA55
 .equ GPT_HEADER_SIGNATURE_LO, 0x54524150  // "PART"
 .equ GPT_HEADER_SIGNATURE_HI, 0x20494645  // "EFI "
@@ -121,6 +121,11 @@ g_gpt_last_usable:
 g_gpt_part_entry_lba:
     .zero 8
 
+.align 8
+.global g_gpt_array_buf
+g_gpt_array_buf:
+    .zero (GPT_PART_COUNT * GPT_PART_ENTRY_SIZE)
+
 .section .text
 .align 4
 
@@ -139,13 +144,13 @@ gpt_init:
     stp x23, x24, [sp, #-16]!
     stp x25, x26, [sp, #-16]!
 
-    // Allocate temp buffers on stack
+    // Allocate 2x 512B temp buffers on stack; use BSS 16 KiB g_gpt_array_buf for entries
     sub sp, sp, #GPT_BLOCK_SIZE        // MBR buffer
     mov x19, sp
     sub sp, sp, #GPT_BLOCK_SIZE        // GPT header buffer
     mov x20, sp
-    sub sp, sp, #GPT_PART_ARRAY_BLOCKS * GPT_BLOCK_SIZE  // partition array buffer
-    mov x21, sp
+    adrp x21, g_gpt_array_buf
+    add x21, x21, :lo12:g_gpt_array_buf
 
     // ---- Read Protective MBR (LBA 0) ----
     mov x0, #0
@@ -249,8 +254,8 @@ gpt_init:
     // Read partition array CRC32
     ldr w22, [x20, #HDR_PART_ARRAY_CRC]
 
-    // ---- Read Partition Entry Array ----
-    mov x0, x22
+    // ---- Read Partition Entry Array from HDR_PART_ENTRY_LBA ----
+    ldr x0, [x20, #HDR_PART_ENTRY_LBA]
     mov x1, x21
     mov x2, #GPT_PART_ARRAY_BLOCKS
     bl mmc_read_block
@@ -272,7 +277,7 @@ gpt_init:
     mov x23, #1
     str x23, [x22]
 
-    add sp, sp, #GPT_BLOCK_SIZE + GPT_BLOCK_SIZE + GPT_PART_ARRAY_BLOCKS * GPT_BLOCK_SIZE
+    add sp, sp, #GPT_BLOCK_SIZE + GPT_BLOCK_SIZE
     mov x0, #0
     b gpt_done
 
@@ -343,7 +348,7 @@ gpt_fail_array_crc:
     b gpt_cleanup
 
 gpt_cleanup:
-    add sp, sp, #GPT_BLOCK_SIZE + GPT_BLOCK_SIZE + GPT_PART_ARRAY_BLOCKS * GPT_BLOCK_SIZE
+    add sp, sp, #GPT_BLOCK_SIZE + GPT_BLOCK_SIZE
 gpt_done:
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
@@ -419,20 +424,9 @@ gpt_find_partition:
     ldr x22, [x21]
     cbz x22, find_not_init
 
-    // Read partition array if not cached (for now, re-read)
-    // In future, could cache in BSS. For now, read on demand.
-    sub sp, sp, #GPT_PART_ARRAY_BLOCKS * GPT_BLOCK_SIZE
-    mov x21, sp
-
-    adrp x22, g_gpt_part_entry_lba
-    add x22, x22, :lo12:g_gpt_part_entry_lba
-    ldr x22, [x22]
-    mov x0, x22
-    mov x1, x21
-    mov x2, #GPT_PART_ARRAY_BLOCKS
-    bl mmc_read_block
-    cmp x0, #GPT_PART_ARRAY_BLOCKS
-    b.ne find_read_fail
+    // Use cached 16 KiB BSS partition entry array
+    adrp x21, g_gpt_array_buf
+    add x21, x21, :lo12:g_gpt_array_buf
 
     adrp x22, g_gpt_part_count
     add x22, x22, :lo12:g_gpt_part_count
@@ -500,7 +494,6 @@ find_next:
     b find_loop
 
 find_not_found:
-    add sp, sp, #GPT_PART_ARRAY_BLOCKS * GPT_BLOCK_SIZE
     mov w0, #ENOENT
     b find_done
 
@@ -509,7 +502,6 @@ find_not_init:
     b find_done
 
 find_read_fail:
-    add sp, sp, #GPT_PART_ARRAY_BLOCKS * GPT_BLOCK_SIZE
     mov w0, #EIO
     b find_done
 
@@ -540,19 +532,9 @@ gpt_list_partitions:
     ldr x20, [x19]
     cbz x20, list_not_init
 
-    // Read partition array
-    sub sp, sp, #GPT_PART_ARRAY_BLOCKS * GPT_BLOCK_SIZE
-    mov x20, sp
-
-    adrp x21, g_gpt_part_entry_lba
-    add x21, x21, :lo12:g_gpt_part_entry_lba
-    ldr x21, [x21]
-    mov x0, x21
-    mov x1, x20
-    mov x2, #GPT_PART_ARRAY_BLOCKS
-    bl mmc_read_block
-    cmp x0, #GPT_PART_ARRAY_BLOCKS
-    b.ne list_read_fail
+    // Use cached 16 KiB BSS partition entry array
+    adrp x20, g_gpt_array_buf
+    add x20, x20, :lo12:g_gpt_array_buf
 
     adrp x21, g_gpt_part_count
     add x21, x21, :lo12:g_gpt_part_count
@@ -637,7 +619,6 @@ list_next:
     b list_loop
 
 list_done:
-    add sp, sp, #GPT_PART_ARRAY_BLOCKS * GPT_BLOCK_SIZE
     b list_exit
 
 list_not_init:
@@ -646,7 +627,6 @@ list_not_init:
     b list_exit
 
 list_read_fail:
-    add sp, sp, #GPT_PART_ARRAY_BLOCKS * GPT_BLOCK_SIZE
     adr x0, msg_read_fail
     bl uart_puts
     b list_exit

@@ -207,8 +207,7 @@ g_mmc_cid:
 .global mmc_reg_read
 .type mmc_reg_read, @function
 mmc_reg_read:
-    adrp x1, MSDC0_BASE
-    add x1, x1, :lo12:MSDC0_BASE
+    movz x1, #(MSDC0_BASE >> 16), lsl #16
     add x1, x1, x0
     ldr w0, [x1]
     ret
@@ -220,8 +219,7 @@ mmc_reg_read:
 .global mmc_reg_write
 .type mmc_reg_write, @function
 mmc_reg_write:
-    adrp x2, MSDC0_BASE
-    add x2, x2, :lo12:MSDC0_BASE
+    movz x2, #(MSDC0_BASE >> 16), lsl #16
     add x2, x2, x0
     str w1, [x2]
     ret
@@ -532,6 +530,7 @@ mmc_init:
     // Actually for eMMC we use CMD1, not ACMD41. Try CMD1 first.
     // Standard eMMC initialization uses CMD1 (SEND_OP_COND)
 
+    mov w24, #100                    // bounded 100 * 10 ms = 1 s timeout
 1:  // CMD1 loop: send OCR until card is ready (bit 31 = 1)
     mov x0, #CMD1
     movz w1, #0x8000
@@ -548,7 +547,9 @@ mmc_init:
     tbnz w0, #31, 2f                 // busy bit set = card ready
     mov x0, #10000                   // 10 ms
     bl udelay
-    b 1b
+    subs w24, w24, #1
+    b.ne 1b
+    b init_fail
 
 2:  // Card ready, OCR in x0 (w0)
     // Read OCR for info
@@ -741,7 +742,8 @@ read_multi_loop:
     mov x0, x22
     mov x1, x24
     bl mmc_pio_read_block
-    cbnz x0, 1f
+    cmp x0, #0
+    b.gt 1f
     mov x0, #-3
     b read_done
 
@@ -783,7 +785,8 @@ read_single:
     add x1, x1, :lo12:g_mmc_block_size
     ldr w1, [x1]
     bl mmc_pio_read_block
-    cbnz x0, 2f
+    cmp x0, #0
+    b.gt 2f
     mov x0, #-3
     b read_done
 
@@ -872,7 +875,8 @@ write_fifo_ready:
     mov x0, x22
     mov x1, x24
     bl mmc_pio_write_block
-    cbnz x0, 1f
+    cmp x0, #0
+    b.gt 1f
     mov x0, #-3
     b write_done
 
@@ -914,7 +918,8 @@ write_single:
     add x1, x1, :lo12:g_mmc_block_size
     ldr w1, [x1]
     bl mmc_pio_write_block
-    cbnz x0, 2f
+    cmp x0, #0
+    b.gt 2f
     mov x0, #-3
     b write_done
 
@@ -964,9 +969,9 @@ mmc_pio_write_block:
     lsr x21, x21, #2                 // number of 32-bit words
     mov x22, x19                     // src pointer
 1:
-    ldr w0, [x22], #4
-    mov x1, #0x18                    // MSDC_TXDATA
-    str w0, [x1]
+    ldr w1, [x22], #4
+    mov x0, #0x18                    // MSDC_TXDATA
+    bl mmc_reg_write
     subs x21, x21, #1
     b.ne 1b
 
@@ -992,15 +997,11 @@ mmc_print_info:
     adr x0, msg_init
     bl uart_puts
 
-    // Print CID
+    // Print CID (128-bit = 16 bytes)
     adrp x19, g_mmc_cid
     add x19, x19, :lo12:g_mmc_cid
     adr x0, msg_cid
     bl uart_puts
-    ldr x0, [x19, #24]
-    bl uart_puthex
-    ldr x0, [x19, #16]
-    bl uart_puthex
     ldr x0, [x19, #8]
     bl uart_puthex
     ldr x0, [x19]
@@ -1008,15 +1009,11 @@ mmc_print_info:
     adr x0, msg_crlf
     bl uart_puts
 
-    // Print CSD
+    // Print CSD (128-bit = 16 bytes)
     adrp x19, g_mmc_csd
     add x19, x19, :lo12:g_mmc_csd
     adr x0, msg_csd
     bl uart_puts
-    ldr x0, [x19, #24]
-    bl uart_puthex
-    ldr x0, [x19, #16]
-    bl uart_puthex
     ldr x0, [x19, #8]
     bl uart_puthex
     ldr x0, [x19]
@@ -1027,9 +1024,9 @@ mmc_print_info:
     // Print capacity
     adrp x19, g_mmc_capacity_blocks
     add x19, x19, :lo12:g_mmc_capacity_blocks
-    ldr x0, [x19]
-    adr x1, msg_cap
+    adr x0, msg_cap
     bl uart_puts
+    ldr x0, [x19]
     bl uart_putdec
     adr x0, msg_blocks
     bl uart_puts
@@ -1037,10 +1034,10 @@ mmc_print_info:
     bl uart_puts
 
     // Print capacity in MB
+    adr x0, msg_cap_mb
+    bl uart_puts
     ldr x0, [x19]
     lsr x0, x0, #11                  // blocks * 512 / 1024 / 1024 = blocks / 2048
-    adr x1, msg_cap_mb
-    bl uart_puts
     bl uart_putdec
     adr x0, msg_mb
     bl uart_puts

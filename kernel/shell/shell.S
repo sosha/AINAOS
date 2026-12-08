@@ -610,6 +610,18 @@ shell_execute:
     bl str_eq
     cbnz w0, do_touch
 
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_mmc
+    bl str_eq
+    cbnz w0, do_mmc
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_gpt
+    bl str_eq
+    cbnz w0, do_gpt
+
     b do_unknown
 
 do_help:
@@ -1127,6 +1139,48 @@ do_touch:
     bl ui_tap
     b exec_done
 
+do_mmc:
+#ifdef PLATFORM_MT6795
+    bl mmc_init
+    cbnz x0, 1f
+    bl mmc_print_info
+    b exec_done
+1:
+    mov x20, x0
+    adr x0, msg_mmc_err
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_crlf
+    bl uart_puts
+#else
+    adr x0, msg_stor_qemu
+    bl uart_puts
+#endif
+    b exec_done
+
+do_gpt:
+#ifdef PLATFORM_MT6795
+    bl mmc_init
+    cbnz x0, 1f
+    bl gpt_init
+    cbnz x0, 1f
+    bl gpt_list_partitions
+    b exec_done
+1:
+    mov x20, x0
+    adr x0, msg_gpt_err
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_crlf
+    bl uart_puts
+#else
+    adr x0, msg_stor_qemu
+    bl uart_puts
+#endif
+    b exec_done
+
 do_unknown:
     adr x0, msg_unknown
     bl uart_puts
@@ -1277,6 +1331,8 @@ msg_help:
            "  focus <0..5>      move Slab-Metro tile focus ring\r\n" \
            "  kpd [m [ms]]      MT6795 keypad status or debounced test\r\n" \
            "  touch [x y [hi]]  Synaptics I2C2 probe or RMI4 tap decode\r\n" \
+           "  mmc               init MSDC0 eMMC and print CID/CSD/capacity\r\n" \
+           "  gpt               parse GPT header and list partitions\r\n" \
            "  panic             take a synchronous fault\r\n" \
            "  reboot            PSCI SYSTEM_RESET\r\n" \
            "  poweroff          PSCI SYSTEM_OFF\r\n"
@@ -1302,6 +1358,8 @@ cmd_drawer:   .asciz "drawer"
 cmd_focus:    .asciz "focus"
 cmd_kpd:      .asciz "kpd"
 cmd_touch:    .asciz "touch"
+cmd_mmc:      .asciz "mmc"
+cmd_gpt:      .asciz "gpt"
 arg_llm_def:  .asciz "status"
 arg_home:     .asciz "home"
 arg_lock:     .asciz "lock"
@@ -1347,3 +1405,6 @@ msg_focus_ok:  .asciz "focus: updated\r\n"
 msg_kpd_evt:   .asciz "kpd: evt="
 msg_tp_xy:     .asciz "touch: xy="
 msg_comma:     .asciz ","
+msg_stor_qemu: .asciz "storage: MT6795 MSDC0 only (QEMU virt)\r\n"
+msg_mmc_err:   .asciz "mmc: init err=0x"
+msg_gpt_err:   .asciz "gpt: err=0x"
