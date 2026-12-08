@@ -36,6 +36,7 @@ checks every field before writing the file.
 """
 
 import argparse
+import gzip
 import hashlib
 import os
 import struct
@@ -76,6 +77,72 @@ def align_up(value: int, page: int) -> int:
     if value % page:
         return value + (page - value % page)
     return value
+
+
+def build_minimal_mt6795_dtb() -> bytes:
+    """Build a minimal valid FDT v17 blob for MediaTek LK boot_linux_fdt."""
+    strings = bytearray()
+    str_offs = {}
+
+    def add_str(s: str) -> int:
+        if s not in str_offs:
+            str_offs[s] = len(strings)
+            strings.extend(s.encode("ascii") + b"\x00")
+        return str_offs[s]
+
+    struct_buf = bytearray()
+
+    def pad4(b: bytearray) -> None:
+        while len(b) % 4:
+            b.append(0)
+
+    def begin_node(name: str) -> None:
+        struct_buf.extend(struct.pack(">I", 1))
+        struct_buf.extend(name.encode("ascii") + b"\x00")
+        pad4(struct_buf)
+
+    def end_node() -> None:
+        struct_buf.extend(struct.pack(">I", 2))
+
+    def prop(name: str, data: bytes) -> None:
+        off = add_str(name)
+        struct_buf.extend(struct.pack(">III", 3, len(data), off))
+        struct_buf.extend(data)
+        pad4(struct_buf)
+
+    begin_node("")
+    prop("#address-cells", struct.pack(">I", 2))
+    prop("#size-cells", struct.pack(">I", 2))
+    prop("compatible", b"mediatek,MT6795\x00")
+    begin_node("chosen")
+    prop("bootargs", b"\x00")
+    end_node()
+    begin_node("memory@00000000")
+    prop("device_type", b"memory\x00")
+    prop("reg", struct.pack(">4I", 0, 0x40000000, 0, 0x1E800000))
+    end_node()
+    end_node()
+    struct_buf.extend(struct.pack(">I", 9))  # FDT_END
+
+    mem_rsv = struct.pack(">QQ", 0, 0)
+    off_mem_rsvmap = 40
+    off_dt_struct = off_mem_rsvmap + len(mem_rsv)
+    off_dt_strings = off_dt_struct + len(struct_buf)
+    totalsize = off_dt_strings + len(strings)
+    hdr = struct.pack(
+        ">10I",
+        0xD00DFEED,
+        totalsize,
+        off_dt_struct,
+        off_dt_strings,
+        off_mem_rsvmap,
+        17,
+        16,
+        0,
+        len(strings),
+        len(struct_buf),
+    )
+    return hdr + mem_rsv + bytes(struct_buf) + bytes(strings)
 
 
 def legacy_id(kernel: bytes, ramdisk: bytes, second: bytes) -> bytes:
@@ -191,10 +258,20 @@ def main() -> int:
     parser.add_argument("--extra_cmdline", default="")
     parser.add_argument("--name", default=STOCK_NAME)
     parser.add_argument("--os_version", type=lambda x: int(x, 0), default=0)
+    parser.add_argument(
+        "--mtk-gz-dtb",
+        action="store_true",
+        help="Wrap kernel as gzip(payload) + minimal MT6795 FDT (Image.gz-dtb)",
+    )
     args = parser.parse_args()
 
     with open(args.kernel, "rb") as f:
         kernel = f.read()
+    if not kernel:
+        print(f"ERROR: empty kernel payload: {args.kernel}", file=sys.stderr)
+        return 1
+    if args.mtk_gz_dtb:
+        kernel = gzip.compress(kernel, mtime=0) + build_minimal_mt6795_dtb()
     ramdisk = b""
     if args.ramdisk:
         with open(args.ramdisk, "rb") as f:
@@ -203,10 +280,6 @@ def main() -> int:
     if args.second:
         with open(args.second, "rb") as f:
             second = f.read()
-
-    if not kernel:
-        print(f"ERROR: empty kernel payload: {args.kernel}", file=sys.stderr)
-        return 1
 
     img = pack(
         kernel,

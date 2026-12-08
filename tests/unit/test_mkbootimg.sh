@@ -58,3 +58,21 @@ if python3 "$root/tools/mkbootimg.py" --kernel "$tmp/huge.bin" \
 fi
 
 echo "mkbootimg size limit OK"
+
+# --mtk-gz-dtb wraps payload in gzip + valid FDT v17 tail for MediaTek LK.
+python3 "$root/tools/mkbootimg.py" --mtk-gz-dtb \
+    --kernel "$tmp/kernel.bin" --out "$tmp/boot-gz.img" > /dev/null
+python3 - "$tmp/boot-gz.img" "$tmp/kernel.bin" <<'PY'
+import struct, sys, zlib
+
+img = open(sys.argv[1], "rb").read()
+raw = open(sys.argv[2], "rb").read()
+ksize = struct.unpack_from("<I", img, 8)[0]
+kblob = img[2048:2048 + ksize]
+dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+assert dec.decompress(kblob) == raw, "gzip payload mismatch"
+dtb = dec.unused_data
+assert struct.unpack_from(">I", dtb, 0)[0] == 0xD00DFEED, "missing FDT magic"
+assert struct.unpack_from(">I", dtb, 4)[0] == len(dtb), "bad FDT totalsize"
+print("mkbootimg --mtk-gz-dtb OK")
+PY

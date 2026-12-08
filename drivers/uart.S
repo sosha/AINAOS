@@ -67,29 +67,35 @@ uart_set_base:
     str w3, [x2]
     ret
 
-// uart_calc_divisor - approximate the 16550/PL011 baud divisor.
-//   divisor = CNTFRQ_EL0 / (16 * BAUD)   with BAUD = 921600 (MT6795 console)
-//
-// NOTE: a real 16550 divisor is derived from the UART reference clock, not the
-// system counter (CNTFRQ_EL0). CNTFRQ is used here as a stand-in; the result
-// must be validated against the actual MT6795 UART clock on hardware. The QEMU
-// PL011 path ignores the divisor entirely.
-//
-// Returns x0 = divisor, or 1 if CNTFRQ is unavailable / too small.
+// uart_calc_divisor - compute the 16550/MTK UART baud divisor for 921600 bps.
+//   - On MT6795 (`UART_MT6795`): UART_SYSCLK = 26 MHz, HIGHSPEED = 3 mode:
+//       high_div = ((26000000 / 921600) >> 8) + 1 = 1
+//   - Generic (`#else`): read CNTFRQ_EL0 directly (not g_timer_freq, which is
+//       still 0 before timer_init() runs) and compute CNTFRQ_EL0 / (16 * 921600).
+// Returns x0 = divisor (at least 1).
 .global uart_calc_divisor
 .type uart_calc_divisor, @function
 uart_calc_divisor:
-    adrp x4, g_timer_freq
-    add x4, x4, :lo12:g_timer_freq
-    ldr x4, [x4]                     // x4 = CNTFRQ_EL0 (Hz)
+#ifdef UART_MT6795
+    movz x4, #0x018C, lsl #16
+    movk x4, #0xBA80                 // x4 = 26,000,000 Hz (MT6795 UART_SYSCLK)
+    movz x5, #0x000E, lsl #16
+    movk x5, #0x1000                 // x5 = 921,600 baud
+    udiv x0, x4, x5
+    lsr x0, x0, #8
+    add x0, x0, #1                   // high_div = ((clock / baud) >> 8) + 1 (= 1)
+    ret
+#else
+    mrs x4, cntfrq_el0               // read timer freq directly before timer_init()
     cbz x4, 1f
     movz x5, #0x00E1, lsl #16        // 16 * 921600 = 14,745,600 = 0xE10000
-    udiv x0, x4, x5                  // x0 = CNTFRQ / (16 * BAUD)
+    udiv x0, x4, x5                  // x0 = CNTFRQ_EL0 / (16 * BAUD)
     cbnz x0, 2f                      // nonzero divisor: done
 1:
     mov x0, #1                       // fallback
 2:
     ret
+#endif
 
 // uart_init - x0 = base, x1 = baud divisor (computed by uart_calc_divisor).
 .global uart_init
@@ -114,23 +120,36 @@ uart_init:
     str w4, [x2]             // UARTCR
     b uart_init_done
 uart_init_16550:
-    // DLAB=1, DLL = divisor low (offset 0x0c LCR)
-    add x2, x2, #0x0c
+#ifdef UART_MT6795
+    // MT6795 high-speed 921600 baud sequence @ 26 MHz UART_SYSCLK (mtk_uart.c):
+    // Select 26 MHz clock (UART_RATE_FIX_AD +0x34 = 0) and HIGHSPEED = 3 (+0x24)
+    str wzr, [x0, #0x34]             // UART_RATE_FIX_AD = 0 (26 MHz)
+    mov w4, #3
+    str w4, [x0, #0x24]              // UART_HIGHSPEED = 3
+#endif
+    // DLAB=1 (LCR +0x0c = 0x80), DLL (+0x00) = divisor[7:0], DLM (+0x04) = divisor[15:8]
     mov w4, #0x80
-    str w4, [x2]
-    add x2, x0, #0x00
-    strb w3, [x2]
-    // DLM = divisor high (offset 0x04)
-    add x2, x0, #0x04
-    strb w3, [x2]
+    str w4, [x0, #0x0c]              // LCR: DLAB = 1
+    and w4, w3, #0xff
+    str w4, [x0, #0x00]              // DLL = low byte
+    ubfx w4, w3, #8, #8
+    str w4, [x0, #0x04]              // DLM = high byte (not low byte!)
     // LCR = 8N1, DLAB=0
-    add x2, x0, #0x0c
     mov w4, #0x03
-    str w4, [x2]
-    // FCR = enable FIFO, clear TX/RX, 14-byte trigger
-    add x2, x0, #0x08
+    str w4, [x0, #0x0c]              // LCR: 8N1
+#ifdef UART_MT6795
+    // Sample count/point + fractional divider for 26 MHz -> 921600 baud
+    mov w4, #27                      // (26000000 / (1 * 921600)) - 1
+    str w4, [x0, #0x28]              // UART_SAMPLE_COUNT
+    mov w4, #13                      // (27 + 1) / 2 - 1
+    str w4, [x0, #0x2c]              // UART_SAMPLE_POINT
+    mov w4, #0x05                    // MTK 921600 @ 26 MHz frac tuning
+    str w4, [x0, #0x54]              // UART_FRACDIV_L
+    str wzr, [x0, #0x58]             // UART_FRACDIV_M
+#endif
+    // FCR = enable FIFO, clear TX/RX
     mov w4, #0x07
-    strb w4, [x2]
+    str w4, [x0, #0x08]              // FCR
 uart_init_done:
     ldp x2, x3, [sp], #16
     ret
@@ -163,12 +182,18 @@ uart_putc:
     strb w1, [x2]
     b uart_putc_done
 path_16550:
-    // Poll LSR (offset 0x14, bit 5 = THRE) until TX holding reg is empty.
+    // Poll LSR (offset 0x14, bit 5 = THRE) with a bounded timeout so an
+    // unclocked / disabled UART (e.g. user build printk.disable_uart=1) never
+    // deadlocks early boot before MMU/display init runs.
+    mov w5, #0x400
 1:
     ldrb w0, [x2, #0x14]             // read LSR
-    tst w0, #0x20                     // test bit 5 = THRE
-    b.eq 1b                           // spin until THRE set
-    strb w1, [x2]                     // TX holding reg empty: write char
+    tst w0, #0x20                    // test bit 5 = THRE
+    b.ne 2f                          // THRE set: write char
+    subs w5, w5, #1
+    b.ne 1b
+2:
+    strb w1, [x2]                    // TX holding reg write
 uart_putc_done:
     ret
 

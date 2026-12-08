@@ -6,6 +6,10 @@
 .global _start
 .type _start, @function
 _start:
+// Save incoming x0 (DTB physical pointer from LK / QEMU per ARM64 boot ABI)
+// in x20 until .bss is zeroed; x20 is untouched across the EL3 drop and BSS loop.
+mov x20, x0
+
 // If we were entered at EL3 (QEMU virt,secure=on, or a secure firmware that
 // hands over before dropping), move to non-secure EL1 before touching the EL1
 // timer/GIC interface. LK on the phone hands over at EL1 NS, so this is a
@@ -78,6 +82,20 @@ b.hs bss_zero_done
 str xzr, [x1], #8
 b bss_zero_loop
 bss_zero_done:
+
+adrp x1, g_dtb_addr
+add x1, x1, :lo12:g_dtb_addr
+str x20, [x1]
+
+#ifdef UART_MT6795
+// Disable MediaTek TOPRGU watchdog (0x10007000) immediately so hardware WDT
+// left armed by LK does not reset the SoC while bringing up UART/MMU/fb.
+movz x0, #0x1000, lsl #16
+movk x0, #0x7000
+movz w1, #0x2200, lsl #16   // MTK_WDT_MODE_KEY | 0 (ENABLE=0)
+str w1, [x0]
+dsb sy
+#endif
 
 // Set exception vector base (VBAR_EL1/EL2) to the vector table at 0x40080000+0x800.
 mrs x0, CurrentEL
@@ -357,6 +375,9 @@ msg_v01:
 .section .bss
 .align 12
 g_mpidr:
+.zero 8
+.global g_dtb_addr
+g_dtb_addr:
 .zero 8
 
 .section .text

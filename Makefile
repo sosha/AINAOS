@@ -260,7 +260,11 @@ bootimg:
 		exit 1; \
 	fi
 	@test -f $(FLAT) || { echo "No $(FLAT); run 'make' first."; exit 1; }
+ifeq ($(UART_MT6795),1)
+	$(PYTHON) tools/mkbootimg.py --mtk-gz-dtb --kernel $(FLAT) --out $(BUILD)/boot.img
+else
 	$(PYTHON) tools/mkbootimg.py --kernel $(FLAT) --out $(BUILD)/boot.img
+endif
 
 stage2:
 	@test -f tools/stage2.py || { echo "tools/stage2.py is not implemented yet (issue #12)."; exit 1; }

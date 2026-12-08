@@ -108,8 +108,8 @@ gic_init:
     // is reserved/WI there. Writing 3 therefore works in both views.
     // With security extensions, PPI 30 (Group 1) and the secure GICC_PMR are
     // configured at EL3 in boot/start.S before the drop to EL1 NS (#98).
-    mov x12, #3
-    str x12, [x10, #0x000]
+    mov w12, #3
+    str w12, [x10, #0x000]
 
     // Load GICC base
     adrp x9, gicc_base
@@ -119,12 +119,12 @@ gic_init:
     // Enable GICC. With security extensions the non-secure view maps bit0
     // onto the secure EnableGrp1 bit, so this enables the timer's group;
     // in a single-security-state GIC bit0 is the only Enable bit.
-    mov x11, #1
-    str x11, [x10, #0x000]
+    mov w11, #1
+    str w11, [x10, #0x000]
 
     // Set priority mask to 0xFF (allow all)
     mov w11, #0xff
-    strb w11, [x10, #0x004]       // GICC_PMR
+    str w11, [x10, #0x004]         // GICC_PMR (32-bit MMIO)
 
     // Set binary point to 0 (all bits for group priority, no subpriority)
     str wzr, [x10, #0x008]        // GICC_BPR
@@ -147,11 +147,11 @@ gic_enable_irq:
     // reg = irq / 32, bit = irq % 32
     lsr x11, x0, #5                // x11 = irq / 32
     and x12, x0, #0x1f             // x12 = irq % 32
-    mov x13, #1
-    lsl x13, x13, x12              // 1 << bit
+    mov w13, #1
+    lsl w13, w13, w12              // 1 << bit
     lsl x11, x11, #2               // * 4 bytes
     add x11, x11, #0x100           // ISENABLER0 offset
-    str x13, [x10, x11]
+    str w13, [x10, x11]
 
     ldp x29, x30, [sp], #16
     ret
@@ -169,11 +169,11 @@ gic_disable_irq:
 
     lsr x11, x0, #5
     and x12, x0, #0x1f
-    mov x13, #1
-    lsl x13, x13, x12
+    mov w13, #1
+    lsl w13, w13, w12
     lsl x11, x11, #2
     add x11, x11, #0x180          // ICENABLER0 offset
-    str x13, [x10, x11]
+    str w13, [x10, x11]
 
     ldp x29, x30, [sp], #16
     ret
@@ -193,19 +193,20 @@ gic_set_priority:
     lsr x11, x0, #2                // x11 = irq / 4
     and x12, x0, #0x3              // x12 = irq % 4 (0-3)
     // Shift priority to correct byte position
-    lsl x12, x12, #3               // * 8 bits
-    lsl x1, x1, x12                // priority << (8*byte)
+    lsl w12, w12, #3               // * 8 bits
+    and w1, w1, #0xff
+    lsl w1, w1, w12                // priority << (8*byte)
 
     // Read current register, mask out our byte, OR in new
     lsl x11, x11, #2               // * 4 bytes
     add x11, x11, #0x400           // IPRIORITY0 offset
-    ldr x13, [x10, x11]            // current value
+    ldr w13, [x10, x11]            // current value (32-bit MMIO)
     // Clear the target byte (0xFF shifted)
-    mov x14, #0xff
-    lsl x14, x14, x12
-    bic x13, x13, x14              // clear target byte
-    orr x13, x13, x1               // insert new priority
-    str x13, [x10, x11]
+    mov w14, #0xff
+    lsl w14, w14, w12
+    bic w13, w13, w14              // clear target byte
+    orr w13, w13, w1               // insert new priority
+    str w13, [x10, x11]
 
     ldp x29, x30, [sp], #16
     ret
@@ -218,7 +219,7 @@ gic_ack:
     adrp x9, gicc_base
     add x9, x9, :lo12:gicc_base
     ldr x10, [x9]                  // GICC base
-    ldr x0, [x10, #0x00c]          // GICC_IAR
+    ldr w0, [x10, #0x00c]          // GICC_IAR (32-bit MMIO)
     ret
 
 // gic_eoi(x0 = interrupt ID) — signal end of interrupt
@@ -228,11 +229,39 @@ gic_eoi:
     adrp x9, gicc_base
     add x9, x9, :lo12:gicc_base
     ldr x10, [x9]                  // GICC base
-    str x0, [x10, #0x010]          // GICC_EOIR
+    str w0, [x10, #0x010]          // GICC_EOIR (32-bit MMIO)
     ret
 
-// gic_route(x0 = irq number, x1 = priority) — enable and prioritise an IRQ.
-// Convenience wrapper around gic_set_priority + gic_enable_irq.
+// gic_set_target(x0 = irq, x1 = cpu_mask) — set GICD_ITARGETSRn for SPIs (>= 32)
+.global gic_set_target
+.type gic_set_target, @function
+gic_set_target:
+    cmp x0, #32
+    b.lo 1f                        // SGIs/PPIs have read-only ITARGETSR0..7
+    adrp x9, gicd_base
+    add x9, x9, :lo12:gicd_base
+    ldr x10, [x9]
+    cbz x10, 1f
+
+    lsr x11, x0, #2                // irq / 4
+    and x12, x0, #0x3              // irq % 4
+    lsl w12, w12, #3               // * 8 bits
+    and w1, w1, #0xff
+    lsl w1, w1, w12                // cpu_mask << (8*byte)
+
+    lsl x11, x11, #2               // * 4 bytes
+    add x11, x11, #0x800           // GICD_ITARGETSR0 offset
+    ldr w13, [x10, x11]
+    mov w14, #0xff
+    lsl w14, w14, w12
+    bic w13, w13, w14
+    orr w13, w13, w1
+    str w13, [x10, x11]
+1:
+    ret
+
+// gic_route(x0 = irq number, x1 = priority) — enable, target CPU0, and prioritise an IRQ.
+// Convenience wrapper around gic_set_priority + gic_set_target + gic_enable_irq.
 .global gic_route
 .type gic_route, @function
 gic_route:
@@ -240,6 +269,12 @@ gic_route:
     mov x29, sp
     stp x0, x1, [sp, #-16]!       // save irq + priority
     bl gic_set_priority           // x0=irq, x1=priority
+    ldp x0, x1, [sp]
+    cmp x0, #32
+    b.lo 1f
+    mov x1, #0x01                 // route SPIs to CPU 0
+    bl gic_set_target
+1:
     ldp x0, x1, [sp], #16
     bl gic_enable_irq             // x0=irq
     ldp x29, x30, [sp], #16

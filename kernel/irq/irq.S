@@ -76,15 +76,18 @@ irq_handler:
 
     // ---- acknowledge and dispatch ----
     bl gic_ack                       // x0 = interrupt ID (GICC_IAR)
-    mov x19, x0                      // x19 = IRQ ID (callee-saved)
+    mov x19, x0                      // x19 = raw IAR value (callee-saved)
+    and w9, w19, #0x3ff              // extract INTID[9:0]
+    cmp w9, #1020
+    b.hs irq_skip_spurious           // 1020..1023 spurious: no counter, no EOIR
 
-    adrp x9, g_irq_counter
-    add x9, x9, :lo12:g_irq_counter
-    ldr x10, [x9]
-    add x10, x10, #1
-    str x10, [x9]
+    adrp x10, g_irq_counter
+    add x10, x10, :lo12:g_irq_counter
+    ldr x11, [x10]
+    add x11, x11, #1
+    str x11, [x10]
 
-    cmp x19, #30                     // timer PPI 30
+    cmp w9, #30                      // timer PPI 30
     b.ne 2f
     // Re-arm before EOI: the generic timer is level-sensitive, so programming
     // the next compare value drops the line before we signal the GIC.
@@ -99,12 +102,14 @@ irq_handler:
     add x9, x9, :lo12:g_uart_irq
     ldr x9, [x9]
     cbz x9, 1f
-    cmp x19, x9
+    and w10, w19, #0x3ff
+    cmp w10, w9
     b.ne 1f
     bl uart_rx_irq
 1:
     mov x0, x19
     bl gic_eoi
+irq_skip_spurious:
 
     // ---- restore the full interrupted context ----
     ldr x28, [sp], #16

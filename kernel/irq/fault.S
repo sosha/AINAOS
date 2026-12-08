@@ -200,6 +200,27 @@ peek:
     str wzr, [x9]
     ret
 
+// peek32(x1 = address) -> w0 = 32-bit value, or 0 on fault (check g_fault_status)
+.global peek32
+.type peek32, @function
+peek32:
+    mov x0, #0
+    adrp x9, g_fault_status
+    add x9, x9, :lo12:g_fault_status
+    str xzr, [x9]
+    adrp x9, g_peek_poke_active
+    add x9, x9, :lo12:g_peek_poke_active
+    mov x10, #1
+    str x10, [x9]
+    adrp x9, g_peek_poke_fault_ret
+    add x9, x9, :lo12:g_peek_poke_fault_ret
+    str xzr, [x9]
+    ldr w0, [x1]                   // may fault -> fault_recover
+    adrp x9, g_peek_poke_active
+    add x9, x9, :lo12:g_peek_poke_active
+    str wzr, [x9]
+    ret
+
 // poke(x1 = address, x2 = value) -> x0 = 0 on success, 1 on fault
 .global poke
 .type poke, @function

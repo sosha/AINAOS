@@ -193,3 +193,46 @@ Next:
   heartbeat for the no-console case.
 - Enter fastboot (LK `DOWNLOAD_BOOT`), flash **boot only**, and keep the stock
   `boot.img` + `recovery` for restore. Restore test still pending.
+
+## 2026-12-08
+
+### Restore path proven (#10)
+
+- Pre-flight baseline over ADB (`FAQCJZGYSGQW6HEA`, model `PURE XL`, build `BLU_P0010UU_V19_GENERIC`, baseband `MOLY.LR9.W1423.MD.LWTG.MP.V40.P27, 2015/11/10 10:53`).
+- `adb reboot bootloader` → `fastboot devices` (`unlocked: yes`, `product: GIONEE6795_LWT_L1`, `partition-size:boot: 1000000`).
+- Flashed only `boot`:
+  - Command: `fastboot flash boot backups/stock-20261130/boot.img`
+  - Image SHA-256: `CF2B71C189BDFF37DA6A46DC9F115481B950142946069FE3F292627E8B2E47E4` (`16,777,216` bytes)
+  - Result: `Sending 'boot' (16384 KB) OKAY [0.864s]`, `Writing 'boot' OKAY [0.649s]`, `fastboot reboot` `OKAY`.
+- Post-restore verification:
+  - `sys.boot_completed` reached `1`, launcher running (`com.gionee.amisystem/com.android.launcher2.Launcher`).
+  - `service call iphonesubinfo 1` confirmed IMEI intact (`354899...887`).
+
+### First custom AINAOS payload flash (#16 / #17)
+
+- Verified `fastboot boot build/boot.img` is not supported on BLU Pure XL LK (`FAILED (remote: 'unknown command')`).
+- Flashed only `boot`:
+  - Command: `fastboot flash boot build/boot.img`
+  - Kernel payload (`build/ainaos.mt6795.bin`) SHA-256: `1411051f5265b8e03f67130f2b81cf5bd6598a599218adb3e336623b5db080c7` (`34,096` bytes)
+  - Boot image (`build/boot.img`) SHA-256: `837B9F10235B2BFB7D4DF9639716BCF833ABCDDA98F66E0AAB67C51BE9E984FF` (`36,864` bytes)
+  - Result: `Sending 'boot' (36 KB) OKAY [0.154s]`, `Writing 'boot' OKAY [0.043s]`, `fastboot reboot` `OKAY`.
+- Host USB check after 8 s: no preloader/fastboot/ADB re-enumeration (`adb devices` / `fastboot devices` empty); awaiting visual screen/LED report and fastboot re-entry for stock restore.
+- Visual observation: phone boot-looped showing the BLU logo, followed by a dark screen (sometimes with a horizontal red line) before resetting back to the BLU logo.
+- Root-cause diagnosis from LK (`backups/stock-20261130/lk.img`) and stock kernel (`backups/stock-20261130/boot.img`):
+  1. Stock `boot.img` packages the ARM64 kernel as `Image.gz-dtb` (`gzip(payload) + 0xD00DFEED FDT`), and LK's `boot_linux_fdt` checks gzip decompression (`decompress kernel image fail!!!`) and appended FDT (`can't find device tree`). Raw uncompressed ELF-flat `ainaos.mt6795.bin` lacked both gzip framing and an appended FDT.
+  2. MediaTek `TOPRGU` watchdog (`0x10007000`) must be disabled (`MTK_WDT_MODE = 0x22000000`) immediately after handoff, and the Samsung `gn_smd_s6e3ha0_wqhd` panel uses DSI command mode (`DSI_CMD_MODE`), requiring `DSI_CMDQ[0] = 0x002c3909`, `DSI_CMDQ_SIZE = 1`, `DSI_START = 0 -> 1` after drawing into `fb_base`.
+- v2 fix built (`build/boot.img` SHA-256 `9737DCAC6B71EA335E299B98544FDC66669FDE0D4AAD1E784C71EA5BFE58AFCB`, `18,432` bytes via `--mtk-gz-dtb`):
+  - Flashed via `fastboot flash boot build/boot.img` (`OKAY`, `18 KB`) and `fastboot reboot` (`OKAY`).
+  - Result: **reboot loop eliminated** — device remained steadily on the BLU logo (`Frozen on the Blu Logo`) with no WDT reset. Confirms LK passed `boot_linux_fdt` and `_start` disabled `TOPRGU` (`0x10007000`).
+  - Root causes identified for screen remaining on BLU logo:
+    1. `drivers/uart.S` `path_16550` polled `LSR` `THRE` indefinitely; on `user/release-keys` (`printk.disable_uart=1`), an unclocked UART0 stalls `boot/start.S:137` before `platform_init` runs.
+    2. `drivers/fb_lk.S` `fb_is_valid_ram` previously rejected `>= 0xF1FC0000`, excluding LK's reserved VRAM region at the top of 3 GiB DRAM (`0xEC000000..0xFFFFFFFF`). Also added `MM_MUTEX0` (`0x14020020`) + `OVL0_TRIG` (`0x1400C010`) before `DSI_START`.
+- v3 built (`build/boot.img` SHA-256 `0AD1DDE55957398ED7EEACFE5CEA715CDA4449269988121C19584D1711088618`, `18,432` bytes).
+  - Flashed via `fastboot flash boot build/boot.img` (`OKAY`, `18 KB`) and `fastboot reboot` (`OKAY`).
+  - Result: **FIRST SILICON PIXELS CONFIRMED (#16 / #17)!** Display rendered the 4 horizontal test bands cleanly: **White, Yellow, Blue, Green** with no reboot loop.
+  - Hardware pixel format confirmed from band colors (`0xFFFFFFFF` -> White, `0xFF00FFFF` -> Yellow, `0xFFFF0000` -> Blue, `0xFF00FF00` -> Green): **little-endian `RGBA8888` (`0xAABBGGRR`, bytes `R, G, B, A`)**.
+  - Proves on physical MT6795 silicon: LK unpacked `--mtk-gz-dtb`, `_start` disabled `TOPRGU`, `uart_putc` bounded timeout avoided clock-gate hang, `mmu_init` enabled caches/MMU, `gic_init`/`timer_init` ran without 64-bit `Device-nGnRnE` alignment faults (#111), and `fb_lk_probe` + `fb_lk_draw_pattern` + `MM_MUTEX0`/`OVL0_TRIG`/`DSI_START` drove the `1440×2560` `gn_smd_s6e3ha0_wqhd` panel.
+  - Next: restore `backups/stock-20261130/boot.img` and confirm stock Android boots cleanly to close #16.
+- Post-test stock restore (#16):
+  - `Volume Up + Power` -> TWRP recovery ADB (`FAQCJZGYSGQW6HEA recovery`) -> `adb reboot bootloader` -> `fastboot flash boot backups/stock-20261130/boot.img` (`16,384 KB` `OKAY`) -> `fastboot reboot` (`OKAY`).
+  - Verified `sys.boot_completed=1`, launcher active (`com.gionee.amisystem/com.android.launcher2.Launcher`), IMEI intact (`354899...887`).
