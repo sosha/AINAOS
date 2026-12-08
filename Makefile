@@ -40,6 +40,9 @@ POLL_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).polled.S
 IRQ_ELF      := $(BUILD)/ainaos.$(PLATFORM).irqself.elf
 IRQ_NOSYM    := $(BUILD)/ainaos.$(PLATFORM).irqself.nosym.elf
 IRQ_SYMTAB   := $(BUILD)/symtab.$(PLATFORM).irqself.S
+SMP_ELF      := $(BUILD)/ainaos.$(PLATFORM).smp.elf
+SMP_NOSYM    := $(BUILD)/ainaos.$(PLATFORM).smp.nosym.elf
+SMP_SYMTAB   := $(BUILD)/symtab.$(PLATFORM).smp.S
 GEN_SYMTAB   := tools/gen_symtab.py
 LDS     := boot/linker.ld
 
@@ -63,7 +66,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself timer-soak
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf timer-soak
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -170,6 +173,19 @@ $(IRQ_ELF): $(PAYLOAD_SRCS) $(LDS) $(IRQ_SYMTAB)
 
 irqself: $(IRQ_ELF)
 
+# SMP bring-up image (issue #25): start the secondaries via PSCI CPU_ON.
+$(SMP_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DSMP_BRINGUP -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(SMP_SYMTAB): $(SMP_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(SMP_NOSYM) --out $@
+
+$(SMP_ELF): $(PAYLOAD_SRCS) $(LDS) $(SMP_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DSMP_BRINGUP -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SMP_SYMTAB)
+
+smpelf: $(SMP_ELF)
+
 timer-soak: $(SOAK_ELF)
 	bash tests/soak/timer_soak.sh $(SOAK_ELF)
 
@@ -248,5 +264,6 @@ help:
 	@echo "  make scheddemo  build the T1/T2 scheduler demo image (#24)"
 	@echo "  make shellpoll  build the polled-RX shell image (MT6795 fallback)"
 	@echo "  make irqself    build the unknown/spurious IRQ self-test image (#22)"
+	@echo "  make smpelf     build the SMP secondary bring-up image (#25)"
 	@echo "  make timer-soak run the 10-minute tick-stability soak (opt-in)"
 	@echo "  make clean      remove build/"

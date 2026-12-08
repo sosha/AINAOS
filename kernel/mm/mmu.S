@@ -65,6 +65,17 @@ mmu_init:
     cmp x1, #512
     b.lo 1b
 
+    // The table is built; program the translation registers and turn on the
+    // MMU/caches. Secondaries reuse this once CPU_ON starts them (issue #25).
+    b mmu_enable
+.size mmu_init, . - mmu_init
+
+// mmu_enable — program MAIR/TCR/TTBR0 from the already-built table and enable
+// M/C/I. Safe on a secondary core: it does not touch mmu_l1_table, only reads
+// the base address, so the table core 0 built is shared read-only.
+.global mmu_enable
+.type mmu_enable, @function
+mmu_enable:
     // MAIR: Attr0 = Device-nGnRnE (0x00), Attr1 = Normal WB (0xFF).
     movz x0, #0xFF00
     msr mair_el1, x0
@@ -92,6 +103,7 @@ mmu_init:
     isb
 
     ret
+.size mmu_enable, . - mmu_enable
 
 // mmu_map_device(x0 = phys, x1 = size) — placeholder; static map is complete.
 .global mmu_map_device
@@ -115,7 +127,6 @@ mmu_dump:
     ldp x29, x30, [sp], #16
     ret
 
-.size mmu_init, . - mmu_init
 .size mmu_dump, . - mmu_dump
 
 .section .rodata

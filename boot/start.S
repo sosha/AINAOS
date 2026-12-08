@@ -146,11 +146,9 @@ movz x1, #0x0801, lsl #16   // 0x08010000 (GICC)
 bl gic_set_base
 bl gic_init
 
-// Read MPIDR_EL0 for CPU affinity (SMP bring-up).
-// QEMU virt / cortex-a53: aff0 (bottom 8 bits) = logical CPU number.
-// For single-core boot: aff0 = 0. Store for secondary core enumeration.
-// TODO: Enable actual mrs x0, mpidr_el0 when assembler supports it.
-mov x0, #0
+// Record MPIDR_EL1 for CPU affinity. QEMU virt / cortex-a53: aff0 (bottom 8
+// bits) is the logical CPU number, so aff0 = 0 on the boot CPU.
+mrs x0, mpidr_el1
 adr x1, g_mpidr
 str x0, [x1]
 
@@ -179,6 +177,14 @@ bl led_heartbeat
 // ---- Scheduler bring-up (issue #24) ----
 // Initialize the scheduler (main/idle = task 0).
 bl sched_init
+
+#ifdef SMP_BRINGUP
+    // SMP bring-up image (issue #25): start the secondaries via PSCI CPU_ON,
+    // let them report their MPIDR and park, then park the boot CPU. The
+    // scheduler stays single-core, so this image does not enter the shell.
+    bl smp_init
+    b park_main
+#endif
 
 #ifdef IRQ_SELFTEST
     // Unknown/spurious IRQ acceptance (#22): mask the timer, inject an SGI
