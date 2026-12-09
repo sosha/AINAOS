@@ -1,5 +1,6 @@
 #!/bin/bash
-# Unit test: AINA-FS open/read/write/close syscalls from EL0 (#53).
+# Unit test: AINA-FS open/read/write/close/lseek/fstat/unlink syscalls
+# from EL0, and /init.conf parsing into init's service table (#53).
 #
 # Builds the init+FS acceptance image (make initfself): QEMU build with
 # fs/ainafs/ainafs.S linked, -DINIT_SELFTEST -DFSRAM_SELFTEST. boot/start.S
@@ -10,9 +11,14 @@
 #   SYS_AINA_OPEN   (20) -> /init.conf, O_RDONLY
 #   SYS_AINA_READ   (21) -> contents logged to the console
 #   SYS_AINA_CLOSE  (23) -> done
-#   supervision sequence (svc-a..d restarts) -> INIT: PASS
+#   parses `service <name>` lines (worker-d/a/b/c below, deliberately not
+#   the compiled-in svc-a..d names/order, so the run proves the file —
+#   not the fallback — drives supervision) -> "services=4"
+#   supervision sequence (file order) -> INIT: PASS
 # svc-d additionally proves SYS_AINA_WRITE + O_CREAT/O_TRUNC (create and
-# truncate /fs-write-test.txt, write a marker, reopen, read back, compare).
+# truncate /fs-write-test.txt, write a marker, reopen, read back, compare),
+# SYS_AINA_FSTAT (25), SYS_AINA_LSEEK (24, SEEK_END/CUR + tail read) and
+# SYS_AINA_UNLINK (26, reopen then fails -ENOENT).
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -28,7 +34,10 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # 2048 FS blocks (8 MiB) to match the FSRAM boot mount (16384 sectors).
-printf 'AINAFS-SYSCALL-MARKER\nsvc=supervised-marker\n' > "$tmp/init.conf.host"
+# The marker rides on a comment line; service lines use worker-* names in
+# d,a,b,c order (behaviour is selected by the name's last char, so the
+# usual a/b/c/d acceptance sequence still runs — file-driven).
+printf '# AINAFS-SYSCALL-MARKER\nservice worker-d\nservice worker-a\nservice worker-b\nservice worker-c\nsvc=supervised-marker\n' > "$tmp/init.conf.host"
 python3 tools/ainafs.py mkfs --blocks 2048 --inodes 512 "$tmp/fs.img" >/dev/null
 python3 tools/ainafs.py write "$tmp/fs.img" "$tmp/init.conf.host" /init.conf >/dev/null
 if python3 tools/ainafs.py cat "$tmp/fs.img" /init.conf 2>/dev/null | grep -qF "AINAFS-SYSCALL-MARKER"; then
@@ -58,18 +67,32 @@ expect "init opened /init.conf via SYS_AINA_OPEN" "INIT: /init.conf:"
 expect "SYS_AINA_READ returned file line 1" "AINAFS-SYSCALL-MARKER"
 expect "SYS_AINA_READ returned file line 2" "svc=supervised-marker"
 expect "init closed the file via SYS_AINA_CLOSE" "INIT: /init.conf done"
+expect "init parsed 4 service lines from /init.conf" "INIT: init.conf services=4"
+expect "first service is file-driven worker-d (not compiled-in svc-a)" "SVC: start argv0=worker-d"
 expect "svc-d SYS_AINA_WRITE/O_CREAT/TRUNC + readback" "SVC: fs write+readback ok"
+expect "svc-d SYS_AINA_FSTAT size/inode check" "SVC: fs fstat ok"
+expect "svc-d SYS_AINA_LSEEK SEEK_END/CUR + tail read" "SVC: fs lseek ok"
+expect "svc-d SYS_AINA_UNLINK + reopen -ENOENT" "SVC: fs unlink ok"
 expect "supervision still completes after FS read" "INIT: PASS supervision complete"
 
-# Ordering: mount ok -> conf open -> marker -> conf done -> PASS.
+# Ordering: mount ok -> conf open -> marker -> conf done -> parsed count
+# -> first file-driven service -> PASS.
 line_of() { grep -nF "$1" "$log" | head -1 | cut -d: -f1 || true; }
 a=$(line_of "INIT: AINA-FS mounted"); b=$(line_of "INIT: /init.conf:")
-c=$(line_of "AINAFS-SYSCALL-MARKER"); d=$(line_of "INIT: /init.conf done"); e=$(line_of "INIT: PASS")
-if [ -n "$a" ] && [ -n "$b" ] && [ -n "$c" ] && [ -n "$d" ] && [ -n "$e" ] \
-   && [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] && [ "$c" -lt "$d" ] && [ "$d" -lt "$e" ]; then
-    ok "mount/open/read/close/PASS ordering is correct"
+c=$(line_of "AINAFS-SYSCALL-MARKER"); d=$(line_of "INIT: /init.conf done")
+s=$(line_of "INIT: init.conf services="); w=$(line_of "argv0=worker-d")
+e=$(line_of "INIT: PASS")
+if [ -n "$a" ] && [ -n "$b" ] && [ -n "$c" ] && [ -n "$d" ] \
+   && [ -n "$s" ] && [ -n "$w" ] && [ -n "$e" ] \
+   && [ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] && [ "$c" -lt "$d" ] \
+   && [ "$d" -lt "$s" ] && [ "$s" -lt "$w" ] && [ "$w" -lt "$e" ]; then
+    ok "mount/open/read/close/parse/spawn/PASS ordering is correct"
 else
-    bad "ordering wrong (mount=$a open=$b marker=$c done=$d pass=$e)"
+    bad "ordering wrong (mount=$a open=$b marker=$c done=$d services=$s worker-d=$w pass=$e)"
+fi
+
+if grep -qF "INIT: /init.conf has no services" "$log"; then
+    bad "init fell back to compiled-in services despite service lines in /init.conf"
 fi
 
 if grep -qiE 'undefined instruction|unhandled exception|kernel panic|AFS-SELFTEST: FAIL' "$log"; then
@@ -83,5 +106,5 @@ if [ "$fail" -ne 0 ]; then
     exit 1
 fi
 
-echo "RESULT: PASS (SYS_AINA_OPEN/READ/WRITE/CLOSE from EL0: init.conf read + svc write probe #53)"
+echo "RESULT: PASS (SYS_AINA_OPEN/READ/WRITE/CLOSE/LSEEK/FSTAT/UNLINK from EL0 + /init.conf parse #53)"
 exit 0
