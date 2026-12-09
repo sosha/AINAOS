@@ -14,7 +14,7 @@
 //   0x028   u64  block_bitmap_lba  start LBA of block bitmap
 //   0x030   u32  block_bitmap_blocks  blocks occupied by bitmap
 //   0x034   u64  root_inode     root directory inode number (2)
-//   0x03C   u64  crc32          CRC32 of superblock (excluding this field)
+//   0x03C   u32  crc32          CRC32 of superblock bytes [0,0x3C) (excluding this field)
 //   0x040   ...  reserved/padding to 4096
 //
 // Inode (256 bytes each, packed in inode table):
@@ -27,10 +27,10 @@
 //   0x14   u32  links           hard link count
 //   0x18   u32  blocks          blocks allocated
 //   0x1C   u32  flags           (0 = regular, 1 = directory, 2 = symlink)
-//   0x20   u64  direct[12]      direct block pointers (LBA)
-//   0x80   u64  indirect1       single indirect block pointer
-//   0x88   u64  indirect2       double indirect block pointer
-//   0x90   u64  indirect3       triple indirect block pointer
+//   0x20   u64  direct[12]      direct block pointers (4 KiB FS-block idx, 0 = hole)
+//   0x80   u64  indirect1       single indirect block (FS-block idx)
+//   0x88   u64  indirect2       double indirect block (FS-block idx)
+//   0x90   u64  indirect3       triple indirect block (FS-block idx)
 //   0x98   ...  reserved/padding to 256
 //
 // Directory entry (variable, packed):
