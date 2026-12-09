@@ -20,10 +20,11 @@
 //
 // The service table comes from /init.conf (`service <name>` lines, #53)
 // with the compiled-in svc-a..d sequence as the fallback when the file is
-// unavailable or has no service lines. A future EL0 shell (user/sh)
-// becomes just another supervised service, and the default boot switches
-// from the kernel shell ([P6-03] second slice) to this init once user/sh
-// exists. Shutdown/reboot requests from services arrive over IPC in that
+// unavailable or has no service lines. A table entry named "sh" execs the
+// embedded EL0 shell (user/sh/sh.S); other names exec the svc image.
+// Switching the default boot from the EL1 kernel shell ([P6-03] second
+// slice) to this init is the next slice now that the EL0 shell exists.
+// Shutdown/reboot requests from services arrive over IPC in that
 // slice; the kernel half is SYS_KILL/SYS_WAIT here.
 //
 // Supervisor state lives in helper-safe registers across syscalls (the
@@ -401,14 +402,29 @@ init_arm_kill:
     ret
 
 // init_spawn_svc(x0 = argv0) -> x0 = child pid (or negative -errno)
+// Name "sh" execs the embedded EL0 shell image (user/sh/sh.S via
+// sh_blob.S); every other name execs the svc acceptance image.
 init_spawn_svc:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     stp x21, xzr, [sp, #-16]!
     mov x21, x0                  // argv0
+    ldrb w9, [x21, #0]
+    cmp w9, #'s'
+    b.ne 3f
+    ldrb w9, [x21, #1]
+    cmp w9, #'h'
+    b.ne 3f
+    ldrb w9, [x21, #2]
+    cbnz w9, 3f
+    adr x19, sh_image_start
+    adr x20, sh_image_end
+    b 4f
+3:
     adr x19, svc_image_start
     adr x20, svc_image_end
+4:
     sub x20, x20, x19            // image length
     mov x0, x19
     mov x1, x20
