@@ -298,3 +298,47 @@ Next:
 - Next for direct on-device proof: MSDC clock fix (#108) and/or a build
   mirroring UART output to the FB console after `platform_init` (output
   only; shell input still needs UART RX, #111).
+
+## 2026-12-09 - #108 MSDC remap two-boot expdb check (main b22b5ac), stock restored
+
+- Device: BLU Pure XL (serial <redacted>), found in recovery (adb root shell)
+  at session start. Image: `make PLATFORM=mt6795 bootimg` from main `b22b5ac`
+  (#108 feat `255159d` + docs `3eaea29`), sha256
+  `68c09dc0d0fccf19431363a3bdb9b45a5c3766ee3b5e259ed85d1ad49fb458c2`
+  (payload `efbfe712...`). Includes two final-review fixes: MSDC divider
+  clamp (`csinc` incremented every non-zero divisor; now div0->1 only, so
+  400 kHz = div125 and 25 MHz = div2 from 200 MHz) and CMD1 OCR arg
+  corrected to `0x40FF8000` (HCS; old movk sequence overwrote the low
+  half and never set bit 30).
+- Tests before flash: `tests/unit/test_mmc.sh` PASS; `make test` and
+  `make PLATFORM=mt6795 test` 31 PASS each (clean sequence; running the
+  mt6795 suite immediately after source edits trips a pre-existing harness
+  flaw - QEMU-only sub-builds inherit `PLATFORM=mt6795` via MAKEFLAGS -
+  unrelated to #108).
+- Baseline: recovery `dd` of `expdb`
+  (`/dev/block/platform/mtk-msdc.0/11230000.MSDC0/by-name/expdb` ->
+  `mmcblk0p13`) decoded 0 valid / 0 corrupt (all zero blocks).
+- Flash: `adb reboot bootloader` -> `fastboot flash boot build/boot.img`
+  (38 KB OKAY, `boot` only) -> `fastboot reboot`. Boot 1 photo
+  (`latest.jpeg`): dashboard reached, boot-log tile stops at
+  `FB: active base` (end of `platform_init`, as before). The MSDC tile is
+  rendered inside `platform_init`, *before* `expdb_init`, so its
+  `INIT:0` / LK-leftover `CFG:0x003A0099` values are not evidence either way.
+- Boot 2 via `fastboot reboot` (Vol-Down + Power), then recovery `dd`:
+  expdb dump is **byte-identical to baseline**; decoder reports
+  `valid_records=0 corrupt_records=0`. **Result: #108 on-device record
+  write still NOT achieved after two boots** - the `mmc_init`/`expdb_init`
+  path still fails silently on hardware (errors are UART-only; no adapter,
+  #111). No hardware-success claim.
+- Suspects for the next iteration (unverified): the inherited SD-style
+  CMD8 before CMD1 (on eMMC, CMD8 is SEND_EXT_CSD; vendor eMMC init goes
+  CMD0 -> CMD1 directly and a wedged data/idle state would fail CMD1's
+  pre-wait); BLKSZ=512 set on non-data commands (vendor uses 0); TOPCKGEN
+  mux read/re-mux; GPT locate after a successful init. Next probe: drop
+  CMD8, vendor-exact rawcmd BLKSZ, and mirror the `mmc_init` rc to the FB
+  console after `expdb_init`.
+- Restore (user request): `adb reboot bootloader` ->
+  `fastboot flash boot backups/stock-20261130/boot.img` (16384 KB OKAY;
+  stock backup re-verified sha256 `cf2b71c1...47e4`) -> `fastboot reboot`.
+  Stock Android boots: adb `device` state, `ro.product.model=PURE XL`,
+  build `P0010UU`. Device left on stock Android.
