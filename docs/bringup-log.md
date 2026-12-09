@@ -236,3 +236,35 @@ Next:
 - Post-test stock restore (#16):
   - `Volume Up + Power` -> TWRP recovery ADB (`FAQCJZGYSGQW6HEA recovery`) -> `adb reboot bootloader` -> `fastboot flash boot backups/stock-20261130/boot.img` (`16,384 KB` `OKAY`) -> `fastboot reboot` (`OKAY`).
   - Verified `sys.boot_completed=1`, launcher active (`com.gionee.amisystem/com.android.launcher2.Launcher`), IMEI intact (`354899...887`).
+
+
+## 2026-12-09 — #108 expdb on-device probe + stock restore
+
+- Device: BLU Pure XL, serial <redacted>, stock build
+  `BLU/BLU_PURE_XL/BLU_PURE_XL:5.1/P0010UU/1442407219:user/release-keys`.
+- Image: AINAOS MT6795 `boot.img` (probe builds via `make PLATFORM=mt6795 bootimg`).
+- Flash: fastboot, partition `boot` only. Stock backup verified:
+  `backups/stock-20261130/boot.img` sha256
+  `cf2b71c189bdff37da6a46dc9f115481b950142946069fe3f292627e8b2e47e4`.
+- Observed (probe v1, no UI re-render): AINAOS banner + slab-metro UI reached
+  shell prompt twice (cold boot + power cycle). Later UART prints not visible
+  (UI owns FB after `platform_init`).
+- Observed (probe v2, UI re-render after `expdb_init`): eMMC/MSDC0 panel reads
+  `INIT:0 RCA:0 BLK:0 CAPS:0 CFG:0x003A0099 STS:0x00000000 ERR:0x00000000 P60:0x00000000`
+  — bit-identical to LK-leftover state. Host-side GPT simulation of the real
+  on-device GPT (dumped via recovery dd) validates fully (header/array CRCs,
+  `expdb` at LBA 156928 size 20480). Conclusion: failure is in the MMC layer —
+  `mmc_init` never programmes the MSDC clock generator (`MSDC_PATCH_BIT`
+  CKGEN_EN/SEL) after software reset, so CMD0 never reaches the card.
+- expdb partition dump (TWRP recovery dd, host-decoded with
+  `tools/expdb_decode.py`): `valid_records=0 corrupt=0 other_blocks=20480`
+  after two AINAOS boots — identical to pre-flash baseline. #108 on-device
+  record write NOT achieved; no hardware-success claim.
+- Byte-compare of `boot` readback (/sdcard/boot-current.bin) vs flashed image:
+  NOT captured (slow bs=1 dd interrupted). Flash itself reported OKAY both times.
+- Restore: `fastboot flash boot backups/stock-20261130/boot.img` (16384 KB OKAY)
+  via `adb reboot bootloader` from TWRP recovery; `fastboot reboot` OKAY.
+  Stock Android boots; root/fingerprint/IMEI presence to be re-confirmed by user.
+- Next: fix MSDC clock programming in `mmc_init` (set CKGEN_EN/SEL in
+  MSDC_PATCH_BIT 0x60 + divider/mode in MSDC_CFG after reset), re-verify with
+  two-boot expdb dump expecting seq 1+2 boot records corrupt=0.
