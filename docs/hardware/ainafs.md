@@ -1,6 +1,13 @@
 # AINA-FS — On-disk filesystem format
 
-Status: core implementation in `fs/ainafs/ainafs.S` (issue #34, partial).
+Status: implemented in `fs/ainafs/ainafs.S` (issue #34). The full write
+path — create, write/read with direct + single/double/triple-indirect
+allocation, unlink (tree free), rename — is complete and covered by the
+QEMU RAM-stub self-test (`tests/unit/test_ainafs_write.sh`, cases 0–10).
+On-device eMMC mount/write/reboot-persistence proof on MT6795 hardware is
+still pending. No production boot path calls `afs_mount` yet, and there is
+no FS syscall surface (`SYS_MOUNT` is a `-ENODEV` stub — see
+[Integration status](#integration-status-and-limitations)).
 
 ## Design goals
 
@@ -8,23 +15,47 @@ Status: core implementation in `fs/ainafs/ainafs.S` (issue #34, partial).
 - 4 KiB blocks, 256-byte inodes
 - Direct + single/double/triple indirect blocks
 - No journal (optional later)
-- CRC32 on superblock (planned)
+- CRC32 on superblock (implemented, validated at mount)
+
+## Critical addressing rule
+
+**All on-disk pointers are 4 KiB FS-block indices relative to the
+partition start** — superblock fields (`inode_table_lba`,
+`block_bitmap_lba`), inode `direct[]`/`indirect1..3` entries, and bitmap
+bit positions alike. The `_lba` field names are historical; they do
+**not** hold 512-byte sector numbers.
+
+The MMC driver (`mmc_read_block`/`mmc_write_block`) takes 512-byte sector
+LBAs. Every FS-block transfer MUST go through the helpers
+`afs_read_fs_block`/`afs_write_fs_block`, which translate:
+
+```
+sector = g_fs_superblock_lba + fsblk * 8        (count = 8 sectors)
+```
+
+`g_fs_superblock_lba` is the only sector-denominated value in the
+filesystem: the partition base (in sectors) passed as `x0` to
+`afs_mount`. Passing an FS-block index straight to the MMC driver reads
+or writes 512 bytes at the wrong sector — this was the root cause of the
+original #34 write-path failures.
 
 ## On-disk layout
 
 ```
 +------------------+
-| Superblock (0)   |  4 KiB
+| Superblock (0)   |  4 KiB         (FS block 0)
 +------------------+
-| Inode table      |  N blocks (configurable)
+| Inode table      |  N blocks (configurable; mkfs starts it at block 1)
 +------------------+
-| Block bitmap     |  M blocks (1 bit per data block)
+| Block bitmap     |  M blocks (1 bit per FS block)
 +------------------+
 | Data blocks      |  remaining space
 +------------------+
 ```
 
-All multi-byte values are **little-endian**.
+All multi-byte values are **little-endian**. `mkfs_aina.py` marks the
+superblock, inode-table, and bitmap blocks used in the bitmap; all data
+blocks start free.
 
 ### Superblock (block 0)
 
@@ -33,16 +64,26 @@ All multi-byte values are **little-endian**.
 | 0x000 | 4 | magic | `0x41494E41` ("AINA") |
 | 0x004 | 4 | version | `1` |
 | 0x008 | 4 | block_size | `4096` |
-| 0x00C | 4 | flags | `0` = clean, `1` = dirty |
-| 0x010 | 8 | total_blocks | Total filesystem blocks |
-| 0x018 | 8 | inode_table_lba | LBA of inode table start |
+| 0x00C | 4 | flags | `0` = clean, `1` = dirty (defined; not yet maintained by the mount/write paths) |
+| 0x010 | 8 | total_blocks | Total filesystem blocks (4 KiB units) |
+| 0x018 | 8 | inode_table_lba | FS-block index of inode table start |
 | 0x020 | 4 | inode_count | Number of inodes |
 | 0x024 | 4 | inode_size | `256` |
-| 0x028 | 8 | block_bitmap_lba | LBA of block bitmap |
+| 0x028 | 8 | block_bitmap_lba | FS-block index of block bitmap |
 | 0x030 | 4 | block_bitmap_blocks | Blocks used by bitmap |
 | 0x034 | 8 | root_inode | Root directory inode (always 2) |
-| 0x03C | 4 | crc32 | CRC32 of superblock (excl. this field) |
-| 0x040 | … | reserved | Zeroed to 4096 |
+| 0x03C | 4 | crc32 | CRC-32/ISO-HDLC of superblock bytes `[0x000, 0x03C)` (60 bytes, excluding this field) |
+| 0x040 | … | reserved | Zeroed to 4096 (not covered by the CRC) |
+
+`afs_mount` validates magic, `version == 1`, `block_size == 4096`, and
+the CRC32 before caching any field; any mismatch returns `-EINVAL`.
+
+### Inode table
+
+16 inodes per block. Inode *N* lives at slot *N*: block
+`inode_table_lba + N/16`, byte offset `(N % 16) * 256` within it.
+Slot 0 is invalid, slot 1 is reserved, slot 2 is the root directory.
+`afs_alloc_inode` scans from slot 3 for the first inode with `mode == 0`.
 
 ### Inode (256 bytes)
 
@@ -55,18 +96,22 @@ All multi-byte values are **little-endian**.
 | 0x0C | 4 | mtime | Modification time |
 | 0x10 | 4 | ctime | Creation/change time |
 | 0x14 | 4 | links | Hard link count |
-| 0x18 | 4 | blocks | Blocks allocated |
-| 0x1C | 4 | flags | `0`=file, `1`=dir, `2`=symlink |
-| 0x20 | 96 | direct[12] | Direct block LBAs (8 bytes each) |
-| 0x80 | 8 | indirect1 | Single indirect block LBA |
-| 0x88 | 8 | indirect2 | Double indirect block LBA |
-| 0x90 | 8 | indirect3 | Triple indirect block LBA |
+| 0x18 | 4 | blocks | Blocks allocated (maintained as `ceil(size/4096)` on write) |
+| 0x1C | 4 | flags | `0`=file, `1`=dir, `2`=symlink (kernel compares the low 16 bits) |
+| 0x20 | 96 | direct[12] | Direct block pointers (8-byte FS-block indices, 0 = hole) |
+| 0x80 | 8 | indirect1 | Single indirect block (FS-block index) |
+| 0x88 | 8 | indirect2 | Double indirect block (FS-block index) |
+| 0x90 | 8 | indirect3 | Triple indirect block (FS-block index) |
 | 0x98 | … | reserved | Zeroed to 256 |
 
 **File type bits (mode & 0xF000):**
 - `0x8000` = regular file (IFREG)
 - `0x4000` = directory (IFDIR)
-- `0xA000` = symlink (IFLNK)
+- `0xA000` = symlink (IFLNK) — format/flag exist, but `afs_create` only
+  accepts IFREG/IFDIR
+
+`afs_create` initializes a new inode with `size=0`, `links=1`, `uid=0`,
+timestamps `0` (no RTC hookup yet), and `flags` derived from the mode.
 
 ### Directory entry (variable, packed in data blocks)
 
@@ -78,36 +123,78 @@ All multi-byte values are **little-endian**.
 | 10 | 2 | reserved |
 | 12 | name_len | name (not NUL-terminated) |
 
-Entries are 4-byte aligned: next entry at `offset + 12 + name_len` rounded up to 4.
+Entries are 4-byte aligned: next entry at `offset + 12 + name_len`
+rounded up to 4. Scans stop at an entry with `inode == 0` or
+`name_len == 0`. `afs_remove_dir_entry` clears the inode field in place
+(no compaction). Directory-entry operations (`afs_lookup`,
+`afs_add_dir_entry`, `afs_remove_dir_entry`) scan/create only within the
+directory's 12 direct blocks (48 KiB); indirect growth of directories is
+not implemented.
 
 ### Block bitmap
 
-1 bit per data block (0 = free, 1 = used). Starts at `block_bitmap_lba`, occupies `block_bitmap_blocks` blocks.
+1 bit per FS block (absolute block number, 0 = free, 1 = used), LSB first
+within each byte. Starts at `block_bitmap_lba`, occupies
+`block_bitmap_blocks` blocks.
 
 Bits per bitmap block = `4096 × 8 = 32768`.
 
 ## Block mapping
 
-- **Direct**: 12 blocks (0–11) → 48 KiB
-- **Single indirect**: 512 blocks → 2 MiB
-- **Double indirect**: 512² blocks → 1 GiB
-- **Triple indirect**: 512³ blocks → 512 GiB
+Logical block → physical FS block:
 
-Maximum file size ≈ 512 GiB.
+- **Direct** (logical 0–11): 12 blocks → 48 KiB
+- **Single indirect** (12–523): `indirect1[i]` → 512 blocks → 2 MiB
+- **Double indirect** (524–262667): `indirect2[i2][i1]` → 512² blocks → 1 GiB
+- **Triple indirect** (262668–…): `indirect3[i3][i2][i1]` → 512³ blocks → 512 GiB
+
+Maximum file size ≈ 512 GiB (volume size limits it in practice).
+
+**Holes:** an unallocated pointer is 0. `afs_get_block_lba` returns 0 for
+both holes and errors (indistinguishable). `afs_read_file` across a hole
+fails with `-EIO` (no sparse zero-fill); `afs_write_file` allocates on
+demand via `afs_get_or_alloc_block`, creating and zeroing indirect-tree
+blocks as needed.
 
 ## API (assembly)
 
-| Function | Signature | Description |
-|---|---|---|
-| `afs_mount(part_lba, part_blocks)` | `x0=0 ok, <0 error` | Reads superblock, validates, caches |
-| `afs_read_inode(inum, buf)` | `x0=0 ok, <0 error` | Loads inode from table |
-| `afs_write_inode(inum, buf)` | `x0=0 ok, <0 error` | Stores inode (read-modify-write) |
-| `afs_alloc_block()` | `x0=block LBA, <0 error` | Finds/claims free bit in bitmap |
-| `afs_free_block(lba)` | `x0=0 ok, <0 error` | Clears bit in bitmap |
-| `afs_lookup(dir_inum, name, len)` | `x0=inode or <0 error` | Directory lookup |
-| `afs_create(dir_inum, name, len, mode)` | `x0=new inum or <0 error` | Create file/dir (stub) |
-| `afs_read_file(inum, off, buf, len)` | `x0=bytes read or <0 error` | Read via block mapping |
-| `afs_get_block_lba(inum, log_blk)` | `x0=phys LBA or 0` | Resolves logical→physical |
+AAPCS64: arguments in `x0`–`x5`, result in `x0`. Unless noted, the
+result is `0` on success or a negative errno (`x0 < 0`).
+
+| Function | Arguments | Result | Description |
+|---|---|---|---|
+| `afs_read_fs_block(fsblk, dst)` | `x0`=FS block, `x1`=buf | sectors (8) or `<0` | Read one 4 KiB FS block (sector translation) |
+| `afs_write_fs_block(fsblk, src)` | `x0`=FS block, `x1`=buf | sectors (8) or `<0` | Write one 4 KiB FS block |
+| `afs_mount(part_sector_lba, part_blocks)` | `x0`=partition base (sectors), `x1` unused* | `0` or `-EINVAL`/`-EIO` | Validate superblock (magic/version/block size/CRC32), cache fields, set `g_fs_mounted` |
+| `afs_read_inode(inum, buf)` | `x0`=inode, `x1`=256 B buf | `0` or `<0` | Load inode from table |
+| `afs_write_inode(inum, buf)` | `x0`=inode, `x1`=256 B buf | `0` or `<0` | Store inode (read-modify-write of its block) |
+| `afs_alloc_inode()` | — | inode ≥ 3 or `-ENOSPC` | First slot with `mode == 0` (scan from 3) |
+| `afs_alloc_block()` | — | FS block or `-ENOSPC` | First free bitmap bit; marks it used |
+| `afs_free_block(fsblk)` | `x0`=FS block | `0` or `<0` | Clear bitmap bit |
+| `afs_lookup(dir, name, len)` | `x0`=dir inum, `x1`=name, `x2`=len | inode or `-ENOENT`/`-ENOTDIR` | Directory lookup (direct blocks only) |
+| `afs_create(dir, name, len, mode)` | `x0`–`x3` | new inode or `-EEXIST`; name must be 1–255 bytes, mode IFREG/IFDIR | Allocate inode, initialize it, add directory entry |
+| `afs_add_dir_entry(parent, name, len, child)` | `x0`–`x3` | `0` or `<0` | Append entry; allocates a new direct block if the directory is full; persists parent inode |
+| `afs_remove_dir_entry(parent, name, len)` | `x0`–`x2` | `0` or `-ENOENT` | Clear the entry's inode field in place |
+| `afs_read_file(inum, off, buf, len)` | `x0`–`x3` | bytes read (clamped to size, 0 at EOF) or `-EIO` | Read via block mapping; hole → `-EIO` |
+| `afs_write_file(inum, off, buf, len)` | `x0`–`x3` | bytes written or `-EISDIR`/`-ENOSPC`/`-EIO` | Write via block mapping, allocating as needed; partial blocks are read-modify-written; regular files only; grows `size`/`blocks` |
+| `afs_get_block_lba(inum, logical)` | `x0`, `x1` | FS block or `0` | Resolve logical→physical (0 = hole or error) |
+| `afs_get_or_alloc_block(inum, logical)` | `x0`, `x1` | FS block or `<0` | Like above, but allocates data + indirect-tree blocks as needed |
+| `afs_unlink(dir, name, len)` | `x0`–`x2` | `0` or `<0` | Remove entry, decrement links; at 0 links frees the whole block tree and clears the inode |
+| `afs_free_inode_blocks(inum)` | `x0`=inode | `0` (best-effort) | Free direct + ind1 + ind2 + ind3 trees (uses `g_afs_ind_scratch`) |
+| `afs_rename(old_dir, old_name, old_len, new_dir, new_name, new_len)` | `x0`–`x5` | `0` or `-EEXIST`/`-ENOENT`/`<0` | Add new entry, remove old; cross-directory bumps link count |
+| `afs_crc32(seed, data, len)` | `x0`=seed, `x1`=data, `x2`=len | updated CRC | CRC-32/ISO-HDLC (poly `0xEDB88320`, reflected); seed `0xFFFFFFFF`, caller final-XORs |
+| `memcpy(dst, src, len)` / `memcmp(a, b, len)` / `memzero(dst, len)` | `x0`–`x2` | dst / 0-if-equal / dst | Local string helpers exported by this file |
+
+\* `afs_mount`'s second argument is currently ignored: `total_blocks` is
+taken from the superblock. Callers pass the partition size in sectors
+(the self-test passes `16384` for a 2048-block image).
+
+Cached globals: `g_fs_mounted`, `g_fs_superblock_lba` (sectors — the
+only sector-denominated value), `g_fs_total_blocks`,
+`g_fs_inode_table_lba` (FS block), `g_fs_inode_count`,
+`g_fs_block_bitmap_lba` (FS block), `g_fs_block_bitmap_blocks`,
+`g_fs_root_inode`, and `g_afs_ind_scratch` (3 × 4 KiB scratch for the
+ind2/ind3 free walks).
 
 ## Error codes
 
@@ -115,35 +202,89 @@ Maximum file size ≈ 512 GiB.
 |---|---|---|
 | ENOENT | -2 | No such file/inode |
 | EIO | -5 | I/O error |
-| ENOSPC | -28 | No space left |
 | EEXIST | -17 | File exists |
 | ENOTDIR | -20 | Not a directory |
-| EISDIR | -21 | Is a directory |
-| EINVAL | -22 | Invalid argument |
+| EISDIR | -21 | Is a directory (returned for any non-regular file on write) |
+| EINVAL | -22 | Invalid argument (bad superblock, unmounted, bad name/mode) |
+| ENOSPC | -28 | No space left (inode table, bitmap, or directory blocks full) |
 
-## mkfs tool (planned)
+## Host tools
 
-Host-side Python tool to create a formatted image:
 ```bash
+# mkfs: create a formatted image (--blocks XOR --size; --inodes default 8192)
 python3 tools/mkfs_aina.py --blocks 131072 --inodes 8192 --out fs.img
+python3 tools/mkfs_aina.py --size 512M --inodes 8192 --out fs.img
+
+# ainafs.py (#107): unified image toolset — mkfs/ls/stat/mkdir/write/cat/rm
+python3 tools/ainafs.py ls fs.img /
+python3 tools/ainafs.py write fs.img hello.txt /hello.txt
 ```
+
+`mkfs_aina.py` layout: superblock at block 0, inode table at block 1,
+bitmap after the inode table, data blocks after the bitmap; root inode 2
+is created and metadata blocks are marked used in the bitmap.
+
+## Integration status and limitations
+
+- **Build inclusion:** `fs/ainafs/ainafs.S` is linked into MT6795 builds
+  only (filtered out of normal QEMU/virt builds); the `afsselfelf`
+  target re-includes it for the self-test. `test_ainafs_write.sh`
+  verifies the symbols (`afs_read_fs_block`, `afs_write_fs_block`,
+  `afs_alloc_block`, `afs_free_block`) are present in the MT6795 ELF.
+- **No boot-time mount:** nothing in production boot calls `afs_mount`
+  (only `afs_write_selftest` does). The GPT parser (`kernel/gpt.S`)
+  exists, but there is no partition→mount wiring yet.
+- **No syscall surface:** EL0 processes cannot reach AINA-FS.
+  `SYS_MOUNT` (18) returns `-ENODEV`; there are no open/read/write FS
+  syscalls. PID 1 (`user/init`, #53) therefore cannot mount a real
+  filesystem or read `/init.conf` yet — that is the planned #53 next
+  slice.
+- **Directories** are limited to 12 direct blocks (48 KiB of entries);
+  entry scans stop at the first empty slot.
+- **Sparse reads** fail with `-EIO` instead of returning zeroes.
+- **Metadata:** timestamps and uid are written as 0; symlinks cannot be
+  created (`afs_create` rejects IFLNK); the superblock dirty flag is
+  defined but not maintained; the mount CRC covers only the first
+  60 bytes of the superblock.
+- **Stack:** helpers allocate 4 KiB block buffers on the stack (nested).
+  The `AFS_SELFTEST` boot stack is 64 KiB for this reason (default is
+  4 KiB).
 
 ## Testing
 
-On MT6795 hardware:
-```
-make PLATFORM=mt6795 build
-# Flash, boot
-# UART: "AFS: mounted OK" if partition has valid superblock
+QEMU self-test (primary; part of `make test`):
+
+```bash
+python3 tools/mkfs_aina.py --blocks 2048 --inodes 512 --out /tmp/fs.img
+make afsselfelf
+qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
+    -device loader,file=/tmp/fs.img,addr=0x46000000 \
+    -nographic -nic none -kernel build/ainaos.afsself.elf
+# …or simply: make test   (runs tests/unit/test_ainafs_write.sh)
 ```
 
-QEMU: AINA-FS excluded from virt build (no eMMC). Use `make test` for core tests.
+`afs_write_selftest` (under `-DAFS_SELFTEST`; `boot/start.S` points the
+RAM MMC stub at the harness-loaded image at `0x46000000`) mounts the
+2048-block image and runs cases 0–10: mount, create, write-direct,
+write-ind1, write-ind2, overwrite-head (partial-block read-modify-write),
+read-direct, read-ind1, read-ind2, unlink (+ `ENOENT` lookup check),
+reuse-ind2 — ending in `AFS-SELFTEST: PASS`. Note the QEMU stub is RAM:
+this proves the on-disk format logic and process-level (host-image)
+persistence, not real eMMC behaviour.
+
+Hardware (MT6795): **pending**. Flash `boot` only (never `preloader`),
+mount/write on real eMMC, reboot, and verify the data survives. No
+on-device success is claimed yet.
 
 ## Next steps
 
-- [ ] Complete `afs_create` (allocate inode, write directory entry)
-- [ ] Implement `afs_write_file` (allocate blocks, write data)
-- [ ] Add `afs_unlink` / `afs_rename`
-- [ ] CRC32 superblock validation
-- [ ] `tools/mkfs_aina.py` host tool
-- [ ] GPT partition detection → auto-mount `cache` or `userdata`
+- [x] Complete `afs_create` (allocate inode, write directory entry)
+- [x] Implement `afs_write_file` (allocate blocks, write data)
+- [x] `afs_unlink` / `afs_rename` / `afs_free_inode_blocks`
+- [x] CRC32 superblock validation
+- [x] `tools/mkfs_aina.py` host tool (+ `tools/ainafs.py`, #107)
+- [ ] Boot-time GPT partition detection → `afs_mount` (cache/userdata);
+      implement `SYS_MOUNT` + FS syscall surface with the #53 next slice
+- [ ] On-device MT6795 eMMC mount/write/reboot-persistence proof
+- [ ] Directory indirect growth beyond 12 direct blocks; sparse-read
+      zero-fill; real timestamps
