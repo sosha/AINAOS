@@ -422,6 +422,51 @@ argv0_user:
     .asciz "hello.aina"
 #endif
 
+#ifdef INIT_SELFTEST
+// init_selftest_setup() — boot the embedded EL0 init (#53) as PID 1. It is
+// the first sched_alloc_slot user (only task 0 exists at this point), so
+// flat_exec must return task 1; start.S then enables IRQs and yields into
+// the supervisor loop. The init image spawns and supervises its services
+// itself via SYS_EXEC/SYS_WAIT — this is the kernel's only job for PID 1.
+.global init_selftest_setup
+.type init_selftest_setup, @function
+init_selftest_setup:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+
+    adrp x19, init_image_start
+    add x19, x19, :lo12:init_image_start
+    adrp x20, init_image_end
+    add x20, x20, :lo12:init_image_end
+    sub x21, x20, x19                // image length
+
+    mov x0, x19
+    mov x1, x21
+    adrp x2, task_stacks
+    add x2, x2, :lo12:task_stacks
+    add x2, x2, #4096                // task 1 kernel stack
+    adr x3, argv0_init
+    bl flat_exec
+    cmp x0, #1
+    b.ne init_setup_fail
+    b init_setup_done
+init_setup_fail:
+    adr x0, msg_init_fail
+    bl uart_puts
+init_setup_done:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size init_selftest_setup, . - init_selftest_setup
+
+.section .rodata
+msg_init_fail:
+    .asciz "INIT: kernel failed to launch PID 1\r\n"
+argv0_init:
+    .asciz "init"
+#endif
+
 .section .rodata
 default_argv0:
     .asciz "app"

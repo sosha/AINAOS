@@ -142,6 +142,7 @@ el0_fault:
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
     ldr x0, [x9]
+    mov x1, #139                     // 128 + SIGSEGV(11): fault kill (#53)
     bl task_exit
     bl task_yield
     b .                              // unreachable: an EXITED task is not run
