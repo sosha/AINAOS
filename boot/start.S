@@ -228,6 +228,17 @@ bl timer_init
     bl mmc_fault_selftest
 #endif
 
+// AINA-FS write-path self-test (#34, make afsselfelf): points the QEMU
+// MMC stub at the RAM FS image loaded by the harness at 0x46000000 and
+// runs afs_write_selftest (mount/create/write/read/unlink incl. ind2).
+#ifdef AFS_SELFTEST
+    adrp x0, g_mmc_stub_base
+    add x0, x0, :lo12:g_mmc_stub_base
+    movz x1, #0x4600, lsl #16        // 0x46000000
+    str x1, [x0]
+    bl afs_write_selftest
+#endif
+
 // Try to load stage-2 from cache partition.
 
 // If it returns, load failed → fall through to built-in payload
@@ -473,7 +484,14 @@ b 1b
 .global __stack_space
 .global __stack_top
 __stack_space:
+#ifdef AFS_SELFTEST
+// AINA-FS runs on this early-boot stack in the self-test build and its
+// helpers allocate 4 KiB block buffers on the stack (nested), so the
+// default 4 KiB stack would overflow into adjacent .bss/.data.
+.skip 65536
+#else
 .skip 4096
+#endif
 __stack_top:
 
 #ifdef FAULT_SELFTEST
