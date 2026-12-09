@@ -70,6 +70,7 @@ expect_re() {
 expect "EXEC: loaded task 1" "kernel launched init as PID 1"
 expect "INIT: pid 1 online" "init verified it runs as PID 1"
 expect "INIT: mount deferred" "mount probe reports ENODEV until the FS syscall surface lands"
+expect "INIT: /init.conf unavailable" "init.conf open reports unavailable on QEMU (no ainafs.S) and init continues"
 expect "SVC: start argv0=svc-a" "init spawned svc-a via SYS_EXEC"
 expect "SVC: spawned gc pid=" "svc-a spawned its grandchild"
 expect "GC: start pid=" "grandchild ran"

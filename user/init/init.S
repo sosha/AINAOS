@@ -4,7 +4,9 @@
 //
 //   1. probes the AINA-FS mount syscall (18) — reserved number, currently
 //      -ENODEV until the FS syscall surface lands with the AINA-FS slice;
-//   2. mounts AINA-FS via SYS_AINA_MOUNT (19) from the "cache" partition;
+//   2. mounts AINA-FS via SYS_AINA_MOUNT (19) from the "cache" partition,
+//      then reads /init.conf via SYS_AINA_OPEN/READ/CLOSE (20/21/23) and
+//      logs its contents (or that it is unavailable, e.g. QEMU -ENODEV);
 //   3. spawns the svc service (embedded flat image, SYS_EXEC 16), which
 //      init supervises for the whole boot: whenever the service exits —
 //      cleanly, by fault (139) or by kill (137) — init reaps it via
@@ -71,6 +73,48 @@ _start:
     adr x0, msg_aina_fail
     bl u_print
 7:
+    // AINA-FS config: try to read /init.conf via SYS_AINA_OPEN/READ/CLOSE
+    // (20/21/23, #53). On QEMU builds (no ainafs.S) open returns -ENODEV.
+    // Content is logged raw; supervision below runs from the compiled-in
+    // service table either way until the file-based table lands.
+    adr x0, path_init_conf
+    mov x1, #0                   // O_RDONLY
+    mov x8, #20                  // SYS_AINA_OPEN
+    svc #0
+    cmp x0, #0
+    b.lt conf_unavail
+    mov x19, x0                  // fd
+    adr x0, msg_conf_begin
+    bl u_print
+    sub sp, sp, #256
+    mov x20, sp                  // read buffer
+conf_read_loop:
+    mov x0, x19
+    mov x1, x20
+    mov x2, #255
+    mov x8, #21                  // SYS_AINA_READ
+    svc #0
+    cmp x0, #0
+    b.le conf_read_done          // 0 = EOF, <0 = error: stop either way
+    mov x21, x0                  // bytes read
+    mov x0, #1                   // console stdout
+    mov x1, x20
+    mov x2, x21
+    mov x8, #1                   // SYS_WRITE
+    svc #0
+    b conf_read_loop
+conf_read_done:
+    mov x0, x19
+    mov x8, #23                  // SYS_AINA_CLOSE
+    svc #0
+    add sp, sp, #256
+    adr x0, msg_conf_end
+    bl u_print
+    b conf_start_svc
+conf_unavail:
+    adr x0, msg_conf_unavail
+    bl u_print
+conf_start_svc:
     // Service table, entry 1: svc-a.
     adr x0, argv0_svc_a
     bl init_spawn_svc
@@ -343,6 +387,14 @@ msg_aina_ok:
     .asciz "INIT: AINA-FS mounted (cache partition)\r\n"
 msg_aina_fail:
     .asciz "INIT: AINA-FS mount failed\r\n"
+msg_conf_begin:
+    .asciz "INIT: /init.conf:\r\n"
+msg_conf_end:
+    .asciz "INIT: /init.conf done\r\n"
+msg_conf_unavail:
+    .asciz "INIT: /init.conf unavailable (using compiled-in services)\r\n"
+path_init_conf:
+    .asciz "/init.conf"
 msg_init_spawn:
     .asciz "INIT: spawned svc pid="
 msg_init_spawn_fail:

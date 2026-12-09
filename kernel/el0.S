@@ -164,7 +164,7 @@ el0_selftest_setup:
     movz x0, #0x40, lsl #32          // entry = USER_VA_BASE
     adrp x1, task_stacks
     add x1, x1, :lo12:task_stacks
-    add x1, x1, #4096                // kernel stack (SP_EL1) for task 1
+    add x1, x1, #8, lsl #12          // kernel stack (SP_EL1) for task 1 (32768)
     movz x2, #0x40, lsl #32          // user stack top = base + 0x1F0000
     movk x2, #0x1F, lsl #16
     bl task_create_user

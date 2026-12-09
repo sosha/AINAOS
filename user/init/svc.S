@@ -8,7 +8,10 @@
 //                                            init restarts (#2) [crash restart]
 //   c: spawn gc, sleep 5 s                -> init SIGKILLs us (status 137),
 //                                            init restarts (#3) [kill restart]
-//   d: exit(0)                            -> init drains orphans, PASS
+//   d: FS write probe, then exit(0)        -> init drains orphans, PASS
+//      (opens/creates+truncates /fs-write-test.txt via SYS_AINA_* 20-23,
+//      writes a marker, reads it back and compares; where no AINA-FS is
+//      linked the open fails -ENODEV and mode d stays a plain exit(0))
 //
 // The embedded gc image comes from svc_blob.S (.incbin build/gc.aina).
 
@@ -45,7 +48,9 @@ _start:
     b.eq svc_mode_b
     cmp w9, #'c'
     b.eq svc_mode_c
-    b svc_exit0                  // 'd' / unknown: clean exit
+    cmp w9, #'d'
+    b.eq svc_mode_d
+    b svc_exit0                  // unknown: clean exit
 
 svc_mode_a:
     bl svc_spawn_gc
@@ -69,6 +74,83 @@ svc_mode_c:
     mov x8, #6                   // sleep
     svc #0
     b svc_exit0                  // only if init failed to kill us
+
+// Mode d (#53): exercise SYS_AINA_OPEN/CREATE/TRUNC + WRITE + READ +
+// CLOSE end-to-end, then exit(0) exactly like the plain mode-d service.
+// Any failure still exits 0 (init's sequence is unchanged); the test
+// harness greps for the ok/FAILED line. x22 = fd, x23 = buf, x24 = len.
+svc_mode_d:
+    adr x0, path_fs_test
+    mov x1, #0x242               // O_RDWR(2) | O_CREAT(0x40) | O_TRUNC(0x200)
+    mov x8, #20                  // SYS_AINA_OPEN
+    svc #0
+    cmp x0, #0
+    b.lt svc_exit0               // no AINA-FS here: plain clean exit
+    mov x22, x0                  // fd
+    sub sp, sp, #64
+    mov x23, sp                  // bounce/compare buffer
+    adr x0, data_fs_payload
+    bl u_strlen
+    mov x24, x0                  // payload length
+    mov x0, x22
+    adr x1, data_fs_payload
+    mov x2, x24
+    mov x8, #22                  // SYS_AINA_WRITE
+    svc #0
+    cmp x0, x24
+    b.ne svc_fs_fail
+    mov x0, x22
+    mov x8, #23                  // SYS_AINA_CLOSE
+    svc #0
+    adr x0, path_fs_test
+    mov x1, #0                   // O_RDONLY
+    mov x8, #20                  // SYS_AINA_OPEN (reopen)
+    svc #0
+    cmp x0, #0
+    b.lt svc_fs_fail
+    mov x22, x0
+    mov x10, #0
+svc_fs_zero:
+    cmp x10, #64
+    b.hs svc_fs_read
+    strb wzr, [x23, x10]
+    add x10, x10, #1
+    b svc_fs_zero
+svc_fs_read:
+    mov x0, x22
+    mov x1, x23
+    mov x2, #63
+    mov x8, #21                  // SYS_AINA_READ
+    svc #0
+    cmp x0, x24
+    b.ne svc_fs_fail
+    mov x10, #0                  // compare buffer vs payload byte-wise
+svc_fs_cmp:
+    cmp x10, x24
+    b.hs svc_fs_ok
+    ldrb w11, [x23, x10]
+    adr x12, data_fs_payload
+    ldrb w12, [x12, x10]
+    cmp w11, w12
+    b.ne svc_fs_fail
+    add x10, x10, #1
+    b svc_fs_cmp
+svc_fs_ok:
+    adr x0, msg_svc_fs_ok
+    bl u_print
+    mov x0, x22
+    mov x8, #23                  // SYS_AINA_CLOSE
+    svc #0
+    add sp, sp, #64
+    b svc_exit0
+svc_fs_fail:
+    adr x0, msg_svc_fs_fail
+    bl u_print
+    mov x0, x22
+    mov x8, #23                  // SYS_AINA_CLOSE (best effort)
+    svc #0
+    add sp, sp, #64
+    b svc_exit0
 
 svc_exit0:
     mov x0, #0
@@ -198,6 +280,14 @@ msg_svc_b_crash:
     .asciz "SVC: mode b crashing now\r\n"
 msg_svc_c_sleep:
     .asciz "SVC: mode c sleeping, awaiting kill\r\n"
+msg_svc_fs_ok:
+    .asciz "SVC: fs write+readback ok\r\n"
+msg_svc_fs_fail:
+    .asciz "SVC: fs write FAILED\r\n"
+path_fs_test:
+    .asciz "/fs-write-test.txt"
+data_fs_payload:
+    .asciz "AINA-WRITE-MARKER\n"
 argv0_gc:
     .asciz "gc"
 
