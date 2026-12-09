@@ -1,10 +1,11 @@
 // user/init/init_image.S — embed the init flat binary into the kernel image
-// (issue #53, INIT_SELFTEST builds only).
+// (issue #53, INIT_SELFTEST builds: the acceptance images and, with
+// INIT_LOOP_DEFAULT, the default boot image).
 //
-// The init.aina file is produced by tools/mkainabin.py at build time;
-// nothing binary is committed. init_selftest_setup (kernel/exec/flat.S)
-// boots it as PID 1 via flat_exec. Compiled empty in every other build
-// (same pattern as user/exec_blob.S, #52).
+// The init.aina / initd.aina files are produced by tools/mkainabin.py at
+// build time; nothing binary is committed. init_selftest_setup
+// (kernel/exec/flat.S) boots it as PID 1 via flat_exec. Compiled empty in
+// every other build (same pattern as user/exec_blob.S, #52).
 
 #ifdef INIT_SELFTEST
 
@@ -12,7 +13,11 @@
 .balign 8
 .global init_image_start
 init_image_start:
+#ifdef INIT_LOOP_DEFAULT
+    .incbin "build/initd.aina"
+#else
     .incbin "build/init.aina"
+#endif
 .global init_image_end
 init_image_end:
 .balign 8

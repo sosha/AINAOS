@@ -122,7 +122,7 @@ else
 fi
 
 # 4. Stage-2 header/CRC32 validation & corruption fallback in QEMU (#105)
-make --no-print-directory PLATFORM=qemu build >/dev/null
+make --no-print-directory PLATFORM=qemu kernshell >/dev/null
 s2_good="$tmp/stage2_good.bin"
 s2_bad="$tmp/stage2_bad.bin"
 python3 tools/stage2.py --out "$s2_good" >/dev/null
@@ -142,7 +142,7 @@ exec 4<>"$q_fifo"
 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
     -device "loader,file=$s2_good,addr=0x46000000" \
     -device "loader,file=$s2_bad,addr=0x46100000" \
-    -nographic -nic none -kernel build/ainaos.qemu.elf \
+    -nographic -nic none -kernel build/ainaos.qemu.kshell.elf \
     <"$q_fifo" >"$q_log" 2>&1 &
 qpid=$!
 

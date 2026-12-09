@@ -92,7 +92,7 @@ print(f"  built RAM disk image ({total} bytes, sparse)")
 PY
 
 # --- Boot QEMU and drive the shell ------------------------------------------
-make --no-print-directory PLATFORM=qemu build >/dev/null
+make --no-print-directory PLATFORM=qemu kernshell >/dev/null
 
 log="$tmp/expdb_qemu.log"
 fifo="$tmp/expdb_qemu.fifo"
@@ -100,7 +100,7 @@ mkfifo "$fifo"
 exec 4<>"$fifo"
 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
     -device "loader,file=$tmp/disk.bin,addr=0x46000000" \
-    -nographic -nic none -kernel build/ainaos.qemu.elf \
+    -nographic -nic none -kernel build/ainaos.qemu.kshell.elf \
     <"$fifo" >"$log" 2>&1 &
 qpid=$!
 

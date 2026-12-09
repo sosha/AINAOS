@@ -1,8 +1,8 @@
 #!/bin/bash
 # Unit test: UART RX + interactive shell (issues #22 and #26).
 #
-# Boots the default image, which runs the shell as task 1, and scripts commands
-# over the serial console. Verifies:
+# Boots the kernel-shell image (make kernshell), which runs the EL1
+# shell as task 1, and scripts commands over the serial console. Verifies:
 #   - the prompt appears (UART RX interrupt path works, not just polled TX),
 #   - help/echo/history/uptime/tasks/mem/peek produce output,
 #   - the `debug` gate disables and re-enables peek,
@@ -22,11 +22,11 @@ cd "$root"
 echo "== test_shell =="
 fail=0
 
-make --no-print-directory PLATFORM=qemu build >/dev/null
+make --no-print-directory PLATFORM=qemu kernshell >/dev/null
 
 qemu() {
     qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
-        -nographic -nic none -kernel build/ainaos.qemu.elf
+        -nographic -nic none -kernel build/ainaos.qemu.kshell.elf
 }
 
 # wait_for <log> <fixed-string> <tenths>

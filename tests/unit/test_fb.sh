@@ -13,11 +13,11 @@ cd "$root"
 echo "== test_fb =="
 fail=0
 
-make --no-print-directory PLATFORM=qemu build >/dev/null
+make --no-print-directory PLATFORM=qemu kernshell >/dev/null
 
 qemu() {
     qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
-        -nographic -nic none -kernel build/ainaos.qemu.elf
+        -nographic -nic none -kernel build/ainaos.qemu.kshell.elf
 }
 
 wait_for() {
