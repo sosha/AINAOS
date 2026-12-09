@@ -235,6 +235,17 @@ bl timer_init
 // Platform-specific init (eMMC, PMIC, etc. on MT6795).
 #ifdef UART_MT6795
 bl platform_init
+
+// Persistent expdb log (#108): locate the ring via GPT and scan it so
+// logging resumes where the last boot stopped, then record this boot
+// stage. Best-effort: on failure expdb_log_str just bumps the dropped
+// counter and UART remains the log channel. QEMU boots skip this (no
+// eMMC); the shell `expdb` command covers the RAM-stub path there.
+bl expdb_init
+mov x0, #3                         // EXPDB_LVL_INFO
+adr x1, msg_expdb_boot_comp
+adr x2, msg_expdb_boot
+bl expdb_log_str
 #endif
 
 // ---- LED heartbeat bring-up (Phase 1 "Hello silicon") ----
@@ -423,6 +434,10 @@ msg_boot:
 .asciz "AINAOS boot/start.S v0.1 — entry OK\r\n"
 msg_v01:
 .asciz "AINAOS v0.1\r\n"
+msg_expdb_boot_comp:
+.asciz "boot"
+msg_expdb_boot:
+.asciz "AINAOS boot: platform_init done"
 
 .section .bss
 .align 12

@@ -683,6 +683,101 @@ list_exit:
     ret
 .size gpt_list_partitions, . - gpt_list_partitions
 
+// ------------------------------------------------------------
+// gpt_partition_range(name_ptr, name_len) -> x0=first_lba, x1=last_lba
+//   Same name matching as gpt_find_partition, but also returns the
+//   inclusive last LBA so callers can size-check a partition before
+//   using it (expdb_init #108 needs this: its ring sits at a fixed
+//   offset inside `expdb`). On error x0 < 0 (-2 ENOENT / -22 EINVAL)
+//   and x1 is unspecified. Requires a successful gpt_init.
+// ------------------------------------------------------------
+.global gpt_partition_range
+.type gpt_partition_range, @function
+gpt_partition_range:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+
+    mov x19, x0                      // name_ptr (ASCII)
+    mov x20, x1                      // name_len
+
+    adrp x21, g_gpt_valid
+    add x21, x21, :lo12:g_gpt_valid
+    ldr x22, [x21]
+    cbz x22, range_not_init
+
+    adrp x21, g_gpt_array_buf
+    add x21, x21, :lo12:g_gpt_array_buf
+
+    adrp x22, g_gpt_part_count
+    add x22, x22, :lo12:g_gpt_part_count
+    ldr w22, [x22]
+    mov x23, #0                      // entry index
+
+range_loop:
+    cmp x23, x22
+    b.hs range_not_found
+
+    mov x24, #GPT_PART_ENTRY_SIZE
+    mul x24, x23, x24
+    add x24, x21, x24                // entry pointer
+
+    ldr x25, [x24, #ENT_TYPE_GUID]
+    ldr x26, [x24, #ENT_TYPE_GUID + 8]
+    orr x27, x25, x26
+    cbz x27, range_next              // unused entry
+
+    mov x25, #0                      // char index
+range_name_loop:
+    cmp x25, x20
+    b.hs range_name_match
+    add x26, x24, #ENT_NAME
+    add x26, x26, x25, lsl #1
+    ldrh w26, [x26]                  // UTF-16LE char
+    ldrb w27, [x19, x25]             // ASCII char
+    cmp w26, w27
+    b.ne range_next
+    ubfx w28, w26, #8, #8
+    cbnz w28, range_next
+    add x25, x25, #1
+    b range_name_loop
+
+range_name_match:
+    add x26, x24, #ENT_NAME
+    add x26, x26, x25, lsl #1
+    ldrh w26, [x26]
+    cbz w26, range_found            // entry name ends exactly here
+    b range_next
+
+range_found:
+    ldr x0, [x24, #ENT_FIRST_LBA]
+    ldr x1, [x24, #ENT_LAST_LBA]
+    b range_done
+
+range_next:
+    add x23, x23, #1
+    b range_loop
+
+range_not_found:
+    mov x0, #ENOENT
+    b range_done
+
+range_not_init:
+    mov x0, #EINVAL
+range_done:
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size gpt_partition_range, . - gpt_partition_range
+
 .section .rodata
 msg_mbr_read:
     .asciz "GPT: MBR read failed\r\n"

@@ -85,5 +85,51 @@ stub_exit:
     ret
 .size mmc_read_block, . - mmc_read_block
 
+// mmc_write_block(lba=x0, src=x1, count=x2) -> x0 = blocks copied (0 if no
+// image base is set). Mirror of the read path above; the expdb ring
+// (#108) writes through this on QEMU. Preserves x19-x26 per the AAPCS.
+    .global mmc_write_block
+    .type mmc_write_block, @function
+mmc_write_block:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+
+    mov x19, x0                      // lba
+    mov x20, x1                      // src
+    mov x21, x2                      // count
+
+    adrp x22, g_mmc_stub_base
+    add x22, x22, :lo12:g_mmc_stub_base
+    ldr x22, [x22]                   // image base
+    cbz x22, wstub_ret0
+
+    lsl x23, x19, #9                 // lba * 512
+    add x22, x22, x23                // dst = base + lba*512
+    lsl x23, x21, #5                 // chunks = count * 512 / 16
+    cbz x23, wstub_done
+1:
+    ldp x24, x25, [x20], #16
+    stp x24, x25, [x22], #16
+    subs x23, x23, #1
+    b.ne 1b
+
+wstub_done:
+    mov x0, x21                      // blocks copied
+    b wstub_exit
+wstub_ret0:
+    mov x0, #0
+wstub_exit:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size mmc_write_block, . - mmc_write_block
+
 #endif // !MMC_SELFTEST
 #endif // UART_QEMU

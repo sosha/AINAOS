@@ -630,6 +630,18 @@ shell_execute:
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_expdb
+    bl str_eq
+    cbnz w0, do_expdb
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_expdbdump
+    bl str_eq
+    cbnz w0, do_expdbdump
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
     adr x1, cmd_stage2
     bl str_eq
     cbnz w0, do_stage2
@@ -1313,6 +1325,71 @@ gpt_err_path:
     bl uart_puts
     b exec_done
 
+do_expdb:
+    // `expdb [base]`: init the persistent expdb ring (#108), append
+    // one INFO record (proves the write path and is visible to the
+    // host decoder), then print ring status. [base] is the QEMU RAM
+    // image address (ignored on MT6795 silicon), as with `gpt`.
+#ifndef PLATFORM_MT6795
+    ldrb w0, [x19]
+    cbz w0, 1f
+    mov x0, x19
+    bl parse_hex
+    cbz w2, 1f
+    adrp x9, g_mmc_stub_base
+    add x9, x9, :lo12:g_mmc_stub_base
+    str x0, [x9]
+1:
+#endif
+    bl expdb_init
+    cmp x0, #0
+    b.lt expdb_err_path
+    mov x0, #3                       // EXPDB_LVL_INFO
+    adr x1, msg_expdb_comp
+    adr x2, msg_expdb_event
+    bl expdb_log_str
+    cmp x0, #0
+    b.lt expdb_err_path
+    bl expdb_print_info
+    b exec_done
+
+do_expdbdump:
+    // `expdbdump [base]`: init (re-scan) then print every valid ring
+    // record as EXPDBREC hex lines for tools/expdb_decode.py.
+#ifndef PLATFORM_MT6795
+    ldrb w0, [x19]
+    cbz w0, 1f
+    mov x0, x19
+    bl parse_hex
+    cbz w2, 1f
+    adrp x9, g_mmc_stub_base
+    add x9, x9, :lo12:g_mmc_stub_base
+    str x0, [x9]
+1:
+#endif
+    bl expdb_init
+    cmp x0, #0
+    b.lt expdb_err_path
+    bl expdb_dump_hex
+    mov x20, x0                      // records dumped
+    adr x0, msg_expdb_dump_done
+    bl uart_puts
+    mov x0, x20
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+expdb_err_path:
+    mov x20, x0
+    adr x0, msg_expdb_err
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
 do_stage2:
     mov x0, x19
     bl parse_hex
@@ -1539,6 +1616,8 @@ msg_help:
            "  gpt               parse GPT header and list partitions\r\n" \
            "  part list         list GPT partitions\r\n" \
            "  part find <name>  print a partition's first LBA\r\n" \
+           "  expdb [base]      init expdb ring, log event, print status\r\n" \
+           "  expdbdump [base]  dump valid expdb records as EXPDBREC hex\r\n" \
            "  stage2 <hex> <n>  validate CRC32 and stage payload\r\n" \
            "  panic             take a synchronous fault\r\n" \
            "  reboot            PSCI SYSTEM_RESET\r\n" \
@@ -1568,6 +1647,8 @@ cmd_touch:    .asciz "touch"
 cmd_mmc:      .asciz "mmc"
 cmd_gpt:      .asciz "gpt"
 cmd_part:     .asciz "part"
+cmd_expdb:    .asciz "expdb"
+cmd_expdbdump: .asciz "expdbdump"
 cmd_stage2:   .asciz "stage2"
 arg_llm_def:  .asciz "status"
 arg_home:     .asciz "home"
@@ -1623,6 +1704,10 @@ msg_part_usage: .asciz "usage: part list | part find <name>\r\n"
 msg_part_pre:  .asciz "part: "
 msg_part_lba:  .asciz " lba="
 msg_part_err:  .asciz "part: err=0x"
+msg_expdb_err: .asciz "expdb: err=0x"
+msg_expdb_comp: .asciz "shell"
+msg_expdb_event: .asciz "expdb shell command"
+msg_expdb_dump_done: .asciz "expdbdump: records="
 msg_s2_ok:     .asciz "stage2: ok entry=0x"
 msg_s2_err:    .asciz "stage2: err=-"
 msg_s2_fb:     .asciz " fallback\r\n"

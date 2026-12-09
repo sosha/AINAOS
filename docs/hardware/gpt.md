@@ -41,6 +41,7 @@ device/blu-pure-xl/scatter.txt` → PASS (see
 |---|---|
 | `gpt_init()` | 0, or negative: -1 MBR read, -2 MBR sig, -3 MBR type, -4 header read, -5 header sig, -6 revision, -7 size, -8 header CRC, -9 header LBA, -10 count, -11 entry size, -12 array read, -13 array CRC. Each failure also prints a `GPT: ...` line on UART. |
 | `gpt_find_partition(name, len)` | first LBA of the named partition (ASCII name matched against UTF-16LE), or -2 ENOENT / -22 EINVAL (not initialised) / -5 EIO. Sign-extended in x0. |
+| `gpt_partition_range(name, len)` | x0 = first LBA, x1 = inclusive last LBA (added for #108 so `expdb_init` can size-check the `expdb` partition before using its ring); x0 < 0 as above on error |
 | `gpt_list_partitions()` | prints `[idx] name start=.. end=.. size=..` per valid entry |
 | `gpt_crc32(crc, data, len)` | ISO-HDLC CRC-32 (poly `0xEDB88320`), zlib-compatible |
 

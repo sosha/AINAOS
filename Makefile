@@ -93,7 +93,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795 -DPLATFORM_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf timer-soak
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf timer-soak log
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -329,6 +329,14 @@ stage2:
 	@test -f tools/stage2.py || { echo "tools/stage2.py is not implemented yet (issue #12)."; exit 1; }
 	$(PYTHON) tools/stage2.py --out $(BUILD)/stage2.bin
 
+# Decode a raw expdb dump (#108): dump the expdb partition read-only
+# (TWRP dd / mtkclient — see docs/hardware/expdb.md), then:
+#   make log EXPDB_DUMP=expdb.bin
+EXPDB_DUMP ?= expdb.bin
+log:
+	@test -f $(EXPDB_DUMP) || { echo "No $(EXPDB_DUMP); dump the expdb partition first (see docs/hardware/expdb.md)."; exit 1; }
+	$(PYTHON) tools/expdb_decode.py $(EXPDB_DUMP)
+
 # Build the selected platform flavor first: this catches assembler/linker
 # regressions (e.g. an unencodable immediate) that a smoke-only run misses.
 test: check build
@@ -386,4 +394,5 @@ help:
 	@echo "  make execelf    build the flat-binary loader acceptance image (#52)"
 	@echo "  make typeaheadelf build the boot-time type-ahead test image (#100)"
 	@echo "  make timer-soak run the 10-minute tick-stability soak (opt-in)"
+	@echo "  make log        decode an expdb dump (EXPDB_DUMP=file, default expdb.bin)"
 	@echo "  make clean      remove build/"
