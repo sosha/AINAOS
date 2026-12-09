@@ -72,7 +72,8 @@ The last 8 commands are kept in a ring; the up/down arrows recall them, and
 
 `user/sh/sh.S` is a minimal shell running entirely at EL0 on syscalls
 (blocking `SYS_READ` byte-at-a-time, `SYS_WRITE`, `SYS_TIME`, `SYS_GETPID`,
-`SYS_EXIT`); it has no access to kernel memory by construction. init
+`SYS_EXIT`, `SYS_IPC_SEND` for shutdown requests); it has no access to kernel
+memory by construction. init
 execs its embedded image for service-table entries named `sh`
 (`user/init/sh_blob.S`); when the shell runs `exit`, init reaps it and
 advances/respawns like any supervised service (`tests/unit/test_el0sh.sh`
@@ -85,11 +86,16 @@ drives two `service sh` entries over serial to `INIT: PASS`).
 | `uptime` | Milliseconds since boot (`SYS_TIME`) |
 | `pid` | The shell's own EL0 pid (`SYS_GETPID`) |
 | `exit` | Exit 0; init reaps and advances to the next service |
+| `reboot` | IPC `AINA_REBOOT` to PID 1, then exit; init calls `SYS_REBOOT` (PSCI reset) |
+| `poweroff` | IPC `AINA_POWEROFF` to PID 1, then exit; init calls `SYS_POWEROFF` (PSCI off) |
 
 Line editing: CR/LF ends a line, backspace/DEL erase, printable ASCII is
 echoed, lines cap at 127 chars, ESC sequences are swallowed. Not yet: arrow-key
-history recall, and kernel-only commands (`tasks`, `mem`, `peek`/`poke`,
-`panic`, `reboot`) deliberately do not exist at EL0. The default boot is
+history recall, and direct kernel-only commands (`tasks`, `mem`,
+`peek`/`poke`, `panic`, direct PSCI `reboot`/`poweroff`) deliberately do not
+exist at EL0 — `reboot`/`poweroff` above are *requests to PID 1 over IPC*,
+acted on by init at the next service boundary (`tests/unit/test_initreboot.sh`).
+The default boot is
 now PID 1 init supervising this shell (loop variant: fallback table is
 just `{sh}`, table wraps and respawns forever, PID 1 never exits;
 `tests/unit/test_defaultboot.sh`). The EL1 kernel shell above remains

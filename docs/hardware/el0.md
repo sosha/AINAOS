@@ -170,6 +170,8 @@ negative errno (not a separate status register).
 | 24 | `aina_lseek` | `x0` = fd, `x1` = signed offset, `x2` = whence (0 SET, 1 CUR, 2 END) | new position, or `-EBADF`/`-EINVAL` (#53) |
 | 25 | `aina_fstat` | `x0` = fd, `x1` = out 24 B `{+0 u64 inode, +8 u64 size, +16 u32 mode, +20 u32 flags}` | 0, or `-EBADF`/`-EFAULT` (#53) |
 | 26 | `aina_unlink` | `x0` = path | 0, or `-ENOENT`/`-ENOTDIR`/`-EISDIR`/`-ENODEV` (#53) |
+| 27 | `reboot` | — | does not return on success (PSCI `SYSTEM_RESET`); `-EPERM` unless PID 1, `-EIO` if firmware refuses (#53) |
+| 28 | `poweroff` | — | does not return on success (PSCI `SYSTEM_OFF`); `-EPERM` unless PID 1, `-EIO` if firmware refuses (#53) |
 
 Error numbers currently used: `EPERM = -1`, `ESRCH = -3`, `EBADF = -9`,
 `ECHILD = -10`, `EAGAIN = -11`, `EFAULT = -14`, `ENODEV = -19`, `EINVAL = -22`,
@@ -235,5 +237,5 @@ exception or kernel panic.
 - `boot/vectors.S` — slots 8/9
 - `user/el0test.S` — the acceptance program
 - `docs/hardware/flat-bin.md` — the flat executable format and loader (#52)
-- `docs/hardware/init.md` — init as PID 1, supervision syscalls 15–18 (#53)
+- `docs/hardware/init.md` — init as PID 1, supervision syscalls 15–28 (#53)
 - `PLAN.md` §3.5 (memory map), §3.6 (syscall ABI)
