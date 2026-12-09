@@ -17,6 +17,12 @@
 //   4. reaps orphaned grandchildren adopted by PID 1 (kernel reparenting,
 //      sched.S task_exit): svc spawns gc and exits, gc's ppid becomes 1,
 //      and init's wait(-1) collects it — orphans never accumulate.
+//   5. between services, polls its IPC mailbox non-blockingly
+//      (init_poll_ipc): a service that queued a shutdown request before
+//      exiting (the EL0 shell's reboot/poweroff send "AINA_REBOOT" /
+//      "AINA_POWEROFF" to PID 1, then exit) is acted on via the PID-1-only
+//      SYS_REBOOT/SYS_POWEROFF (27/28). There is no signal path by design:
+//      requests take effect at service boundaries.
 //
 // The service table comes from /init.conf (`service <name>` lines, #53)
 // with the compiled-in svc-a..d sequence as the fallback when the file is
@@ -330,6 +336,11 @@ init_loop:
     adr x0, msg_crlf
     bl u_print
 
+    // Shutdown/reboot IPC (#53): the exited service may have queued a
+    // request in PID 1's mailbox before exiting (the EL0 shell does this
+    // for reboot/poweroff, then exits so init can act here).
+    bl init_poll_ipc
+
     // Advance to the next table entry (x26 now equals its index), or
     // drain when the table is exhausted.
     cmp x26, x22
@@ -486,6 +497,91 @@ init_print_reaped:
     ldp x29, x30, [sp], #16
     ret
 
+// init_poll_ipc — non-blocking mailbox check between services (#53).
+// One message is consumed per reap boundary. Recognised payloads are the
+// exact magics the EL0 shell sends: "AINA_REBOOT" (11 bytes) and
+// "AINA_POWEROFF" (13 bytes). Anything else (or an empty mailbox, the
+// normal case) is ignored and supervision continues. A recognised request
+// is acted on via the PID-1-only SYS_REBOOT (27) / SYS_POWEROFF (28); on
+// success the call never returns, on firmware refusal (-EIO) init logs
+// the failure and keeps supervising. Preserves x21-x28 (x19/x20 locals,
+// stack scratch: src pid at [sp], message buffer at [sp+16]).
+init_poll_ipc:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    sub sp, sp, #48              // [sp] src pid, [sp+16] msg buffer (32 B)
+    mov x0, sp                   // out_src_pid
+    add x1, sp, #16              // buf
+    mov x2, #32                  // maxlen
+    mov x3, #1                   // nonblock
+    mov x8, #13                  // SYS_IPC_RECV
+    svc #0
+    cmp x0, #0
+    b.le ipc_ret                 // <= 0: empty (-EAGAIN) or error — ignore
+    mov x19, x0                  // message length
+    ldr w20, [sp]                // sender pid
+    mov x9, #11
+    cmp x19, x9
+    b.ne ipc_try_poweroff
+    adr x10, msg_ipc_reboot_magic
+    add x11, sp, #16
+    mov x9, #0
+ipc_reboot_cmp:
+    cmp x9, #11
+    b.hs ipc_do_reboot
+    ldrb w12, [x11, x9]
+    ldrb w13, [x10, x9]
+    cmp w12, w13
+    b.ne ipc_ret                 // unknown payload: ignore
+    add x9, x9, #1
+    b ipc_reboot_cmp
+ipc_try_poweroff:
+    mov x9, #13
+    cmp x19, x9
+    b.ne ipc_ret
+    adr x10, msg_ipc_poweroff_magic
+    add x11, sp, #16
+    mov x9, #0
+ipc_poweroff_cmp:
+    cmp x9, #13
+    b.hs ipc_do_poweroff
+    ldrb w12, [x11, x9]
+    ldrb w13, [x10, x9]
+    cmp w12, w13
+    b.ne ipc_ret                 // unknown payload: ignore
+    add x9, x9, #1
+    b ipc_poweroff_cmp
+ipc_do_reboot:
+    adr x0, msg_ipc_reboot1      // "INIT: reboot requested by pid="
+    bl u_print
+    mov x0, x20
+    bl u_putdec
+    adr x0, msg_crlf
+    bl u_print
+    mov x8, #27                  // SYS_REBOOT (PID 1 only, PSCI SYSTEM_RESET)
+    svc #0
+    // Returned: firmware refused — log and keep supervising.
+    adr x0, msg_ipc_reboot_fail
+    bl u_print
+    b ipc_ret
+ipc_do_poweroff:
+    adr x0, msg_ipc_poweroff1    // "INIT: poweroff requested by pid="
+    bl u_print
+    mov x0, x20
+    bl u_putdec
+    adr x0, msg_crlf
+    bl u_print
+    mov x8, #28                  // SYS_POWEROFF (PID 1 only, PSCI SYSTEM_OFF)
+    svc #0
+    adr x0, msg_ipc_poweroff_fail
+    bl u_print
+ipc_ret:
+    add sp, sp, #48
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
 // u_exit(x0 = status)
 u_exit:
     mov x8, #0
@@ -602,6 +698,18 @@ msg_init_wait_err:
     .asciz "INIT: wait failed, retrying\r\n"
 msg_init_pass:
     .asciz "INIT: PASS supervision complete\r\n"
+msg_ipc_reboot_magic:
+    .asciz "AINA_REBOOT"
+msg_ipc_poweroff_magic:
+    .asciz "AINA_POWEROFF"
+msg_ipc_reboot1:
+    .asciz "INIT: reboot requested by pid="
+msg_ipc_poweroff1:
+    .asciz "INIT: poweroff requested by pid="
+msg_ipc_reboot_fail:
+    .asciz "INIT: SYS_REBOOT failed (continuing supervision)\r\n"
+msg_ipc_poweroff_fail:
+    .asciz "INIT: SYS_POWEROFF failed (continuing supervision)\r\n"
 msg_crlf:
     .asciz "\r\n"
 argv0_svc_a:

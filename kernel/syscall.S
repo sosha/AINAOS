@@ -40,6 +40,8 @@
 //  24: aina_lseek (x0 = fd, x1 = offset, x2 = whence) -> new pos / -errno           (#53)
 //  25: aina_fstat (x0 = fd, x1 = out{inode,size,mode,flags}) -> 0 / -errno         (#53)
 //  26: aina_unlink(x0 = path) -> 0 / -errno                                         (#53)
+//  27: reboot   () -> -EPERM unless PID 1; PSCI SYSTEM_RESET, -EIO if refused    (#53)
+//  28: poweroff () -> -EPERM unless PID 1; PSCI SYSTEM_OFF, -EIO if refused      (#53)
 
 // System call numbers (must match PLAN.md §3.6 and docs/hardware/el0.md)
 .equ SYS_EXIT,       0
@@ -69,6 +71,8 @@
 .equ SYS_AINA_LSEEK, 24
 .equ SYS_AINA_FSTAT, 25
 .equ SYS_AINA_UNLINK, 26
+.equ SYS_REBOOT,     27
+.equ SYS_POWEROFF,   28
 
 .equ EPERM,   -1
 .equ ENOENT,  -2
@@ -193,6 +197,10 @@ syscall_dispatch:
     b.eq sys_aina_fstat
     cmp x8, #SYS_AINA_UNLINK
     b.eq sys_aina_unlink
+    cmp x8, #SYS_REBOOT
+    b.eq sys_reboot
+    cmp x8, #SYS_POWEROFF
+    b.eq sys_poweroff
 
     mov x0, #ENOSYS
     b sys_return
@@ -686,6 +694,48 @@ sys_kill:
     cmn x0, #1
     b.ne sys_return                  // 0
     mov x0, #ESRCH
+    b sys_return
+
+// reboot() / poweroff() -> -EPERM unless PID 1 (#53 shutdown IPC path).
+// Only init may reset/power off the machine. Services ask via IPC (12) and
+// init calls these after polling its mailbox (see user/init/init.S); the EL0
+// shell has no direct PSCI access. On success the PSCI call never returns
+// (system reset / off); if the firmware refuses (e.g. a bare LK payload with
+// no PSCI), the handler returns -EIO so init can log and keep supervising.
+// Conduit mirrors the SMP CPU_ON path in smp.S: SMC to EL3 on MT6795
+// (LK hands over at EL1NS), HVC under QEMU (SMC is UNDEFINED when the
+// guest runs without EL3). Function IDs match the EL1 shell's
+// do_reboot/do_poweroff.
+sys_reboot:
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    ldr w9, [x9]
+    cmp w9, #1
+    b.ne sys_eperm                  // only PID 1 (init) may reboot
+    movz x0, #0x0009
+    movk x0, #0x8400, lsl #16       // PSCI SYSTEM_RESET (0x84000009)
+#ifdef UART_MT6795
+    smc #0
+#else
+    hvc #0
+#endif
+    mov x0, #EIO                    // PSCI returned: reset refused
+    b sys_return
+
+sys_poweroff:
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    ldr w9, [x9]
+    cmp w9, #1
+    b.ne sys_eperm                  // only PID 1 (init) may power off
+    movz x0, #0x0008
+    movk x0, #0x8400, lsl #16       // PSCI SYSTEM_OFF (0x84000008)
+#ifdef UART_MT6795
+    smc #0
+#else
+    hvc #0
+#endif
+    mov x0, #EIO                    // PSCI returned: poweroff refused
     b sys_return
 
 // mount(...) -> -ENODEV (#53): reserved number. The AINA-FS syscall surface
