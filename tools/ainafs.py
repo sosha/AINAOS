@@ -25,6 +25,8 @@ INODE_SIZE = 256
 INODES_PER_BLOCK = BLOCK_SIZE // INODE_SIZE
 DIRECT_BLOCKS = 12
 INDIRECT_PER_BLOCK = BLOCK_SIZE // 8
+INDIRECT2_PER_BLOCK = INDIRECT_PER_BLOCK * INDIRECT_PER_BLOCK
+INDIRECT3_PER_BLOCK = INDIRECT2_PER_BLOCK * INDIRECT_PER_BLOCK
 
 IFMT = 0xF000
 IFREG = 0x8000
@@ -57,6 +59,8 @@ IN_BLOCKS = 0x18
 IN_FLAGS = 0x1C
 IN_DIRECT = 0x20
 IN_INDIRECT1 = 0x80
+IN_INDIRECT2 = 0x88
+IN_INDIRECT3 = 0x90
 
 
 def align_up(v, a):
@@ -129,6 +133,8 @@ class AinaFSImage:
         links, blocks, flags = struct.unpack_from("<III", raw, IN_LINKS)
         direct = list(struct.unpack_from("<12Q", raw, IN_DIRECT))
         ind1 = struct.unpack_from("<Q", raw, IN_INDIRECT1)[0]
+        ind2 = struct.unpack_from("<Q", raw, IN_INDIRECT2)[0]
+        ind3 = struct.unpack_from("<Q", raw, IN_INDIRECT3)[0]
         return {
             "ino": ino,
             "mode": mode,
@@ -139,6 +145,8 @@ class AinaFSImage:
             "flags": flags,
             "direct": direct,
             "indirect1": ind1,
+            "indirect2": ind2,
+            "indirect3": ind3,
         }
 
     def write_inode(self, meta):
@@ -148,6 +156,8 @@ class AinaFSImage:
         struct.pack_into("<III", raw, IN_LINKS, meta["links"], meta["blocks"], meta["flags"])
         struct.pack_into("<12Q", raw, IN_DIRECT, *meta["direct"])
         struct.pack_into("<Q", raw, IN_INDIRECT1, meta["indirect1"])
+        struct.pack_into("<Q", raw, IN_INDIRECT2, meta["indirect2"])
+        struct.pack_into("<Q", raw, IN_INDIRECT3, meta["indirect3"])
         self.data[off:off + INODE_SIZE] = raw
 
     def alloc_inode(self):
@@ -185,6 +195,20 @@ class AinaFSImage:
             for b in ptrs:
                 if b:
                     yield b
+        if meta["indirect2"]:
+            for p in struct.unpack("<512Q", self.read_block(meta["indirect2"])):
+                if p:
+                    for b in struct.unpack("<512Q", self.read_block(p)):
+                        if b:
+                            yield b
+        if meta["indirect3"]:
+            for p in struct.unpack("<512Q", self.read_block(meta["indirect3"])):
+                if p:
+                    for q in struct.unpack("<512Q", self.read_block(p)):
+                        if q:
+                            for b in struct.unpack("<512Q", self.read_block(q)):
+                                if b:
+                                    yield b
 
     def read_file_bytes(self, meta):
         chunks = []
@@ -220,6 +244,8 @@ class AinaFSImage:
             self.free_block(blk)
         dir_meta["direct"] = [0] * DIRECT_BLOCKS
         dir_meta["indirect1"] = 0
+        dir_meta["indirect2"] = 0
+        dir_meta["indirect3"] = 0
 
         blocks_data = [bytearray(BLOCK_SIZE)]
         pos = 0
@@ -306,6 +332,7 @@ class AinaFSImage:
             "ino": new_ino, "mode": IFDIR | 0o755, "uid": 0,
             "size": 0, "links": 2, "blocks": 0, "flags": IFLAG_DIR,
             "direct": [0] * DIRECT_BLOCKS, "indirect1": 0,
+            "indirect2": 0, "indirect3": 0,
         }
         self.write_inode(dmeta)
         self.write_dir_entries(dmeta, [(".", new_ino, FT_DIR), ("..", parent_ino, FT_DIR)])
@@ -330,39 +357,99 @@ class AinaFSImage:
                 self.free_block(b)
             if old["indirect1"]:
                 self.free_block(old["indirect1"])
+            if old["indirect2"]:
+                self.free_block(old["indirect2"])
+            if old["indirect3"]:
+                self.free_block(old["indirect3"])
         else:
             file_ino = self.alloc_inode()
             entries.append((name, file_ino, FT_REG))
             self.write_dir_entries(pmeta, entries)
 
         nblocks = (len(payload) + BLOCK_SIZE - 1) // BLOCK_SIZE
-        if nblocks > DIRECT_BLOCKS + INDIRECT_PER_BLOCK:
-            raise RuntimeError("file exceeds single-indirect limit (~2 MiB)")
 
         direct = [0] * DIRECT_BLOCKS
         ind1 = 0
-        ind_ptrs = [0] * INDIRECT_PER_BLOCK
+        ind1_ptrs = [0] * INDIRECT_PER_BLOCK
+        ind2 = 0
+        ind2_ptrs = [0] * INDIRECT_PER_BLOCK
+        ind2_sub_ptrs = {}   # ind2 slot -> [512 data ptrs]
+        ind2_sub_blk = {}    # ind2 slot -> ind1 block LBA
+        ind3 = 0
+        ind3_ptrs = [0] * INDIRECT_PER_BLOCK
+        ind3_mid_ptrs = {}   # ind3 slot -> [512 ind1 ptrs]
+        ind3_mid_blk = {}    # ind3 slot -> ind2 block LBA
+        ind3_sub_ptrs = {}   # (ind3 slot, ind2 slot in mid) -> [512 data ptrs]
+        ind3_sub_blk = {}    # (ind3 slot, ind2 slot) -> ind1 block LBA
         alloc_cnt = 0
-        for i in range(nblocks):
+
+        def alloc_data(i):
+            nonlocal alloc_cnt
             chunk = payload[i * BLOCK_SIZE:(i + 1) * BLOCK_SIZE]
             padded = chunk + b"\x00" * (BLOCK_SIZE - len(chunk))
             blk = self.alloc_block()
             self.write_block(blk, padded)
             alloc_cnt += 1
+            return blk
+
+        for i in range(nblocks):
             if i < DIRECT_BLOCKS:
-                direct[i] = blk
-            else:
+                direct[i] = alloc_data(i)
+            elif i < DIRECT_BLOCKS + INDIRECT_PER_BLOCK:
                 if ind1 == 0:
                     ind1 = self.alloc_block()
                     alloc_cnt += 1
-                ind_ptrs[i - DIRECT_BLOCKS] = blk
+                ind1_ptrs[i - DIRECT_BLOCKS] = alloc_data(i)
+            elif i < DIRECT_BLOCKS + INDIRECT_PER_BLOCK + INDIRECT2_PER_BLOCK:
+                if ind2 == 0:
+                    ind2 = self.alloc_block()
+                    alloc_cnt += 1
+                rel = i - DIRECT_BLOCKS - INDIRECT_PER_BLOCK
+                slot, off = divmod(rel, INDIRECT_PER_BLOCK)
+                if slot not in ind2_sub_ptrs:
+                    ind2_sub_ptrs[slot] = [0] * INDIRECT_PER_BLOCK
+                    ind2_sub_blk[slot] = self.alloc_block()
+                    alloc_cnt += 1
+                    ind2_ptrs[slot] = ind2_sub_blk[slot]
+                ind2_sub_ptrs[slot][off] = alloc_data(i)
+            else:
+                if ind3 == 0:
+                    ind3 = self.alloc_block()
+                    alloc_cnt += 1
+                rel = i - DIRECT_BLOCKS - INDIRECT_PER_BLOCK - INDIRECT2_PER_BLOCK
+                s3, rem = divmod(rel, INDIRECT2_PER_BLOCK)
+                s2, off = divmod(rem, INDIRECT_PER_BLOCK)
+                if s3 not in ind3_mid_blk:
+                    ind3_mid_blk[s3] = self.alloc_block()
+                    alloc_cnt += 1
+                    ind3_ptrs[s3] = ind3_mid_blk[s3]
+                    ind3_mid_ptrs[s3] = [0] * INDIRECT_PER_BLOCK
+                key = (s3, s2)
+                if key not in ind3_sub_ptrs:
+                    ind3_sub_ptrs[key] = [0] * INDIRECT_PER_BLOCK
+                    ind3_sub_blk[key] = self.alloc_block()
+                    alloc_cnt += 1
+                    ind3_mid_ptrs[s3][s2] = ind3_sub_blk[key]
+                ind3_sub_ptrs[key][off] = alloc_data(i)
+
         if ind1:
-            self.write_block(ind1, struct.pack("<512Q", *ind_ptrs))
+            self.write_block(ind1, struct.pack("<512Q", *ind1_ptrs))
+        for slot, ptrs in ind2_sub_ptrs.items():
+            self.write_block(ind2_sub_blk[slot], struct.pack("<512Q", *ptrs))
+        if ind2:
+            self.write_block(ind2, struct.pack("<512Q", *ind2_ptrs))
+        for key, ptrs in ind3_sub_ptrs.items():
+            self.write_block(ind3_sub_blk[key], struct.pack("<512Q", *ptrs))
+        for slot, ptrs in ind3_mid_ptrs.items():
+            self.write_block(ind3_mid_blk[slot], struct.pack("<512Q", *ptrs))
+        if ind3:
+            self.write_block(ind3, struct.pack("<512Q", *ind3_ptrs))
 
         fmeta = {
             "ino": file_ino, "mode": IFREG | 0o644, "uid": 0,
             "size": len(payload), "links": 1, "blocks": alloc_cnt,
             "flags": IFLAG_REG, "direct": direct, "indirect1": ind1,
+            "indirect2": ind2, "indirect3": ind3,
         }
         self.write_inode(fmeta)
         self.save()
@@ -386,9 +473,14 @@ class AinaFSImage:
             self.free_block(blk)
         if tmeta["indirect1"]:
             self.free_block(tmeta["indirect1"])
+        if tmeta["indirect2"]:
+            self.free_block(tmeta["indirect2"])
+        if tmeta["indirect3"]:
+            self.free_block(tmeta["indirect3"])
         self.write_inode({
             "ino": target_ino, "mode": 0, "uid": 0, "size": 0, "links": 0,
             "blocks": 0, "flags": 0, "direct": [0] * DIRECT_BLOCKS, "indirect1": 0,
+            "indirect2": 0, "indirect3": 0,
         })
         self.write_dir_entries(pmeta, [e for e in entries if e[0] != name])
         self.save()
