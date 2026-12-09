@@ -58,6 +58,18 @@ PREREQ_SYMTAB := $(BUILD)/symtab.$(PLATFORM).prereq.S
 LLM_ELF       := $(BUILD)/ainaos.$(PLATFORM).llm.elf
 LLM_NOSYM     := $(BUILD)/ainaos.$(PLATFORM).llm.nosym.elf
 LLM_SYMTAB    := $(BUILD)/symtab.$(PLATFORM).llm.S
+# init-as-PID-1 nested flat images (#53): gc <- svc <- init. Each level
+# embeds the next via .incbin (user/init/*_blob.S), then mkainabin wraps it.
+GC_ELF        := $(BUILD)/gc.elf
+GC_AINA       := $(BUILD)/gc.aina
+SVC_ELF       := $(BUILD)/svc.elf
+SVC_AINA      := $(BUILD)/svc.aina
+INITAPP_ELF   := $(BUILD)/init.elf
+INIT_AINA     := $(BUILD)/init.aina
+# Kernel acceptance image (#53): -DINIT_SELFTEST boots init as PID 1.
+INIT_ELF      := $(BUILD)/ainaos.$(PLATFORM).init.elf
+INIT_NOSYM    := $(BUILD)/ainaos.$(PLATFORM).init.nosym.elf
+INIT_SYMTAB   := $(BUILD)/symtab.$(PLATFORM).init.S
 # MMC fault-injection image (#103): QEMU build that links the real
 # drivers/mmc_mtk.S with -DMMC_SELFTEST (fake MMIO, scripted CRC/timeout/R1
 # errors) instead of the RAM stub. PLATFORM=qemu only.
@@ -102,7 +114,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795 -DPLATFORM_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf timer-soak log
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf timer-soak log
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -325,6 +337,45 @@ $(AFS_ELF): $(AFS_SRCS) $(LDS) $(AFS_SYMTAB)
 
 afsselfelf: $(AFS_ELF)
 
+# init-as-PID-1 nested flat images (#53): gc (grandchild) <- svc (service)
+# <- init (PID 1). Each binary embeds the next via .incbin, so SYS_EXEC from
+# EL0 hands flat_exec a complete image out of the caller's own slab.
+$(GC_ELF): user/init/gc.S user/flat.ld
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DGC_USER_BUILD -T user/flat.ld -o $@ user/init/gc.S
+
+$(GC_AINA): $(GC_ELF) $(MKAINABIN)
+	$(PYTHON) $(MKAINABIN) --elf $(GC_ELF) --out $@
+
+$(SVC_ELF): user/init/svc.S user/init/svc_blob.S user/flat.ld $(GC_AINA)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DSVC_USER_BUILD -T user/flat.ld -o $@ user/init/svc.S user/init/svc_blob.S
+
+$(SVC_AINA): $(SVC_ELF) $(MKAINABIN)
+	$(PYTHON) $(MKAINABIN) --elf $(SVC_ELF) --out $@
+
+$(INITAPP_ELF): user/init/init.S user/init/init_blob.S user/flat.ld $(SVC_AINA)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DINIT_USER_BUILD -T user/flat.ld -o $@ user/init/init.S user/init/init_blob.S
+
+$(INIT_AINA): $(INITAPP_ELF) $(MKAINABIN)
+	$(PYTHON) $(MKAINABIN) --elf $(INITAPP_ELF) --out $@
+
+# Kernel acceptance image (#53): same payload plus the embedded init image
+# (user/init/init_image.S) and -DINIT_SELFTEST, which boots init as PID 1.
+# tests/unit/test_init53.sh drives it.
+$(INIT_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(INIT_AINA)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(INIT_SYMTAB): $(INIT_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(INIT_NOSYM) --out $@
+
+$(INIT_ELF): $(PAYLOAD_SRCS) $(LDS) $(INIT_SYMTAB) $(INIT_AINA)
+	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(INIT_SYMTAB)
+
+initelf: $(INIT_ELF)
+
 timer-soak: $(SOAK_ELF)
 	bash tests/soak/timer_soak.sh $(SOAK_ELF)
 
@@ -419,6 +470,7 @@ help:
 	@echo "  make el0elf     build the EL0/syscall acceptance image (#51)"
 	@echo "  make execelf    build the flat-binary loader acceptance image (#52)"
 	@echo "  make typeaheadelf build the boot-time type-ahead test image (#100)"
+	@echo "  make initelf    build the init-as-PID-1 acceptance image (#53)"
 	@echo "  make timer-soak run the 10-minute tick-stability soak (opt-in)"
 	@echo "  make log        decode an expdb dump (EXPDB_DUMP=file, default expdb.bin)"
 	@echo "  make clean      remove build/"

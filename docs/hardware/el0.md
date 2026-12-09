@@ -16,9 +16,10 @@ This is the minimum that makes "user mode" true rather than nominal:
   it.
 - Any other EL0 exception kills the task. It never panics the kernel.
 
-It is deliberately **not** an ELF loader and there is no `fork`/`exec` yet: the
-acceptance image embeds one position-independent program and copies it into a
-fixed 2 MB slab. See "Limits" below.
+It is deliberately **not** an ELF loader yet: the kernel creates the process
+and copies a position-independent program into a fixed 2 MB slab. Spawning
+from EL0 exists since #53 (`SYS_EXEC`, #16, backed by the #52 flat loader);
+see `docs/hardware/init.md`. See "Limits" below.
 
 ## Address space
 
@@ -151,8 +152,20 @@ negative errno (not a separate status register).
 | 6 | `sleep` | `x0` = milliseconds | 0 |
 | 7 | `getpid` | — | task id (> 0) |
 | 8 | `time` | — | monotonic ns since boot |
+| 9 | `fb_info` | `x0` = out `{va,w,h,stride,fmt}` | 0, or `-ENODEV`/`-EFAULT` |
+| 10 | `fb_flush` | — | 0 |
+| 11 | `input_read` | `x0` = nonblock | byte (0..255) or `-EAGAIN` |
+| 12 | `ipc_send` | `x0` = dst pid, `x1` = buf, `x2` = len | bytes sent, or `-errno` |
+| 13 | `ipc_recv` | `x0` = src-out or 0, `x1` = buf, `x2` = maxlen, `x3` = nonblock | bytes, or `-errno` |
+| 14 | `shm_map` | `x0` = region id, `x1` = size | user VA, or `-EINVAL` |
+| 15 | `wait` | `x0` = pid or -1, `x1` = status-out or 0 | reaped pid, or `-ECHILD` (#53) |
+| 16 | `exec` | `x0` = image, `x1` = len, `x2` = argv0 or 0 | child pid, or `-errno` (#53) |
+| 17 | `kill` | `x0` = pid | 0, or `-ESRCH`/`-EPERM`/`-EINVAL` (#53) |
+| 18 | `mount` | (reserved) | `-ENODEV` until the AINA-FS syscall surface lands (#53) |
 
-Error numbers currently used: `EBADF = -9`, `EFAULT = -14`, `ENOSYS = -38`.
+Error numbers currently used: `EPERM = -1`, `ESRCH = -3`, `EBADF = -9`,
+`ECHILD = -10`, `EAGAIN = -11`, `EFAULT = -14`, `ENODEV = -19`, `EINVAL = -22`,
+`ENOSYS = -38`.
 `write` to fd 1 or 2 goes to the UART and keeps the legacy NUL-terminated stop
 so the shell's string helpers behave as before.
 
@@ -213,4 +226,5 @@ exception or kernel panic.
 - `boot/vectors.S` — slots 8/9
 - `user/el0test.S` — the acceptance program
 - `docs/hardware/flat-bin.md` — the flat executable format and loader (#52)
+- `docs/hardware/init.md` — init as PID 1, supervision syscalls 15–18 (#53)
 - `PLAN.md` §3.5 (memory map), §3.6 (syscall ABI)

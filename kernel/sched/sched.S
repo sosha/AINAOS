@@ -25,6 +25,10 @@
 //   +140 : state (4)   // 0=UNUSED 1=RUNNING 2=READY 3=IDLE 4=EXITED 5=SLEEPING
 //   +144 : stack_top (8)
 //   +152 : wake_ns (8)   // absolute timer_uptime_ns() deadline for a sleeper
+//   +160..+671 : NEON save area (Q0-Q31: 32 * 16 = 512 bytes)
+//   +672 : fpsr (4)   +676 : fpcr (4)
+//   +680 : ppid (4)   // parent task id, 0 = none/kernel (issue #53)
+//   +684 : exstat (4) // exit status recorded at task_exit; valid while EXITED
 
 .equ MAX_TASKS, 8
 
@@ -43,6 +47,8 @@
 .equ TCB_Q0,      160
 .equ TCB_FPSR,    672
 .equ TCB_FPCR,    676
+.equ TCB_PPID,    680
+.equ TCB_EXSTAT,  684
 .equ TCB_SIZE,    688
 
 .macro SAVE_NEON base
@@ -380,11 +386,16 @@ task_create:
     str x6, [x5, #TCB_TTBR0]
     // TPIDR = 0.
     str xzr, [x5, #TCB_TPIDR]
-    // task_id, state = READY, stack_base.
+    // task_id, state = READY, stack_base, ppid = creator (#53), exstat = 0.
     str w3, [x5, #TCB_TASK_ID]
     mov w6, #ST_READY
     str w6, [x5, #TCB_STATE]
     str x20, [x5, #TCB_STACK]
+    adrp x6, g_current_task
+    add x6, x6, :lo12:g_current_task
+    ldr w6, [x6]
+    str w6, [x5, #TCB_PPID]
+    str wzr, [x5, #TCB_EXSTAT]
 
     // task_count++.
     adrp x6, g_task_count
@@ -473,6 +484,14 @@ user_slot_found:
     str w22, [x24, #TCB_TASK_ID]
     mov w9, #ST_READY
     str w9, [x24, #TCB_STATE]
+    // ppid = creator task (#53): boot-time creates run as task 0, SYS_EXEC
+    // children inherit the caller (init = PID 1) as parent. exstat starts 0;
+    // sched_alloc_slot already zeroed +160..688, this store keeps it explicit.
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    ldr w9, [x9]
+    str w9, [x24, #TCB_PPID]
+    str wzr, [x24, #TCB_EXSTAT]
 
     adrp x9, g_task_count
     add x9, x9, :lo12:g_task_count
@@ -512,18 +531,30 @@ user_trampoline:
 
 
 // ------------------------------------------------------------
-// task_exit(task_id=x0) — mark EXITED and decrement g_task_count (#112).
+// task_exit(task_id=x0, exit_code=x1 in w1) — mark EXITED, record the exit
+// status, decrement g_task_count (#112), and reparent any children to PID 1
+// (#53 orphan adoption; to ppid 0 if PID 1 itself exits, leaving them
+// kernel-owned). The slot stays EXITED — visible in `tasks` and reapable via
+// task_reap — until the parent waits for it (or sched_alloc_slot reclaims it).
 // ------------------------------------------------------------
 .global task_exit
 .type task_exit, @function
 task_exit:
-    cbz x0, 1f
-    cmp x0, #MAX_TASKS
+    mov x20, x0                      // x20 = task id
+    mov x21, x1                      // x21 = exit code (low 32 bits kept)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    mov x19, x20                     // x19 = task id (survives bl below)
+    mov x22, x21                     // x22 = exit code
+    cbz x19, 1f
+    cmp x19, #MAX_TASKS
     b.ge 1f
     adrp x1, g_tcb_array
     add x1, x1, :lo12:g_tcb_array
     mov x2, #TCB_SIZE
-    mul x3, x0, x2
+    mul x3, x19, x2
     add x1, x1, x3
     ldr w4, [x1, #TCB_STATE]
     cbz w4, 1f
@@ -531,6 +562,36 @@ task_exit:
     b.eq 1f
     mov w3, #ST_EXITED
     str w3, [x1, #TCB_STATE]
+    str w22, [x1, #TCB_EXSTAT]       // exit status for task_reap/SYS_WAIT
+    // Reparent children of the exiting task to PID 1 (#53): walk the table
+    // and retarget every live slot whose ppid == x19. PID 1's own children
+    // go to ppid 0 (kernel-owned) since there is no supervisor above PID 1.
+    mov w5, #1                       // new ppid
+    cmp x19, #1
+    b.ne 2f
+    mov w5, #0
+2:
+    adrp x6, g_tcb_array
+    add x6, x6, :lo12:g_tcb_array
+    mov x7, #0                       // index
+3:
+    cmp x7, #MAX_TASKS
+    b.ge 4f
+    cmp x7, x19
+    b.eq 31f                         // never reparent the exiting task itself
+    mov x8, #TCB_SIZE
+    mul x8, x7, x8
+    add x8, x6, x8
+    ldr w9, [x8, #TCB_STATE]
+    cbz w9, 31f                      // UNUSED slot: no children to adopt
+    ldr w9, [x8, #TCB_PPID]
+    cmp w9, w19
+    b.ne 31f
+    str w5, [x8, #TCB_PPID]          // adopted by PID 1 (orphan reaping, #53)
+31:
+    add x7, x7, #1
+    b 3b
+4:
     adrp x1, g_task_count
     add x1, x1, :lo12:g_task_count
     ldr w2, [x1]
@@ -539,7 +600,77 @@ task_exit:
     sub w2, w2, #1
     str w2, [x1]
 1:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
     ret
+
+
+// ------------------------------------------------------------
+// task_reap(task_id=x0) -> x0 = exit status, or -1 if not EXITED (#53).
+// Frees the slot (state -> UNUSED) so sched_alloc_slot can reuse it; the
+// parent (SYS_WAIT) owns the decision to reap. g_task_count is untouched:
+// task_exit already decremented it.
+// ------------------------------------------------------------
+.global task_reap
+.type task_reap, @function
+task_reap:
+    cbz x0, 9f
+    cmp x0, #MAX_TASKS
+    b.ge 9f
+    adrp x1, g_tcb_array
+    add x1, x1, :lo12:g_tcb_array
+    mov x2, #TCB_SIZE
+    mul x3, x0, x2
+    add x1, x1, x3
+    ldr w4, [x1, #TCB_STATE]
+    cmp w4, #ST_EXITED
+    b.ne 9f
+    ldr w0, [x1, #TCB_EXSTAT]
+    str wzr, [x1, #TCB_STATE]        // UNUSED: slot free for reuse
+    str wzr, [x1, #TCB_PPID]
+    str wzr, [x1, #TCB_EXSTAT]
+    ret
+9:
+    mov x0, #-1
+    ret
+.size task_reap, . - task_reap
+
+
+// ------------------------------------------------------------
+// task_kill(task_id=x0) -> x0 = 0 on success, -1 if no such live task (#53).
+// Marks the task EXITED with the conventional 128+SIGKILL status (137) via
+// task_exit, which also reparents its children to PID 1. Works on READY,
+// RUNNING-elsewhere and SLEEPING tasks alike (cooperative scheduler: an
+// EXITED task is simply never picked again).
+// ------------------------------------------------------------
+.global task_kill
+.type task_kill, @function
+task_kill:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    cbz x0, 9f
+    cmp x0, #MAX_TASKS
+    b.ge 9f
+    adrp x1, g_tcb_array
+    add x1, x1, :lo12:g_tcb_array
+    mov x2, #TCB_SIZE
+    mul x3, x0, x2
+    add x1, x1, x3
+    ldr w4, [x1, #TCB_STATE]
+    cbz w4, 9f
+    cmp w4, #ST_EXITED
+    b.eq 9f
+    mov x1, #137                     // 128 + SIGKILL(9)
+    bl task_exit
+    mov x0, #0
+    ldp x29, x30, [sp], #16
+    ret
+9:
+    mov x0, #-1
+    ldp x29, x30, [sp], #16
+    ret
+.size task_kill, . - task_kill
 
 
 // ------------------------------------------------------------

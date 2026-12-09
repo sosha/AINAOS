@@ -48,6 +48,7 @@ reap_loop:
     bl task_create_user
     cmn x0, #1
     b.eq reap_fail
+    mov x1, #0                       // exit code (#53)
     bl task_exit
     subs w19, w19, #1
     b.ne reap_loop

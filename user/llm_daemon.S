@@ -587,6 +587,7 @@ st_done:
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
     ldr x0, [x9]
+    mov x1, #0                       // exit code (#53)
     bl task_exit
 1:
     bl task_yield

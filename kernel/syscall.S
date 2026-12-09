@@ -28,6 +28,10 @@
 //  12: ipc_send   (x0 = dst_pid, x1 = buf, x2 = len) -> bytes / -errno
 //  13: ipc_recv   (x0 = out_src_pid_or_0, x1 = buf, x2 = maxlen, x3 = nonblock) -> len / -errno
 //  14: shm_map    (x0 = region_id, x1 = size_bytes) -> VA / -EINVAL
+//  15: wait       (x0 = pid or -1, x1 = status_ptr_or_0) -> reaped pid / -ECHILD  (#53)
+//  16: exec       (x0 = image, x1 = len, x2 = argv0_or_0) -> child pid / -errno   (#53)
+//  17: kill       (x0 = pid) -> 0 / -ESRCH / -EPERM                                 (#53)
+//  18: mount      (reserved) -> -ENODEV until the AINA-FS syscall surface lands     (#53)
 
 // System call numbers (must match PLAN.md §3.6 and docs/hardware/el0.md)
 .equ SYS_EXIT,       0
@@ -45,7 +49,14 @@
 .equ SYS_IPC_SEND,   12
 .equ SYS_IPC_RECV,   13
 .equ SYS_SHM_MAP,    14
+.equ SYS_WAIT,       15
+.equ SYS_EXEC,       16
+.equ SYS_KILL,       17
+.equ SYS_MOUNT,      18
 
+.equ EPERM,   -1
+.equ ESRCH,   -3
+.equ ECHILD,  -10
 .equ EBADF,  -9
 .equ EAGAIN, -11
 .equ EFAULT, -14
@@ -58,8 +69,12 @@
 .equ IPC_MSG_MAX,    128
 .equ IPC_SLOT_SIZE,  136             // src_pid(4), len(4), data[128]
 
-// TCB state values (from kernel/sched/sched.S)
+// TCB state values and offsets (from kernel/sched/sched.S, issue #53)
+.equ ST_UNUSED, 0
 .equ ST_EXITED, 4
+.equ TCB_STATE, 140
+.equ TCB_PPID,  680
+.equ TCB_SIZE,  688
 
 // User virtual window (see kernel/mm/mmu.S).
 .equ USER_VA_BASE, 0x0000004000000000
@@ -119,15 +134,25 @@ syscall_dispatch:
     b.eq sys_ipc_recv
     cmp x8, #SYS_SHM_MAP
     b.eq sys_shm_map
+    cmp x8, #SYS_WAIT
+    b.eq sys_wait
+    cmp x8, #SYS_EXEC
+    b.eq sys_exec
+    cmp x8, #SYS_KILL
+    b.eq sys_kill
+    cmp x8, #SYS_MOUNT
+    b.eq sys_mount
 
     mov x0, #ENOSYS
     b sys_return
 
 // exit(x0 = exit code) — mark the current task EXITED and yield away.
 sys_exit:
+    mov x19, x0                      // user exit code
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
     ldr x0, [x9]
+    mov x1, x19                      // task_exit(id=x0, code=x1) (#53)
     bl task_exit
     bl task_yield
     b .                              // an EXITED task is never resumed
@@ -433,12 +458,210 @@ sys_shm_map:
     cbz x0, sys_inval
     b sys_return
 
+// wait(pid=x0 (-1 = any child), status_ptr=x1 or 0) -> reaped pid / -errno (#53)
+// Blocks (yield loop, like sys_read) until a matching child is EXITED, then
+// reaps it via task_reap and optionally stores its exit status as a 32-bit
+// int at *status_ptr. -ECHILD when pid is not (or is no longer) our child,
+// or -1 with no children at all. Orphans adopted by PID 1 have ppid = 1, so
+// init's wait(-1) reaps them too (issue #53 acceptance: no orphan buildup).
+sys_wait:
+    mov x19, x1                      // status_ptr
+    mov x22, x0                      // wanted pid
+    cbz x19, 1f
+    mov x0, x19
+    mov x1, #4
+    bl user_range_ok
+    cbnz x0, sys_return              // -EFAULT
+1:
+    adrp x20, g_current_task
+    add x20, x20, :lo12:g_current_task
+    ldr x20, [x20]                   // x20 = current pid (the parent)
+    cmn x22, #1
+    b.eq wait_loop                   // -1: any child
+    cmp x22, #1
+    b.lt sys_inval                   // pid 0 / other negatives: -EINVAL
+    cmp x22, #MAX_TASKS
+    b.ge sys_inval
+    // Specific pid: must currently be our child.
+    adrp x23, g_tcb_array
+    add x23, x23, :lo12:g_tcb_array
+    mov x9, #TCB_SIZE
+    mul x9, x22, x9
+    add x23, x23, x9                 // x23 = target TCB
+    ldr w9, [x23, #TCB_STATE]
+    cbz w9, sys_echild               // UNUSED: not a (live) child
+    ldr w9, [x23, #TCB_PPID]
+    cmp w9, w20
+    b.ne sys_echild                  // not our child
+wait_loop:
+    cmn x22, #1
+    b.eq wait_any_scan
+    // Specific pid: EXITED yet?
+    adrp x23, g_tcb_array
+    add x23, x23, :lo12:g_tcb_array
+    mov x9, #TCB_SIZE
+    mul x9, x22, x9
+    add x23, x23, x9
+    ldr w9, [x23, #TCB_STATE]
+    cmp w9, #ST_EXITED
+    b.eq wait_reap                   // x22 = pid to reap
+    cbz w9, sys_echild               // slot reclaimed underneath us
+    bl task_yield
+    b wait_loop
+wait_any_scan:
+    // x24 = first EXITED child found (0 = none), x21 = any-child flag.
+    mov x24, #0
+    mov x21, #0
+    adrp x23, g_tcb_array
+    add x23, x23, :lo12:g_tcb_array
+    mov x9, #0                       // i
+1:
+    cmp x9, #MAX_TASKS
+    b.ge 3f
+    mov x10, #TCB_SIZE
+    mul x11, x9, x10
+    add x11, x23, x11
+    ldr w12, [x11, #TCB_STATE]
+    cbz w12, 2f                      // UNUSED
+    ldr w13, [x11, #TCB_PPID]
+    cmp w13, w20
+    b.ne 2f                          // not our child
+    mov x21, #1                      // has a child
+    cmp w12, #ST_EXITED
+    b.ne 2f
+    cbnz x24, 2f                     // first EXITED child wins
+    mov x24, x9
+2:
+    add x9, x9, #1
+    b 1b
+3:
+    cbnz x24, wait_reap_any
+    cbz x21, sys_echild              // no children at all
+    bl task_yield
+    b wait_any_scan
+wait_reap_any:
+    mov x22, x24                     // pid to reap
+wait_reap:
+    mov x0, x22
+    bl task_reap                     // x0 = exit status
+    mov x23, x0
+    cbz x19, 1f
+    str w23, [x19]                   // *status_ptr = exit status
+1:
+    mov x0, x22                      // return the reaped pid
+    b sys_return
+
+// exec(image=x0, len=x1, argv0=x2 or 0) -> child pid / -errno (#53)
+// Validates the user image (and argv0 string) before handing the pointers to
+// flat_exec: the syscall runs on the caller's TTBR0, so user VAs are directly
+// readable at EL1, and flat_exec only dereferences them after these checks.
+// Kernel stack is auto-allocated by task_create_user (x2 = 0); the child's
+// ppid is set to the caller there, which is what makes init (PID 1) the
+// parent of everything it spawns.
+sys_exec:
+    mov x19, x0                      // image
+    mov x20, x1                      // len
+    mov x21, x2                      // argv0
+    mov x0, x19
+    mov x1, x20
+    bl user_range_ok
+    cbnz x0, sys_return              // -EFAULT
+    cbz x21, 3f
+    // argv0: validate [ptr, NUL) byte-wise (1-byte ranges), capped at 256
+    // bytes, so a string straddling the window end fails with -EFAULT
+    // instead of faulting the kernel on a direct load.
+    mov x22, #0                      // i
+1:
+    cmp x22, #256
+    b.hs 2f                          // no NUL within 256 bytes
+    mov x0, x21
+    add x0, x0, x22
+    mov x1, #1
+    bl user_range_ok
+    cbnz x0, sys_return              // -EFAULT
+    ldrb w9, [x21, x22]
+    cbz w9, 3f                       // NUL found: fully inside the window
+    add x22, x22, #1
+    b 1b
+2:
+    mov x0, #EINVAL
+    b sys_return
+3:
+    mov x0, x19
+    mov x1, x20
+    mov x2, #0                       // auto-allocated kernel stack
+    mov x3, x21
+    bl flat_exec
+    b sys_return                     // pid > 0, or a negative errno from flat_exec
+
+// kill(pid=x0) -> 0 / -ESRCH / -EPERM / -EINVAL (#53)
+// Only the parent (or PID 1, or the task itself) may kill. Self-kill behaves
+// like exit(137) and never returns; killing others goes through task_kill
+// (status 137) so the dying task's children are reparented to PID 1.
+sys_kill:
+    mov x19, x0                      // target pid
+    cmp x19, #1
+    b.lt sys_inval                   // 0 / negatives (no process groups yet)
+    cmp x19, #MAX_TASKS
+    b.ge sys_inval
+    adrp x20, g_current_task
+    add x20, x20, :lo12:g_current_task
+    ldr x20, [x20]                   // x20 = current pid
+    cmp x19, x20
+    b.ne 1f
+    mov x0, x19
+    mov x1, #137                     // self-kill == exit(137)
+    bl task_exit
+    bl task_yield
+    b .                              // unreachable: an EXITED task is not run
+1:
+    adrp x21, g_tcb_array
+    add x21, x21, :lo12:g_tcb_array
+    mov x9, #TCB_SIZE
+    mul x9, x19, x9
+    add x21, x21, x9
+    ldr w9, [x21, #TCB_STATE]
+    cbz w9, sys_esrch                // UNUSED
+    cmp w9, #ST_EXITED
+    b.eq sys_esrch                   // already a zombie: nothing to kill
+    cmp x20, #1
+    b.eq 2f                          // PID 1 supervises everything
+    ldr w9, [x21, #TCB_PPID]
+    cmp w9, w20
+    b.ne sys_eperm
+2:
+    mov x0, x19
+    bl task_kill                     // 0 ok / -1 vanished under us
+    cmn x0, #1
+    b.ne sys_return                  // 0
+    mov x0, #ESRCH
+    b sys_return
+
+// mount(...) -> -ENODEV (#53): reserved number. The AINA-FS syscall surface
+// (mount/open/read/write) lands with the FS slice; init probes this at
+// startup so its log reports the FS state honestly on every boot.
+sys_mount:
+    mov x0, #ENODEV
+    b sys_return
+
 sys_again:
     mov x0, #EAGAIN
     b sys_return
 
 sys_inval:
     mov x0, #EINVAL
+    b sys_return
+
+sys_esrch:
+    mov x0, #ESRCH
+    b sys_return
+
+sys_eperm:
+    mov x0, #EPERM
+    b sys_return
+
+sys_echild:
+    mov x0, #ECHILD
     b sys_return
 
 sys_bad_fd:

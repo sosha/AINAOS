@@ -313,6 +313,16 @@ bl sched_init
     b exec_idle
 #endif
 
+#ifdef INIT_SELFTEST
+    // init-as-PID-1 acceptance (#53): launch the embedded EL0 init as task
+    // 1 (verified inside init_selftest_setup), then idle-yield so the
+    // supervisor loop can spawn, wait on and restart its services.
+    msr daifclr, #2
+    bl init_selftest_setup
+    bl task_yield
+    b init_idle
+#endif
+
 #ifdef IRQ_SELFTEST
     // Unknown/spurious IRQ acceptance (#22): mask the timer, inject an SGI
     // (INTID 0, not handled by the dispatcher), and confirm exactly one
@@ -442,6 +452,14 @@ exec_idle:
     bl task_yield
     wfi
     b exec_idle
+#endif
+
+#ifdef INIT_SELFTEST
+// Idle loop for the init test: keep yielding so PID 1 can run and wake.
+init_idle:
+    bl task_yield
+    wfi
+    b init_idle
 #endif
 
 .section .rodata
@@ -852,6 +870,7 @@ stress_finish:
 
 stress_exit:
     ldr x0, [sp, #0]
+    mov x1, #0                       // exit code (#53)
     bl task_exit
 3:
     bl task_yield
