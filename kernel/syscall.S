@@ -32,6 +32,7 @@
 //  16: exec       (x0 = image, x1 = len, x2 = argv0_or_0) -> child pid / -errno   (#53)
 //  17: kill       (x0 = pid) -> 0 / -ESRCH / -EPERM                                 (#53)
 //  18: mount      (reserved) -> -ENODEV until the AINA-FS syscall surface lands     (#53)
+//  19: aina_mount () -> 0 / -errno  (mount AINA-FS from "cache" partition)          (#53)
 
 // System call numbers (must match PLAN.md §3.6 and docs/hardware/el0.md)
 .equ SYS_EXIT,       0
@@ -53,6 +54,7 @@
 .equ SYS_EXEC,       16
 .equ SYS_KILL,       17
 .equ SYS_MOUNT,      18
+.equ SYS_AINA_MOUNT, 19
 
 .equ EPERM,   -1
 .equ ESRCH,   -3
@@ -142,6 +144,8 @@ syscall_dispatch:
     b.eq sys_kill
     cmp x8, #SYS_MOUNT
     b.eq sys_mount
+    cmp x8, #SYS_AINA_MOUNT
+    b.eq sys_aina_mount
 
     mov x0, #ENOSYS
     b sys_return
@@ -644,6 +648,63 @@ sys_mount:
     mov x0, #ENODEV
     b sys_return
 
+// aina_mount() -> 0 / -errno (#53 FS surface).
+// Mounts the AINA-FS filesystem from the "cache" GPT partition.
+// Only PID 1 (init) may call this. Idempotent: if already mounted, returns 0.
+// Steps: ensure MMC+GPT ready, look up partition range, call afs_mount.
+// Returns -ENODEV on non-MT6795 builds (ainafs.S not linked in QEMU).
+sys_aina_mount:
+#ifndef PLATFORM_MT6795
+    mov x0, #ENODEV
+    b sys_return
+#else
+    // Only PID 1 may mount (supervision policy).
+    adrp x19, g_current_task
+    add x19, x19, :lo12:g_current_task
+    ldr x19, [x19]                   // current pid
+    cmp x19, #1
+    b.ne sys_eperm                 // only init can mount
+
+    // Already mounted? Return success (idempotent).
+    adrp x20, g_fs_mounted
+    add x20, x20, :lo12:g_fs_mounted
+    ldr x20, [x20]
+    cbnz x20, aina_mount_ok
+
+    // Ensure MMC is initialized.
+    bl mmc_init
+    cmp x0, #0
+    b.lt sys_return                // propagate -errno from mmc_init
+
+    // Ensure GPT is parsed.
+    bl gpt_init
+    cmp x0, #0
+    b.lt sys_return                // propagate -errno from gpt_init
+
+    // Look up "cache" partition (AINA-FS lives here on MT6795).
+    adr x0, aina_part_cache
+    mov x1, #5                     // strlen("cache")
+    bl gpt_partition_range
+    cmp x0, #0
+    b.lt sys_return                // ENOENT/EINVAL from GPT layer
+    mov x19, x0                    // first_lba (sectors)
+    mov x20, x1                    // last_lba (sectors, inclusive)
+
+    // Compute block count in sectors for afs_mount's second arg.
+    sub x21, x20, x19
+    add x21, x21, #1               // block_count = last - first + 1
+
+    // Mount AINA-FS: afs_mount(partition_lba_sectors, partition_blocks_unused)
+    mov x0, x19
+    mov x1, x21
+    bl afs_mount
+    b sys_return                   // 0 on success, -EINVAL/-EIO on failure
+
+aina_mount_ok:
+    mov x0, #0
+    b sys_return
+#endif
+
 sys_again:
     mov x0, #EAGAIN
     b sys_return
@@ -807,3 +868,7 @@ ctu_done:
     ldp x29, x30, [sp], #16
     ret
 .size copy_to_user, . - copy_to_user
+
+.section .rodata
+aina_part_cache:
+    .asciz "cache"

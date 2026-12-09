@@ -4,10 +4,9 @@ Status: implemented in `fs/ainafs/ainafs.S` (issue #34). The full write
 path — create, write/read with direct + single/double/triple-indirect
 allocation, unlink (tree free), rename — is complete and covered by the
 QEMU RAM-stub self-test (`tests/unit/test_ainafs_write.sh`, cases 0–10).
+SYS_AINA_MOUNT (19, #53) mounts the "cache" partition from EL0 init.
 On-device eMMC mount/write/reboot-persistence proof on MT6795 hardware is
-still pending. No production boot path calls `afs_mount` yet, and there is
-no FS syscall surface (`SYS_MOUNT` is a `-ENODEV` stub — see
-[Integration status](#integration-status-and-limitations)).
+still pending. See [Integration status](#integration-status-and-limitations).
 
 ## Design goals
 
@@ -232,13 +231,14 @@ is created and metadata blocks are marked used in the bitmap.
   verifies the symbols (`afs_read_fs_block`, `afs_write_fs_block`,
   `afs_alloc_block`, `afs_free_block`) are present in the MT6795 ELF.
 - **No boot-time mount:** nothing in production boot calls `afs_mount`
-  (only `afs_write_selftest` does). The GPT parser (`kernel/gpt.S`)
-  exists, but there is no partition→mount wiring yet.
-- **No syscall surface:** EL0 processes cannot reach AINA-FS.
-  `SYS_MOUNT` (18) returns `-ENODEV`; there are no open/read/write FS
-  syscalls. PID 1 (`user/init`, #53) therefore cannot mount a real
-  filesystem or read `/init.conf` yet — that is the planned #53 next
-  slice.
+  directly (only `afs_write_selftest` does, plus the `SYS_AINA_MOUNT`
+  syscall path below). The GPT parser (`kernel/gpt.S`) exists and is used
+  by the mount syscall.
+- **FS syscall surface (partial):** `SYS_AINA_MOUNT` (19) mounts AINA-FS
+  from the "cache" partition (PID 1 only, idempotent). `SYS_MOUNT` (18)
+  remains a `-ENODEV` stub. Open/read/write FS syscalls are not yet
+  implemented — PID 1 (`user/init`, #53) can mount but cannot yet read
+  `/init.conf`.
 - **Directories** are limited to 12 direct blocks (48 KiB of entries);
   entry scans stop at the first empty slot.
 - **Sparse reads** fail with `-EIO` instead of returning zeroes.
@@ -283,8 +283,10 @@ on-device success is claimed yet.
 - [x] `afs_unlink` / `afs_rename` / `afs_free_inode_blocks`
 - [x] CRC32 superblock validation
 - [x] `tools/mkfs_aina.py` host tool (+ `tools/ainafs.py`, #107)
-- [ ] Boot-time GPT partition detection → `afs_mount` (cache/userdata);
-      implement `SYS_MOUNT` + FS syscall surface with the #53 next slice
+- [x] `SYS_AINA_MOUNT` (19): EL0 mount from "cache" partition (#53)
+- [ ] Boot-time GPT partition detection → `afs_mount` (cache/userdata) in
+      production boot path (currently only via syscall)
+- [ ] FS open/read/write syscalls so init can read `/init.conf` (#53 next slice)
 - [ ] On-device MT6795 eMMC mount/write/reboot-persistence proof
 - [ ] Directory indirect growth beyond 12 direct blocks; sparse-read
       zero-fill; real timestamps

@@ -4,11 +4,12 @@
 //
 //   1. probes the AINA-FS mount syscall (18) — reserved number, currently
 //      -ENODEV until the FS syscall surface lands with the AINA-FS slice;
-//   2. spawns the svc service (embedded flat image, SYS_EXEC 16), which
+//   2. mounts AINA-FS via SYS_AINA_MOUNT (19) from the "cache" partition;
+//   3. spawns the svc service (embedded flat image, SYS_EXEC 16), which
 //      init supervises for the whole boot: whenever the service exits —
 //      cleanly, by fault (139) or by kill (137) — init reaps it via
 //      SYS_WAIT (15), logs the status and restarts it;
-//   3. reaps orphaned grandchildren adopted by PID 1 (kernel reparenting,
+//   4. reaps orphaned grandchildren adopted by PID 1 (kernel reparenting,
 //      sched.S task_exit): svc spawns gc and exits, gc's ppid becomes 1,
 //      and init's wait(-1) collects it — orphans never accumulate.
 //
@@ -58,6 +59,18 @@ _start:
     adr x0, msg_mount_deferred
     bl u_print
 3:
+    // AINA-FS mount: SYS_AINA_MOUNT (19) mounts the cache partition (#53).
+    mov x8, #19
+    svc #0
+    cmp x0, #0
+    b.lt 6f
+    adr x0, msg_aina_ok
+    bl u_print
+    b 7f
+6:
+    adr x0, msg_aina_fail
+    bl u_print
+7:
     // Service table, entry 1: svc-a.
     adr x0, argv0_svc_a
     bl init_spawn_svc
@@ -326,6 +339,10 @@ msg_mount_ok:
     .asciz "INIT: mount ok\r\n"
 msg_mount_deferred:
     .asciz "INIT: mount deferred (ENODEV: AINA-FS syscall surface pending)\r\n"
+msg_aina_ok:
+    .asciz "INIT: AINA-FS mounted (cache partition)\r\n"
+msg_aina_fail:
+    .asciz "INIT: AINA-FS mount failed\r\n"
 msg_init_spawn:
     .asciz "INIT: spawned svc pid="
 msg_init_spawn_fail:
