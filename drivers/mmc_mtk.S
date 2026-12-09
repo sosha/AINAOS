@@ -1,139 +1,118 @@
 // drivers/mmc_mtk.S — eMMC (MSDC0) driver for MT6795.
-// 
-// Register map (MSDC0 base = 0x11230000, 64 KiB; per stock DTB reg=<0x11230000 0x10000>):
-// Source: Linux kernel drivers/mmc/host/mtk-mmc/sd.h, mtk_mmc.h (MT6795 compatible)
-// and MT6795 datasheet section "MSDC". The layout is common across MT65xx/MT67xx.
 //
-// 0x000   MSDC_CFG          Config register
-// 0x004   MSDC_IOCON        IO configuration
-// 0x008   MSDC_PS           Power save
-// 0x00C   MSDC_INT          Interrupt status
+// Register map (MSDC0 base = 0x11230000, 64 KiB; per stock DTB
+// reg=<0x11230000 0x10000>). Source: MT6795 vendor kernel
+// drivers/misc/mediatek/mmc-host/mt6795/mt_sd.h and sd.c (MediaTek
+// Helio X10 tree, cross-checked against the Xiaomi Hermes MT6795
+// tree — identical offsets). NOTE: this is the NEWER MSDC generation
+// (SDC_* at 0x30.., PATCH_BIT0 at 0xB0, MSDC_CFG clock fields,
+// command/data events in MSDC_INT). An earlier version of this
+// driver used the legacy MT6572-generation map (SDC at 0x20,
+// RST=bit7, PIO=bit6, PATCH_BIT at 0x60); on MT6795 silicon every
+// command write landed on a reserved offset and the clock divider
+// was never programmed, so CMD0 always timed out — that was the
+// #108 root cause (the MSDC clock mux itself is in TOPCKGEN/CKSYS,
+// see mmc_init).
+//
+// 0x000   MSDC_CFG          Config (clock div/mode, RST, PIO)
+// 0x004   MSDC_IOCON        IO configuration (DDLSEL etc.)
+// 0x008   MSDC_PS           Pin status (CMD/DAT levels, card detect)
+// 0x00C   MSDC_INT          Interrupt status (W1C event latches)
 // 0x010   MSDC_INTEN        Interrupt enable
-// 0x014   MSDC_FIFOCS       FIFO control/status
-// 0x018   MSDC_TXDATA       TX data port
-// 0x01C   MSDC_RXDATA       RX data port
-// 0x020   SDC_CFG           SD config
-// 0x024   SDC_CMD           SD command
-// 0x028   SDC_ARG           SD argument
-// 0x02C   SDC_STS           SD status
-// 0x030   SDC_RESP0         Response 0
-// 0x034   SDC_RESP1         Response 1
-// 0x038   SDC_RESP2         Response 2
-// 0x03C   SDC_RESP3         Response 3
-// 0x040   SDC_BLK_NUM       Block count
-// 0x044   SDC_CSTS          Card status
-// 0x048   SDC_CSTS_EN       Card status enable
-// 0x04C   MSDC_DMA_CFG      DMA config
-// 0x050   MSDC_DMA_SA       DMA start address
-// 0x054   MSDC_DMA_CA       DMA current address
-// 0x058   MSDC_DMA_CTRL     DMA control
-// 0x05C   MSDC_DMA_LEN      DMA length
-// 0x060   MSDC_PATCH_BIT    Patch bit (MT6572+)
-// 0x064   MSDC_DAT_RDDLY    Data read delay
-// 0x068   MSDC_DAT_WRDLY    Data write delay
-// 0x070   MSDC_PAD_TUNE     Pad tune
-// 0x074   MSDC_DAT_RDDLY1   Data read delay 1
-// 0x078   MSDC_DAT_RDDLY2   Data read delay 2
-// 0x080   MSDC_HW_DBG       HW debug
-// 0x084   MSDC_VERSION      Version register
-// 0x088   MSDC_ECO_VER      ECO version
-// 0x0F0   MSDC_PAD_TUNE0    Pad tune 0 (MT6795+)
-// 0x0F4   MSDC_PAD_TUNE1    Pad tune 1
-// 0x0FC   MSDC_DAT_RDDLY3   Data read delay 3
-// 0x100   MSDC_HS400_DLY    HS400 delay
-// 0x104   MSDC_HS400_DLY1   HS400 delay 1
+// 0x014   MSDC_FIFOCS       FIFO control/status (RX/TX counts, CLR)
+// 0x018   MSDC_TXDATA       TX data port (write)
+// 0x01C   MSDC_RXDATA       RX data port (read)
+// 0x030   SDC_CFG           SD config (DTOC, SDIO, bus width)
+// 0x034   SDC_CMD           SD command (rawcmd, see below)
+// 0x038   SDC_ARG           SD argument
+// 0x03C   SDC_STS           SD status (SDCBUSY/CMDBUSY, read-only)
+// 0x040   SDC_RESP0         Response 0
+// 0x044   SDC_RESP1         Response 1
+// 0x048   SDC_RESP2         Response 2
+// 0x04C   SDC_RESP3         Response 3
+// 0x050   SDC_BLK_NUM       Block count (multi-block transfers)
+// 0x058   SDC_CSTS          Card status
+// 0x05C   SDC_CSTS_EN       Card status enable
+// 0x060   SDC_DCRC_STS      Data CRC status
+// 0x080   SDC_ACMD_RESP     Auto-command response
+// 0x090   MSDC_DMA_SA       DMA start address
+// 0x098   MSDC_DMA_CTRL     DMA control
+// 0x09C   MSDC_DMA_CFG      DMA config
+// 0x0B0   MSDC_PATCH_BIT0   Patch bit 0
+// 0x0B4   MSDC_PATCH_BIT1   Patch bit 1
+// 0x0EC   MSDC_PAD_TUNE     Pad tune
+// 0x0F0   MSDC_DAT_RDDLY0   Data read delay 0
 //
-// SDC_CMD bits:
-//   [13:8]  CMD_IDX      command index
-//   [7]     CMD_RESP     response type (0=no response, 1=R1/R1b/R3/R5/R6/R7, 2=R2, 3=R4)
-//   [6]     CMD_LONG     long response (R2)
-//   [5]     CMD_WDAT     with data
-//   [4]     CMD_RW       read(1)/write(0)
-//   [3]     CMD_STOP     stop at block gap
-//   [2]     CMD_GOIRQ    go IRQ mode
-//   [1]     CMD_BLK      block mode (1=block, 0=byte)
-//   [0]     CMD_ACT      start command
+// SDC_CMD (rawcmd, per vendor msdc_command_start):
+//   [5:0]   OPCODE       command index
+//   [9:7]   RSPTYP       response type (0=none, 1=R1/R5/R6/R7,
+//                        2=R2, 3=R3, 4=R4, 7=R1b)
+//   [12:11] DTYP         data type (0=none, 1=single block, 2=multi)
+//   [13]    RW           1=write data follows, 0=read/none
+//   [14]    STOP         stop transmission (CMD12)
+//   [15]    GOIRQ        go IRQ state
+//   [30]    VOLSW        voltage switch (unused here)
+//   [29:28] AUTO         autocmd23/autocmd12 (unused: explicit CMD12)
+//   [27:16] BLKSZ        block size (512; cleared for CMD12)
+// Writing SDC_CMD starts the command (no separate ACT bit); SDC_ARG
+// must be written first. The controller is busy (SDC_STS.SDCBUSY)
+// until the command completes.
 //
 // MSDC_CFG bits:
-//   [15]    CKPDN        clock power down
-//   [14]    CKSTB        clock stable
-//   [13]    START_BIT    start bit check (CRC)
-//   [12]    DTOC         data timeout counter
-//   [11:8]  SDIO         SDIO mode
-//   [7]     RST          software reset
-//   [6]     PIO          PIO mode (1=PIO, 0=DMA)
-//   [5:3]   BLEN         burst length
-//   [2]     RW_STOP      stop at block gap
-//   [1]     ATOC         async timeout counter
-//   [0]     FIFORDDIS    FIFO read disable
+//   [0]     MODE         1=SD/MMC mode
+//   [1]     CKPDN        clock power-down (1=free-running clock)
+//   [2]     RST          software reset (self-clearing)
+//   [3]     PIO          PIO mode (1=PIO, 0=DMA)
+//   [4]     CKDRVEN      clock drive enable
+//   [5]     BV18SDT      1.8 V selected
+//   [6]     BV18PSS      1.8 V present (read-only)
+//   [7]     CKSTB        clock stable (read-only)
+//   [15:8]  CKDIV        clock divider (mode 0: sclk=(src/4)/CKDIV)
+//   [17:16] CKMOD        clock mode (W1C: 0=divisor, 1=direct,
+//                        2=DDR+div, 3=HS400)
+//   [18]    HS400        HS400 mode bit
+//   [20:19] START_BIT    start bit check
+//   [21]    SCLK_STOP_DDR stop clock in DDR
 //
-// MSDC_IOCON bits (pin pull/reset):
-//   [15:12] R_D_SMPL     read data sample edge
-//   [11:8]  R_D_DLY      read data delay
-//   [7]     RST_DAT      reset DAT line
-//   [6]     RST_CMD      reset CMD line
-//   [5]     RST_DAT_L    reset DAT low
-//   [4]     RST_CMD_L    reset CMD low
-//   [3]     PU_DAT       pull-up DAT
-//   [2]     PU_CMD       pull-up CMD
-//   [1]     PU_DAT1      pull-up DAT[1]
-//   [0]     PU_DAT0      pull-up DAT[0]
+// MSDC_IOCON bits (only DDLSEL used here):
+//   [3]     DDLSEL       data delay line select (=1 after probe reset)
 //
-// MSDC_PATCH_BIT (MT6572+):
-//   [31]    WR_RD_SWAP   write/read swap
-//   [30]    STOP_DLY_SEL stop delay select
-//   [29]    CMDF_REG     command register
-//   [28]    RD_DAT_SEL   read data select
-//   [27]    INT_DAT_LATCH int data latch
-//   [26]    WR_DAT_CRC_STS wr data crc status
-//   [25]    CMDF_RESP    command response
-//   [24]    STOP_CLK_FIX stop clock fix
-//   [23]    GET_BUSY_MAIN get busy main
-//   [22]    RESP_CRC_CHK resp crc check
-//   [21]    CRC_STS_CHK  crc status check
-//   [20]    SINGLE_BURST single burst
-//   [19]    DATA_SYNC    data sync
-//   [18]    BUSY_CHECK   busy check
-//   [17]    SAMPLE_RISING sample rising
-//   [16]    SAMPLE_FALLING sample falling
-//   [15]    CMD_EDGE     command edge
-//   [14]    DAT_EDGE     data edge
-//   [13]    CKGEN_CK_DLY clock gen clock delay
-//   [12]    CKGEN_CK_MODE clock gen clock mode
-//   [11]    CMD_EDGE_SEL command edge select
-//   [10]    DAT_EDGE_SEL data edge select
-//   [9]     MSDC_CKGEN_SEL clock gen select
-//   [8]     MSDC_CKGEN_EN clock gen enable
-//   [7]     DEBOUNCE_EN  debounce enable
-//   [6:4]   DEBOUNCE_CNT debounce count
-//   [3]     WRDAT_CRCS_TA_CNTR wr data crcs ta counter
-//   [2]     STOP_REQ     stop request
-//   [1]     RESP_WAIT_CNT resp wait counter
-//   [0]     STOP_WAIT_CNT stop wait counter
+// MSDC_PS bits:
+//   [0]     CDEN         card detect enable (cleared: eMMC is fixed)
+//   [1]     CDSTS        card detect status
+//   [23:16] DAT          DAT pin levels (bit16 = DAT0)
+//   [24]    CMD          CMD pin level
+//
+// MSDC_INT bits (W1C event latches; write observed bits back to clear):
+//   [3]     ACMDRDY      app command ready
+//   [4]     ACMDTMO      app command timeout
+//   [5]     ACMDCRCERR   app command CRC error
+//   [8]     CMDRDY       command/response ready
+//   [9]     CMDTMO       command timeout
+//   [10]    RSPCRCERR    response CRC error
+//   [12]    XFER_COMPL   data transfer complete
+//   [14]    DATTMO       data timeout
+//   [15]    DATCRCERR    data CRC error
 //
 // SDC_STS bits:
-//   [16]    DAT_BUSY     data busy
-//   [15]    CMD_BUSY     command busy
-//   [14]    DAT_CRC_STS  data CRC status
-//   [13]    CMD_CRC_STS  command CRC status
-//   [12]    CRC_STS      CRC status
-//   [11]    DAT_CRC      data CRC
-//   [10]    CMD_CRC      command CRC
-//   [9]     DAT_END      data end
-//   [8]     CMD_END      command end
-//   [7]     DAT_CRCERR   data CRC error
-//   [6]     CMD_CRCERR   command CRC error
-//   [5]     DAT_TOUT     data timeout
-//   [4]     CMD_TOUT     command timeout
-//   [3]     RDAT_CRCERR  read data CRC error
-//   [2]     WDAT_CRCERR  write data CRC error
-//   [1]     RCRC         read CRC
-//   [0]     WCRC         write CRC
+//   [0]     SDCBUSY      controller busy (command or data)
+//   [1]     CMDBUSY      command busy
+//   [31]    SWR_COMPL    software reset complete
 //
-// MSDC_INT bits (same as SDC_STS + FIFO):
-//   [17]    SDIO         SDIO interrupt
-//   [16]    CDSC         card detect status change
-//   [15:0]  see SDC_STS
+// SDC_CFG bits:
+//   [1]     INSWKUP      insert wakeup
+//   [17:16] BUSWIDTH     0=1-bit (used throughout: legacy SDR timing)
+//   [19]    SDIO         SDIO mode (vendor probe sets it)
+//   [20]    SDIOIDE      SDIO interrupt detect enable (cleared)
+//   [31:24] DTOC         data timeout counter (DEFAULT_DTOC=3)
+//
+// MSDC_FIFOCS bits:
+//   [7:0]   RXCNT        RX FIFO count (bytes; FIFO is 128 B/32 words)
+//   [23:16] TXCNT        TX FIFO count (bytes)
+//   [31]    CLR          FIFO clear (self-clearing)
+//
+// PATCH regs (vendor probe): PATCH_BIT1 = 0xFFFF00C9 (eMMC),
+// PATCH_BIT0 bit30 (DETWR_CRCTMO) set. PAD_TUNE = 0.
 //
 // CMD index constants:
 .equ CMD0,   0      // GO_IDLE_STATE
@@ -143,19 +122,22 @@
 .equ CMD7,   7      // SELECT/DESELECT_CARD
 .equ CMD8,   8      // SEND_IF_COND
 .equ CMD9,   9      // SEND_CSD
+.equ CMD12,  12     // STOP_TRANSMISSION
 .equ CMD13,  13     // SEND_STATUS
 .equ CMD16,  16     // SET_BLOCKLEN
 .equ CMD17,  17     // READ_SINGLE_BLOCK
 .equ CMD18,  18     // READ_MULTIPLE_BLOCK
+.equ CMD24,  24     // WRITE_BLOCK
+.equ CMD25,  25     // WRITE_MULTIPLE_BLOCK
 .equ ACMD41, 41     // SD_SEND_OP_COND
 //
-// Response types:
+// Response types (SDC_CMD RSPTYP field bits [9:7], vendor msdc_rsp[]):
 .equ RSP_NONE, 0
 .equ RSP_R1,   1
-.equ RSP_R1B,  1
+.equ RSP_R1B,  7
 .equ RSP_R2,   2
-.equ RSP_R3,   1
-.equ RSP_R4,   3
+.equ RSP_R3,   3
+.equ RSP_R4,   4
 .equ RSP_R5,   1
 .equ RSP_R6,   1
 .equ RSP_R7,   1
@@ -171,10 +153,9 @@
 // Error codes (Linux errno values, negated) — issue #103.
 // Classification decides whether mmc_read_block/mmc_write_block retry:
 //   transient (retry, max MMC_MAX_ATTEMPTS, exponential backoff):
-//     -EILSEQ     command/data CRC error (SDC_STS CMD_CRCERR/DAT_CRCERR/
-//                 RDAT_CRCERR/WDAT_CRCERR)
-//     -ETIMEDOUT  command/data timeout (SDC_STS *_TOUT or poll expiry,
-//                 CMD/DAT busy never cleared)
+//     -EILSEQ     command/data CRC error (MSDC_INT RSPCRCERR/DATCRCERR)
+//     -ETIMEDOUT  command/data timeout (MSDC_INT CMDTMO/DATTMO, poll
+//                 expiry, SDC_STS busy never cleared)
 //   permanent (return immediately, no retry):
 //     -ENODEV     driver not initialised
 //     -EINVAL     count == 0
@@ -193,21 +174,41 @@
 // i.e. 1 ms after attempt 1 and 2 ms after attempt 2.
 .equ MMC_MAX_ATTEMPTS, 3
 
-// SDC_STS bits (same numbering as MSDC_INT, W1C latched events):
-.equ STS_WCRC,       (1 << 0)
-.equ STS_RCRC,       (1 << 1)
-.equ STS_WDAT_CRCERR,(1 << 2)
-.equ STS_RDAT_CRCERR,(1 << 3)
-.equ STS_CMD_TOUT,   (1 << 4)
-.equ STS_DAT_TOUT,   (1 << 5)
-.equ STS_CMD_CRCERR, (1 << 6)
-.equ STS_DAT_CRCERR, (1 << 7)
-.equ STS_CMD_END,    (1 << 8)
-.equ STS_DAT_END,    (1 << 9)
-.equ STS_CMDBUSY,    (1 << 15)
-.equ STS_DATBUSY,    (1 << 16)
-// All latched event bits (0..12), written back to MSDC_INT/SDC_STS to clear.
-.equ STS_EVENT_MASK, 0x1FFF
+// MSDC_INT event bits (W1C latched events in MSDC_INT, not SDC_STS):
+.equ INT_ACMDRDY,    (1 << 3)
+.equ INT_ACMDTMO,    (1 << 4)
+.equ INT_ACMDCRCERR, (1 << 5)
+.equ INT_CMDRDY,     (1 << 8)
+.equ INT_CMDTMO,     (1 << 9)
+.equ INT_RSPCRCERR,  (1 << 10)
+.equ INT_XFER_COMPL, (1 << 12)
+.equ INT_DATTMO,     (1 << 14)
+.equ INT_DATCRCERR,  (1 << 15)
+// Command-phase mask (vendor wints_cmd).
+.equ INT_CMD_MASK,   (INT_CMDRDY | INT_CMDTMO | INT_RSPCRCERR | \
+                      INT_ACMDRDY | INT_ACMDTMO | INT_ACMDCRCERR)
+// Data-phase mask (vendor PIO wints).
+.equ INT_DAT_MASK,   (INT_XFER_COMPL | INT_DATTMO | INT_DATCRCERR)
+// All W1C event bits we clear, written back to MSDC_INT to clear.
+.equ INT_EVENT_MASK, 0xFFFF
+// SDC_STS bits (read-only busy flags):
+.equ STS_SDCBUSY,    (1 << 0)
+.equ STS_CMDBUSY,    (1 << 1)
+.equ STS_BUSY_MASK,  0x3
+// MSDC_CFG bits:
+.equ CFG_MODE,       (1 << 0)
+.equ CFG_CKPDN,      (1 << 1)
+.equ CFG_RST,        (1 << 2)
+.equ CFG_PIO,        (1 << 3)
+.equ CFG_CKSTB,      (1 << 7)
+.equ CFG_CKDIV_MASK, 0xFF00
+.equ CFG_CKMOD_MASK, (0x3 << 16)
+.equ CFG_HS400,      (1 << 18)
+.equ CFG_START_BIT,  (0x3 << 19)
+.equ CFG_SCLK_STOP_DDR, (1 << 21)
+// SDC_CFG bits:
+.equ SDC_CFG_DTOC3,  (3 << 24)
+.equ SDC_CFG_SDIO,   (1 << 19)
 // R1 permanent-error mask: bits 31..19 except COM_CRC_ERROR (bit 23).
 .equ R1_PERMANENT_MASK, 0xFF780000
 //
@@ -235,11 +236,12 @@ g_mmc_capacity_blocks:
 
 .global g_mmc_csd
 g_mmc_csd:
-    .zero 16
+    .zero 32                       // 4 qword stores (RESP3..RESP0) + pad
 
 .global g_mmc_cid
 g_mmc_cid:
-    .zero 16
+    .zero 32                       // (was 16: stores overflowed into
+                                   //  g_mmc_last_error/retry_count)
 
 // Error-recovery observability (#103): last classified errno from the
 // most recent transfer (0 = success) and the cumulative number of
@@ -260,9 +262,14 @@ g_mmc_retry_count:
 // mmc_reg_write(reg_offset, value)
 //
 // Under MMC_SELFTEST (make mmcselfelf, QEMU only) these talk to a fake
-// register block whose SDC_STS/RESP0 behaviour is scripted by
+// register block whose MSDC_INT/RESP0/FIFOCS behaviour is scripted by
 // mmc_fault_selftest below, so the retry/classification logic in this
 // file can be exercised without silicon. Real builds are unchanged.
+// Fake semantics mirror the new-generation hardware: MSDC_CFG reads
+// back CKSTB set and RST self-cleared, MSDC_PS reads DAT0/CMD idle
+// high, MSDC_FIFOCS reports a full RX FIFO and an empty TX FIFO
+// (both zero in timeout mode 2), SDC_STS always reads not-busy, and
+// a write to SDC_CMD latches the scripted MSDC_INT event bits.
 // ------------------------------------------------------------
 #ifdef MMC_SELFTEST
     .section .bss
@@ -272,7 +279,7 @@ g_mmc_fake_regs:
     .skip 0x100                    // generic storage, offsets 0x00..0xFC
     .global g_mmc_fake_sts
 g_mmc_fake_sts:
-    .zero 8
+    .zero 8                        // MSDC_INT event latch (W1C)
     .global g_mmc_fake_resp0
 g_mmc_fake_resp0:
     .zero 8
@@ -297,16 +304,46 @@ g_mmc_fake_rx_word:
 .global mmc_reg_read
 .type mmc_reg_read, @function
 mmc_reg_read:
-    cmp x0, #0x2C                  // SDC_STS
+    cmp x0, #0x00                  // MSDC_CFG: CKSTB set, RST self-cleared
+    b.eq fake_rd_cfg
+    cmp x0, #0x08                  // MSDC_PS: DAT0+CMD idle high, CDSTS set
+    b.eq fake_rd_ps
+    cmp x0, #0x0C                  // MSDC_INT
     b.eq fake_rd_sts
+    cmp x0, #0x14                  // MSDC_FIFOCS (synthesised counts)
+    b.eq fake_rd_fifocs
     cmp x0, #0x1C                  // MSDC_RXDATA
     b.eq fake_rd_rx
-    cmp x0, #0x30                  // SDC_RESP0
+    cmp x0, #0x3C                  // SDC_STS: never busy
+    b.eq fake_rd_zero
+    cmp x0, #0x40                  // SDC_RESP0
     b.eq fake_rd_resp0
     adrp x1, g_mmc_fake_regs
     add x1, x1, :lo12:g_mmc_fake_regs
     lsr x2, x0, #2
     ldr w0, [x1, x2, lsl #2]
+    ret
+fake_rd_cfg:
+    adrp x1, g_mmc_fake_regs
+    add x1, x1, :lo12:g_mmc_fake_regs
+    ldr w0, [x1]
+    bic w0, w0, #4                 // RST (bit2) self-clears
+    orr w0, w0, #0x80              // CKSTB (bit7) reads set
+    ret
+fake_rd_ps:
+    movz w0, #0x0101, lsl #16
+    movk w0, #0x0002, lsl #0       // CMD(24)|DAT0(16) high, CDSTS(1)
+    ret
+fake_rd_fifocs:
+    adrp x1, g_mmc_fake_mode
+    add x1, x1, :lo12:g_mmc_fake_mode
+    ldr x1, [x1]
+    cmp x1, #2                     // timeout mode: FIFOs stay empty
+    b.eq fake_rd_zero
+    movz w0, #128                  // RXCNT=128 (full), TXCNT=0 (empty)
+    ret
+fake_rd_zero:
+    mov x0, #0
     ret
 fake_rd_sts:
     adrp x1, g_mmc_fake_sts
@@ -330,10 +367,10 @@ fake_rd_resp0:
 .global mmc_reg_write
 .type mmc_reg_write, @function
 mmc_reg_write:
-    cmp x0, #0x24                  // SDC_CMD
+    cmp x0, #0x34                  // SDC_CMD
     b.eq fake_wr_cmd
-    cmp x0, #0x2C                  // SDC_STS (W1C)
-    b.eq fake_wr_clear
+    cmp x0, #0x3C                  // SDC_STS (read-only): discard
+    b.eq fake_wr_ret
     cmp x0, #0x0C                  // MSDC_INT (W1C)
     b.eq fake_wr_clear
     cmp x0, #0x18                  // MSDC_TXDATA: discard
@@ -354,12 +391,9 @@ fake_wr_clear:                     // g_fake_sts &= ~w1 (latched W1C events)
     str x3, [x2]
     ret
 fake_wr_cmd:
-    // x0=0x24, w1=SDC_CMD. Decode idx=[13:8], ACT=bit0.
-    tbnz w1, #0, 1f
-    ret
-1:
-    lsr x2, x1, #8
-    and x2, x2, #63                // cmd index
+    // x0=0x34, w1=SDC_CMD rawcmd. Decode opcode=[5:0]; writing the
+    // register starts the command (no ACT bit in this generation).
+    and x2, x1, #63                // cmd index
     cmp x2, #12
     b.eq fake_wr_stop
     cmp x2, #17
@@ -370,8 +404,20 @@ fake_wr_cmd:
     b.eq fake_wr_data_cmd
     cmp x2, #25
     b.eq fake_wr_data_cmd
-    // Any other command: completes cleanly.
-    mov w3, #STS_CMD_END
+    // Any other command: completes cleanly (CMDRDY). CMD1 reports
+    // the OCR busy bit so an mmc_init under the fake would progress.
+    adrp x2, g_mmc_fake_resp0
+    add x2, x2, :lo12:g_mmc_fake_resp0
+    mov x3, #0x900
+    str x3, [x2]
+    and x4, x1, #63
+    cmp x4, #1
+    b.ne 1f
+    movz w3, #0x8000, lsl #16
+    movk w3, #0xFF80, lsl #0       // OCR busy=1, voltage accepted
+    str x3, [x2]
+1:
+    mov w3, INT_CMDRDY
     b fake_wr_set_sts
 fake_wr_stop:
     adrp x2, g_mmc_fake_stop_count
@@ -379,7 +425,11 @@ fake_wr_stop:
     ldr x3, [x2]
     add x3, x3, #1
     str x3, [x2]
-    mov w3, #STS_CMD_END
+    adrp x2, g_mmc_fake_resp0
+    add x2, x2, :lo12:g_mmc_fake_resp0
+    mov x3, #0x900
+    str x3, [x2]
+    mov w3, INT_CMDRDY
     b fake_wr_set_sts
 fake_wr_data_cmd:
     // x2 still holds the cmd index (17/18 read, 24/25 write).
@@ -392,7 +442,10 @@ fake_wr_data_cmd:
     add x4, x4, :lo12:g_mmc_fake_mode
     ldr x3, [x4]                   // mode
     cmp x3, #2                     // timeout: never complete
-    b.eq fake_wr_ret
+    b.ne 1f
+    mov w3, #0
+    b fake_wr_set_sts
+1:
     cmp x3, #3                     // R1 permanent error
     b.eq fake_wr_r1perm
     cmp x3, #4                     // command CRC error
@@ -405,16 +458,16 @@ fake_wr_data_cmd:
     cbz x3, fake_wr_ok
     sub x3, x3, #1
     str x3, [x4]
-    // Data CRC error: DAT_END + read/write CRCERR bit (by idx<24).
-    cmp x2, #24
-    b.hs 2f
-    mov w3, #(STS_CMD_END | STS_DAT_END | STS_RDAT_CRCERR)
-    b fake_wr_set_sts
-2:
-    mov w3, #(STS_CMD_END | STS_DAT_END | STS_WDAT_CRCERR)
+    // Data CRC error: the response still completes (CMDRDY) and the
+    // data phase latches DATCRCERR, as on silicon.
+    adrp x4, g_mmc_fake_resp0
+    add x4, x4, :lo12:g_mmc_fake_resp0
+    mov x3, #0x900
+    str x3, [x4]
+    mov w3, #(INT_CMDRDY | INT_DATCRCERR)
     b fake_wr_set_sts
 fake_wr_cmdcrc:
-    mov w3, #(STS_CMD_END | STS_CMD_CRCERR)
+    mov w3, INT_RSPCRCERR
     b fake_wr_set_sts
 fake_wr_r1perm:
     adrp x2, g_mmc_fake_resp0
@@ -422,14 +475,14 @@ fake_wr_r1perm:
     movz w3, #0x4000, lsl #16
     movk w3, #0x8900, lsl #0       // = OUT_OF_RANGE|ILLEGAL_COMMAND|READY_FOR_DATA|tran4
     str x3, [x2]                   // w3 writes zero-extend into x3
-    mov w3, #STS_CMD_END
+    mov w3, INT_CMDRDY
     b fake_wr_set_sts
 fake_wr_ok:
     adrp x2, g_mmc_fake_resp0
     add x2, x2, :lo12:g_mmc_fake_resp0
     mov x3, #0x900                 // READY_FOR_DATA | tran state 4, no errors
     str x3, [x2]
-    mov w3, #(STS_CMD_END | STS_DAT_END)
+    mov w3, #(INT_CMDRDY | INT_XFER_COMPL)
 fake_wr_set_sts:
     adrp x2, g_mmc_fake_sts
     add x2, x2, :lo12:g_mmc_fake_sts
@@ -474,26 +527,33 @@ mmc_wait_cmd_done:
     cmp x19, x20
     csel x19, x19, x20, gt           // use provided timeout or default
 
-    // Poll SDC_STS for CMD_END or error
+    // Poll MSDC_INT for CMDRDY / RSPCRCERR / CMDTMO (vendor
+    // msdc_command_resp_polling). Event bits are W1C: write the
+    // observed command-mask bits back to clear them so a stale
+    // latch cannot fail the next command instantly.
 1:
-    mov x0, #0x2C                    // SDC_STS
+    mov x0, #0x0C                    // MSDC_INT
     bl mmc_reg_read
-    tbnz w0, #6, wcd_crc             // CMD_CRCERR
-    tbnz w0, #4, wcd_tout            // CMD_TOUT
-    tbnz w0, #8, 2f                  // CMD_END
+    movz w9, #INT_CMD_MASK
+    and w1, w0, w9
+    cbz w1, 3f
+    mov x20, x0                      // save observed events (x20 is
+                                     // callee-saved; x2 would be clobbered
+                                     // by mmc_reg_write — #108 test bug)
+    mov x0, #0x0C
+    movz w9, #INT_CMD_MASK
+    and w1, w20, w9                  // clear cmd events only (keep DAT*)
+    bl mmc_reg_write                 // W1C: clear observed cmd events
+    tbnz w20, #10, wcd_crc           // RSPCRCERR
+    tbnz w20, #9, wcd_tout           // CMDTMO
+    mov x0, #0                       // CMDRDY (or ACMDRDY) latched
+    b 4f
+3:
     mov x0, #1000                    // 1 ms
     bl udelay
     subs x19, x19, #1
     b.ne 1b
     mov x0, #ETIMEDOUT               // poll expired: the card never answered
-    b 4f
-
-2:  // CMD_END latched: re-check the error bits once before success
-    mov x0, #0x2C                    // SDC_STS
-    bl mmc_reg_read
-    tbnz w0, #6, wcd_crc             // CMD_CRCERR
-    tbnz w0, #4, wcd_tout            // CMD_TOUT
-    mov x0, #0
     b 4f
 
 wcd_crc:
@@ -511,11 +571,13 @@ wcd_tout:
 
 // ------------------------------------------------------------
 // mmc_wait_cmd_idle(timeout_ms) -> x0 (0=idle, -ETIMEDOUT)
-// Waits only for CMD_BUSY to clear. Used before issuing a command:
-// waiting for a fresh CMD_END here would be wrong both ways — a stale
-// CMD_END from the previous command makes it return instantly, and
-// after mmc_clear_status() there is no CMD_END left to wait for at all
-// (the old pre-wait in mmc_send_cmd had both bugs, #103).
+// Waits only for SDC_STS SDCBUSY/CMDBUSY to clear (vendor
+// sdc_is_busy/sdc_is_cmd_busy before every command). Used before
+// issuing a command: waiting for a fresh completion event here
+// would be wrong both ways — a stale CMDRDY from the previous
+// command makes it return instantly, and after mmc_clear_status()
+// there is no latched event left to wait for at all (the old
+// pre-wait in mmc_send_cmd had both bugs, #103).
 // ------------------------------------------------------------
 .global mmc_wait_cmd_idle
 .type mmc_wait_cmd_idle, @function
@@ -529,9 +591,10 @@ mmc_wait_cmd_idle:
     csel x19, x19, x20, gt
 
 1:
-    mov x0, #0x2C                    // SDC_STS
+    mov x0, #0x3C                    // SDC_STS
     bl mmc_reg_read
-    tbz w0, #15, 2f                  // CMD_BUSY clear -> idle
+    tst w0, #STS_BUSY_MASK
+    b.eq 2f                          // SDCBUSY+CMDBUSY clear -> idle
     mov x0, #1000                    // 1 ms
     bl udelay
     subs x19, x19, #1
@@ -550,9 +613,11 @@ mmc_wait_cmd_idle:
 // mmc_send_cmd(cmd_idx, arg, response_type, with_data, rw) -> x0 (0=ok, <0=error)
 //   cmd_idx: command index
 //   arg: command argument
-//   response_type: 0=none, 1=R1/R3/R5/R6/R7, 2=R2, 3=R4
+//   response_type: SDC_CMD RSPTYP (0=none, 1=R1/R5/R6/R7, 2=R2, 3=R3,
+//                  4=R4, 7=R1b — see RSP_* constants)
 //   with_data: 1=data phase follows, 0=no data
-//   rw: 1=read, 0=write
+//   rw: legacy caller convention 1=read, 0=write (mapped onto the
+//       hardware RW bit, which is 1=write, inside this function)
 // ------------------------------------------------------------
 .global mmc_send_cmd
 .type mmc_send_cmd, @function
@@ -570,48 +635,86 @@ mmc_send_cmd:
     mov x23, x4                      // rw
 
     // Wait for the command engine to go idle before issuing (#103).
-    // (Waiting for CMD_END here raced with the previous command's
-    // latched CMD_END and broke entirely after status clearing.)
+    // (Waiting for a completion event here raced with the previous
+    // command's latched CMDRDY and broke entirely after clearing.)
     mov x0, #CMD_TIMEOUT_MS
     bl mmc_wait_cmd_idle
     cbnz x0, cmd_done
 
-    // Write argument
-    mov x0, #0x28                    // SDC_ARG
+    // Vendor sdc_send_cmd order: SDC_ARG first, then SDC_CMD.
+    mov x0, #0x38                    // SDC_ARG
     mov x1, x20
     bl mmc_reg_write
 
-    // Build command register
-    // SDC_CMD = (cmd_idx << 8) | (resp_type << 7) | (long_resp << 6) | (with_data << 5) | (rw << 4) | (1 << 0)
+    // Build rawcmd (vendor msdc_command_start):
+    //   opcode | rsptyp<<7 | blksz<<16 | dtype<<11 | rw<<13 | stop<<14
+    // dtype: 17/24 single => 1, 18/25 multi => 2, else with_data=>1.
+    // Callers pass rw=1 for reads and rw=0 for writes (legacy API);
+    // the hardware RW bit (13) is write=1, so it is set when a data
+    // phase follows and rw==0. CMD12 sets STOP and clears BLKSZ.
     mov w24, w19
-    lsl w24, w24, #8                 // cmd_idx << 8
-    mov w25, w21
-    lsl w25, w25, #7                 // resp_type << 7
-    orr w24, w24, w25
-    cmp x21, #2                      // R2 is long response
-    cset w25, eq
-    lsl w25, w25, #6
-    orr w24, w24, w25
-    cbz x22, 1f
-    mov w25, #1
-    lsl w25, w25, #5                 // with_data
-    orr w24, w24, w25
-    cmp x23, #1
-    cset w25, eq
-    lsl w25, w25, #4                 // rw (read=1)
-    orr w24, w24, w25
-1:
-    mov w25, #1                      // CMD_ACT
-    orr w24, w24, w25
-
-    // Write command
-    mov x0, #0x24                    // SDC_CMD
+    mov w9, w21
+    lsl w9, w9, #7                   // rsptyp << 7
+    orr w24, w24, w9
+    mov w9, #MMC_BLOCK_SIZE
+    lsl w9, w9, #16                  // blksz << 16
+    orr w24, w24, w9
+    cmp w19, #CMD12
+    b.eq 5f
+    cbz x22, 6f                      // no data phase: dtype=0, rw=0
+    cmp w19, #CMD18
+    b.eq 7f
+    cmp w19, #CMD25
+    b.eq 7f
+    mov w9, #1
+    b 8f
+7:
+    mov w9, #2
+8:
+    lsl w9, w9, #11                  // dtype << 11
+    orr w24, w24, w9
+    cmp x23, #0
+    b.ne 6f                          // read: RW bit stays 0
+    mov w9, #1
+    lsl w9, w9, #13                  // RW << 13 (write)
+    orr w24, w24, w9
+    b 6f
+5:
+    mov w9, #1
+    lsl w9, w9, #14                  // STOP << 14
+    orr w24, w24, w9
+    mov w9, #0xFFF
+    lsl w9, w9, #16
+    bic w24, w24, w9                 // vendor: rawcmd &= ~(0xFFF<<16)
+6:
+    // Write command (the write itself starts it; no ACT bit).
+    mov x0, #0x34                    // SDC_CMD
     mov x1, x24
     bl mmc_reg_write
 
-    // Wait for command to complete
+    // Wait for command/response completion (MSDC_INT polling).
     mov x0, #CMD_TIMEOUT_MS
     bl mmc_wait_cmd_done
+    cbnz x0, cmd_done
+
+    // R1b responses (CMD7/CMD12): the card may still be busy on
+    // DAT0 after the response; wait (bounded) for DAT0 high via
+    // MSDC_PS bit16 before issuing anything else.
+    cmp x21, #RSP_R1B
+    b.ne cmd_done
+    mov x19, #100                    // 100 ms bound (x19 is dead here)
+9:
+    mov x0, #0x08                    // MSDC_PS
+    bl mmc_reg_read
+    tbnz w0, #16, 10f                // DAT0 high: card ready
+    mov x0, #1000
+    bl udelay
+    subs x19, x19, #1
+    b.ne 9b
+    mov x0, #ETIMEDOUT
+    b cmd_done
+10:
+    mov x0, #0
 
 cmd_done:
     ldp x23, x24, [sp], #16
@@ -629,28 +732,43 @@ cmd_done:
 mmc_read_response:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
 
-    mov x0, #0x30                    // SDC_RESP0
+    // Stage into callee-saved regs: mmc_reg_read clobbers x1/x2, so
+    // staging in x1-x3 across calls (as the old code did, in either
+    // order) silently corrupts the values. Returns x0=RESP0..x3=RESP3
+    // as documented (the old forward order also returned them rotated,
+    // which corrupted the caller's CSD capacity parse).
+    mov x0, #0x40                    // SDC_RESP0
     bl mmc_reg_read
-    mov x1, x0
-    mov x0, #0x34                    // SDC_RESP1
+    mov x19, x0
+    mov x0, #0x44                    // SDC_RESP1
     bl mmc_reg_read
-    mov x2, x0
-    mov x0, #0x38                    // SDC_RESP2
+    mov x20, x0
+    mov x0, #0x48                    // SDC_RESP2
     bl mmc_reg_read
-    mov x3, x0
-    mov x0, #0x3C                    // SDC_RESP3
+    mov x21, x0
+    mov x0, #0x4C                    // SDC_RESP3
     bl mmc_reg_read
+    mov x22, x0
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
 
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
 .size mmc_read_response, . - mmc_read_response
 
 // ------------------------------------------------------------
 // mmc_wait_data_done(timeout_ms) -> x0 (0=ok, -EILSEQ CRC, -ETIMEDOUT)
-// #103: CRC bits (DAT_CRCERR/RDAT_CRCERR/WDAT_CRCERR) -> -EILSEQ;
-// DAT_TOUT or poll expiry -> -ETIMEDOUT. DAT_TOUT was previously
-// lumped into the generic error even after DAT_END.
+// #103/#108: MSDC_INT DATCRCERR -> -EILSEQ; DATTMO -> -ETIMEDOUT;
+// XFER_COMPL -> ok; poll expiry -> -ETIMEDOUT. Observed data-mask
+// bits are written back (W1C) before returning so the next transfer
+// starts from a clean latch.
 // ------------------------------------------------------------
 .global mmc_wait_data_done
 .type mmc_wait_data_done, @function
@@ -664,28 +782,26 @@ mmc_wait_data_done:
     csel x19, x19, x20, gt
 
 1:
-    mov x0, #0x2C                    // SDC_STS
+    mov x0, #0x0C                    // MSDC_INT
     bl mmc_reg_read
-    tbnz w0, #7, wdd_crc             // DAT_CRCERR
-    tbnz w0, #3, wdd_crc             // RDAT_CRCERR
-    tbnz w0, #2, wdd_crc             // WDAT_CRCERR
-    tbnz w0, #5, wdd_tout            // DAT_TOUT
-    tbnz w0, #9, 2f                  // DAT_END
+    movz w9, #INT_DAT_MASK
+    and w1, w0, w9
+    cbz w1, 3f
+    mov x20, x0                      // save observed events
+    mov x0, #0x0C
+    movz w9, #INT_DAT_MASK
+    and w1, w20, w9
+    bl mmc_reg_write                 // W1C: clear observed data events
+    tbnz w20, #15, wdd_crc           // DATCRCERR
+    tbnz w20, #14, wdd_tout          // DATTMO
+    mov x0, #0                       // XFER_COMPL latched
+    b 4f
+3:
     mov x0, #1000
     bl udelay
     subs x19, x19, #1
     b.ne 1b
     mov x0, #ETIMEDOUT
-    b 4f
-
-2:  // DAT_END latched: re-check error bits once before success
-    mov x0, #0x2C
-    bl mmc_reg_read
-    tbnz w0, #7, wdd_crc
-    tbnz w0, #3, wdd_crc
-    tbnz w0, #2, wdd_crc
-    tbnz w0, #5, wdd_tout
-    mov x0, #0
     b 4f
 
 wdd_crc:
@@ -702,12 +818,13 @@ wdd_tout:
 .size mmc_wait_data_done, . - mmc_wait_data_done
 
 // ------------------------------------------------------------
-// mmc_clear_status() — clear latched SDC_STS event bits (#103).
-// MSDC_INT is write-1-to-clear (same bit layout as SDC_STS); writing
-// the latched-event mask to both registers clears the latches where
-// they are writable and is ignored where SDC_STS is read-only. Without
-// this, a CRCERR latched by a failed attempt makes every subsequent
-// wait fail instantly on the stale bit, so retries could never work.
+// mmc_clear_status() — clear latched MSDC_INT event bits (#103/#108).
+// MSDC_INT is write-1-to-clear; SDC_STS is read-only busy status in
+// this generation, so writing it (as the legacy driver did) was a
+// no-op against the wrong offset. Writing the full W1C mask clears
+// every latched event. Without this, a DATCRCERR latched by a
+// failed attempt makes every subsequent wait fail instantly on the
+// stale bit, so retries could never work.
 // Preserves x19-x24 (only calls mmc_reg_write).
 // ------------------------------------------------------------
 .global mmc_clear_status
@@ -715,14 +832,161 @@ wdd_tout:
 mmc_clear_status:
     str x30, [sp, #-16]!
     mov x0, #0x0C                    // MSDC_INT
-    mov w1, #STS_EVENT_MASK
-    bl mmc_reg_write
-    mov x0, #0x2C                    // SDC_STS
-    mov w1, #STS_EVENT_MASK
+    mov w1, #INT_EVENT_MASK
     bl mmc_reg_write
     ldr x30, [sp], #16
     ret
 .size mmc_clear_status, . - mmc_clear_status
+
+// ------------------------------------------------------------
+// mmc_hw_reset() — vendor msdc_reset_hw: set MSDC_CFG.RST and poll
+// (bounded) until it self-clears, set MSDC_FIFOCS.CLR and poll
+// (bounded) until it self-clears, then write MSDC_INT back to clear
+// latched events. Poll failures are ignored: the following command
+// timeout classifies the failure. NOTE: the divider/MODE/PIO fields
+// programmed before this call survive the soft reset in the vendor
+// clock path (msdc_clk_stable ends with msdc_reset_hw), which the
+// clock programming below relies on. Preserves x19-x24.
+// ------------------------------------------------------------
+.global mmc_hw_reset
+.type mmc_hw_reset, @function
+mmc_hw_reset:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    // 1. MSDC_CFG.RST set + poll clear (bounded 1000 reads).
+    mov x0, #0x00                    // MSDC_CFG
+    bl mmc_reg_read
+    orr w1, w0, #CFG_RST
+    mov x0, #0x00
+    bl mmc_reg_write
+    mov x19, #1000
+1:
+    mov x0, #0x00
+    bl mmc_reg_read
+    tbz w0, #2, 2f                   // RST self-cleared
+    mov x0, #10
+    bl udelay
+    subs x19, x19, #1
+    b.ne 1b
+2:
+    // 2. MSDC_FIFOCS.CLR set + poll clear (bounded 1000 reads).
+    mov x0, #0x14                    // MSDC_FIFOCS
+    mov w1, #(1 << 31)               // CLR (self-clearing)
+    bl mmc_reg_write
+    mov x19, #1000
+3:
+    mov x0, #0x14
+    bl mmc_reg_read
+    tbz w0, #31, 4f                  // CLR self-cleared
+    mov x0, #10
+    bl udelay
+    subs x19, x19, #1
+    b.ne 3b
+4:
+    // 3. Clear latched events by writing MSDC_INT back.
+    mov x0, #0x0C                    // MSDC_INT
+    bl mmc_reg_read
+    mov x1, x0
+    mov x0, #0x0C
+    bl mmc_reg_write
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size mmc_hw_reset, . - mmc_hw_reset
+
+// ------------------------------------------------------------
+// mmc_clock_set_div(hclk_hz, target_hz) -> x0 (0=ok, -EINVAL)
+// Vendor msdc_set_mclk/msdc_clk_stable mode 0 (divisor): the
+// divider field carries div and CKMOD=0 so that
+//   sclk = (hclk/4) / div,  div = ceil(hclk / (4*target_hz))
+// (minimum div 1). Programs MSDC_CFG.CKDIV/CKMOD/HS400 (masking
+// bits [18:8] = 0x7FF00, CKMOD written with 0 = divisor mode),
+// polls CKSTB bounded (failure ignored per vendor; CMD0 classifies
+// a dead clock anyway), retries once with div+1 (vendor quirk),
+// and finishes with mmc_hw_reset(). CKPDN is left untouched (0 =
+// auto-gated clock after reset, as in the vendor normal path).
+// Preserves x19-x24. hclk/target are passed in x0/x1.
+// ------------------------------------------------------------
+.global mmc_clock_set_div
+.type mmc_clock_set_div, @function
+mmc_clock_set_div:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    mov x19, x0                      // hclk_hz
+    mov x20, x1                      // target_hz
+    cbz x20, 9f
+    cbz x19, 9f
+    // div = (hclk + 4*target - 1) / (4*target), clamped to 1..255
+    lsl x21, x20, #2                 // 4*target
+    add x22, x19, x21
+    sub x22, x22, #1
+    udiv x22, x22, x21
+    cmp x22, #0
+    csinc x22, xzr, x22, eq          // div==0 -> 1 (ceil already >=1
+                                     // for hclk>=1, kept for safety)
+    mov x21, #255
+    cmp x22, x21
+    csel x22, x22, x21, ls           // div>255 -> 255
+    mov x21, x22                     // div
+    // attempt 1: div, attempt 2: div+1 (vendor quirk) — bounded loop
+    mov x22, #0                      // attempt counter
+1:
+    mov x0, #0x00                    // MSDC_CFG
+    bl mmc_reg_read
+    mov w1, w0
+    bic w1, w1, #0x7FF00             // clear CKDIV|CKMOD|HS400
+    add w2, w21, w22                 // div + attempt (0, then vendor +1)
+    lsl w2, w2, #8                   // << 8 into CKDIV
+    and w2, w2, #0xFF00
+    orr w1, w1, w2
+    mov x0, #0x00
+    bl mmc_reg_write
+    // poll CKSTB bounded (1000 reads ~= vendor msdc_retry window)
+    mov x23, #1000
+2:
+    mov x0, #0x00
+    bl mmc_reg_read
+    tbnz w0, #7, 3f                  // CKSTB set: clock stable
+    mov x0, #10
+    bl udelay
+    subs x23, x23, #1
+    b.ne 2b
+3:
+    // second write of the plain divider, as vendor msdc_clk_stable
+    mov x0, #0x00
+    bl mmc_reg_read
+    mov w1, w0
+    bic w1, w1, #0xFF00
+    orr w1, w1, w21, lsl #8
+    mov x0, #0x00
+    bl mmc_reg_write
+    bl mmc_hw_reset
+    cbnz x23, 4f                     // CKSTB seen (poll counter >0): done
+    // CKSTB never seen: one retry with div+1, then finish regardless
+    // (vendor retries the whole stable sequence; CMD0 classifies).
+    cmp x22, #0
+    b.ne 8f
+    mov x22, #1
+    b 1b
+4:
+    mov x0, #0
+    b 10f
+8:
+    mov x0, #0                       // failure tolerated (see header)
+    b 10f
+9:
+    mov x0, #EINVAL
+10:
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size mmc_clock_set_div, . - mmc_clock_set_div
 
 // ------------------------------------------------------------
 // mmc_drain_rx() — discard stale words left in the RX FIFO by an
@@ -760,10 +1024,11 @@ mmc_drain_rx:
 
 // ------------------------------------------------------------
 // mmc_transfer_recover(count) — put controller + card back into a
-// known state before a retry (#103):
+// known state before a retry (#103/#108):
 //   1. CMD12 STOP_TRANSMISSION if a multi-block transfer was streaming
-//   2. bounded wait for CMD_BUSY/DAT_BUSY to clear (100 ms)
-//   3. clear latched status events (mmc_clear_status)
+//   2. bounded wait for SDC_STS SDCBUSY/CMDBUSY to clear (100 ms)
+//   3. soft-reset the controller + FIFO, clear latched events
+//      (mmc_hw_reset; divider/MODE survive, per vendor msdc_clk_stable)
 //   4. drain stale RX FIFO words (mmc_drain_rx)
 // Best-effort: every step is bounded and its error ignored; the retry
 // itself is the real test of whether the card is usable again.
@@ -789,21 +1054,21 @@ mmc_transfer_recover:
     // ignore result: recovery continues regardless
 
 recover_wait:
-    // 2. Wait for CMD/DAT busy to clear, bounded at 100 ms.
+    // 2. Wait for SDCBUSY/CMDBUSY to clear, bounded at 100 ms.
     mov x20, #100
 recover_poll:
-    mov x0, #0x2C                    // SDC_STS
+    mov x0, #0x3C                    // SDC_STS
     bl mmc_reg_read
-    mov w1, #(STS_CMDBUSY | STS_DATBUSY)
-    and w1, w0, w1
-    cbz w1, recover_done
+    tst w0, #STS_BUSY_MASK
+    b.eq recover_done
     mov x0, #1000                    // 1 ms
     bl udelay
     subs x20, x20, #1
     b.ne recover_poll
 
 recover_done:
-    // 3+4. Clear latched events, drop stale FIFO words.
+    // 3+4. Soft-reset hw, clear latched events, drop stale FIFO words.
+    bl mmc_hw_reset
     bl mmc_clear_status
     bl mmc_drain_rx
 
@@ -852,7 +1117,13 @@ mmc_retry_delay_us:
 .size mmc_retry_delay_us, . - mmc_retry_delay_us
 
 // ------------------------------------------------------------
-// mmc_pio_read_block(buffer, block_size) -> x0 (bytes read or <0 error)
+// mmc_pio_read_block(buffer, size) -> x0 (bytes read or <0 error)
+// #108: vendor-style PIO receive — drain RXDATA while MSDC_FIFOCS
+// RXCNT (bytes) allows, watching MSDC_INT DATCRCERR/DATTMO, then
+// wait for XFER_COMPL (mmc_wait_data_done) for the whole transfer.
+// `size` is the full transfer size (count*512 from the _once
+// wrappers), so XFER_COMPL semantics match the vendor PIO path.
+// Bounded by DATA_TIMEOUT_MS of no-progress polling.
 // ------------------------------------------------------------
 .global mmc_pio_read_block
 .type mmc_pio_read_block, @function
@@ -861,34 +1132,136 @@ mmc_pio_read_block:
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
 
-    mov x19, x0                      // buffer
-    mov x20, x1                      // block_size
+    mov x19, x0                      // dest pointer (advances)
+    mov x20, x1                      // remaining bytes
+    mov x22, x1                      // total size (return value)
+    mov x21, #DATA_TIMEOUT_MS        // no-progress budget (ms)
+    cbz x20, pio_read_xfer
 
-    // Wait for data to be ready (DAT_END)
+pio_read_loop:
+    // Data-phase errors first (latched in MSDC_INT).
+    mov x0, #0x0C                    // MSDC_INT
+    bl mmc_reg_read
+    tbnz w0, #15, pio_read_crc       // DATCRCERR
+    tbnz w0, #14, pio_read_tmo       // DATTMO
+    cbz x20, pio_read_xfer           // all bytes drained
+    mov x0, #0x14                    // MSDC_FIFOCS
+    bl mmc_reg_read
+    and x9, x0, #0xFF                // RXCNT (bytes)
+    cbz x9, pio_read_poll
+    cmp x9, x20
+    csel x9, x9, x20, ls             // chunk = min(RXCNT, remaining)
+    lsr x9, x9, #2                   // whole words available
+    cbz x9, pio_read_poll
+    mov x23, x9                      // words this chunk
+pio_read_word:
+    mov x0, #0x1C                    // MSDC_RXDATA
+    bl mmc_reg_read
+    str w0, [x19], #4
+    sub x20, x20, #4
+    subs x23, x23, #1
+    b.ne pio_read_word
+    b pio_read_loop
+
+pio_read_poll:
+    mov x0, #1000                    // 1 ms
+    bl udelay
+    subs x21, x21, #1
+    b.ne pio_read_loop
+    mov x0, #ETIMEDOUT
+    b pio_read_done
+
+pio_read_xfer:
     mov x0, #DATA_TIMEOUT_MS
     bl mmc_wait_data_done
     cbnz x0, pio_read_done
+    mov x0, x22                      // return bytes read
+    b pio_read_done
 
-    // Read from RXDATA port (FIFO) - 32-bit reads
-    mov x21, x20
-    lsr x21, x21, #2                 // number of 32-bit words
-    mov x22, x19                     // dest pointer
-1:
-    mov x0, #0x1C                    // MSDC_RXDATA
-    bl mmc_reg_read
-    str w0, [x22], #4
-    subs x21, x21, #1
-    b.ne 1b
+pio_read_crc:
+    mov x0, #0x0C
+    movz w1, #INT_DAT_MASK
+    bl mmc_reg_write                 // W1C: clear data events
+    mov x0, #EILSEQ
+    b pio_read_done
 
-    mov x0, x20                      // return bytes read
+pio_read_tmo:
+    mov x0, #0x0C
+    movz w1, #INT_DAT_MASK
+    bl mmc_reg_write
+    mov x0, #ETIMEDOUT
 
 pio_read_done:
+    ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
 .size mmc_pio_read_block, . - mmc_pio_read_block
+
+// ------------------------------------------------------------
+// mmc_topckgen_hclk() -> x0 = MSDC0 source clock (hclk) in Hz
+// #108: reads TOPCKGEN CLK_CFG_3 (CKSYS base 0x10000000 + 0x70,
+// vendor mt_clkmgr_64.c CLK_CFG_3 / MUX_MSDC50_0: sel[19:16],
+// pdn bit23; 6=200 MHz, 2=400 MHz, 1=800 MHz, all from MSDCPLL).
+// 200/400 MHz selections are kept as-is. 800 MHz cannot reach the
+// 400 kHz identification clock through the MSDC divider
+// (800M/4 = 200M core, /255 ~= 784 kHz > 400 kHz), and any unknown
+// selection is likewise unusable, so those are re-muxed to
+// 200 MHz: set pdn, change sel, clear pdn (vendor clkmux
+// disable/sel/enable ops). The PERI clock gate for MSDC0
+// (MT_CG_PERI_MSDC30_0) is NOT touched: LK already enabled it
+// (on-device probe showed CKSTB=1 before our init). Guarded to
+// real MT6795 builds (`-DUART_MT6795`, never the fake-MMIO
+// self-test); elsewhere defaults to 200 MHz. Preserves x19-x24.
+// ------------------------------------------------------------
+.global mmc_topckgen_hclk
+.type mmc_topckgen_hclk, @function
+mmc_topckgen_hclk:
+#if defined(UART_MT6795) && !defined(MMC_SELFTEST)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    movz x19, #0x1000, lsl #16      // CKSYS base 0x10000000
+    ldr w20, [x19, #0x70]           // CLK_CFG_3
+    mov w9, w20
+    lsr w9, w9, #16
+    and w9, w9, #0xF                // MUX_MSDC50_0 sel[19:16]
+    cmp w9, #6
+    b.eq 2f                         // 200 MHz already selected
+    cmp w9, #2
+    b.ne 1f                         // not 400 MHz either: re-mux
+    movz x0, #0x8400
+    movk x0, #0x17D7, lsl #16        // 400 MHz
+    b 3f
+2:
+    movz x0, #0xC200
+    movk x0, #0x0BEB, lsl #16        // 200 MHz
+    b 3f
+1:  // 800 MHz or unknown: re-mux to 200 MHz (sel=6) glitch-free-ish:
+    // vendor clkmux ops — disable (set pdn), sel RMW, enable (clr pdn).
+    orr w20, w20, #(1 << 23)
+    str w20, [x19, #0x70]
+    bic w20, w20, #0xF0000
+    mov w9, #6
+    lsl w9, w9, #16
+    orr w20, w20, w9
+    bic w20, w20, #(1 << 23)
+    str w20, [x19, #0x70]
+    movz x0, #0xC200
+    movk x0, #0x0BEB, lsl #16        // 200 MHz
+3:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+#else
+    movz x0, #0xC200
+    movk x0, #0x0BEB, lsl #16        // 200 MHz
+    ret
+#endif
+.size mmc_topckgen_hclk, . - mmc_topckgen_hclk
 
 // ------------------------------------------------------------
 // mmc_init() -> x0 (0=ok, <0=error)
@@ -908,33 +1281,82 @@ mmc_init:
     ldr x20, [x19]
     cbnz x20, init_done_ok
 
-    // Software reset MSDC
-    mov x0, #0x00                    // MSDC_CFG
-    mov w1, #(1 << 7)                // RST bit
-    bl mmc_reg_write
-    mov x0, #10000                   // 10 ms
-    bl udelay
+    // #108/vendor probe order (sd.c msdc_drv_probe + init_hw):
+    // select the MSDC50 clock source, set MODE, soft-reset,
+    // disable card-detect + interrupts, zero pad tune, DDLSEL,
+    // PATCH_BIT1/PATCH_BIT0, SDC_CFG (DTOC=3, SDIO, 1-bit bus),
+    // then program the identification clock (400 kHz).
+    // NOTE: no CKSYS/PERI-gate writes here beyond the mux select
+    // in mmc_topckgen_hclk — LK already enabled the MSDC0 gate.
+    bl mmc_topckgen_hclk
+    mov x23, x0                      // hclk_hz (preserved across calls)
 
-    // Configure pins (pull-up CMD/DAT)
+    // MSDC_CFG: MODE=1 (SD/MMC), PIO=1, START_BIT=3 (RMW; other
+    // fields — CKPDN=0 auto-gated clock — preserved).
+    mov x0, #0x00                    // MSDC_CFG
+    bl mmc_reg_read
+    mov w1, w0
+    orr w1, w1, #CFG_MODE
+    orr w1, w1, #CFG_PIO
+    orr w1, w1, #CFG_START_BIT
+    mov x0, #0x00
+    bl mmc_reg_write
+
+    // Soft-reset controller+FIFO and clear latched events.
+    bl mmc_hw_reset
+
+    // Disable card detection (eMMC is fixed media).
+    mov x0, #0x08                    // MSDC_PS
+    bl mmc_reg_read
+    bic w1, w0, #1                   // CDEN=0
+    mov x0, #0x08
+    bl mmc_reg_write
+
+    // Disable all interrupts (polling-only driver) and clear latches.
+    mov x0, #0x10                    // MSDC_INTEN
+    mov w1, #0
+    bl mmc_reg_write
+    bl mmc_clear_status
+
+    // Pad tune reset, then IOCON: 0, then DDLSEL=1 (vendor probe).
+    mov x0, #0xEC                    // MSDC_PAD_TUNE
+    mov w1, #0
+    bl mmc_reg_write
     mov x0, #0x04                    // MSDC_IOCON
-    mov w1, #0x0F                    // PU_DAT | PU_CMD | PU_DAT1 | PU_DAT0
+    mov w1, #8                       // DDLSEL (bit3)
     bl mmc_reg_write
 
-    // Disable clock power down, enable PIO mode
-    mov x0, #0x00                    // MSDC_CFG
-    mov w1, #(1 << 6)                // PIO mode
+    // PATCH_BIT1 = 0xFFFF00C9 (eMMC; vendor probe), PATCH_BIT0
+    // bit30 (DETWR_CRCTMO: write-CRC timeout detection) set.
+    mov x0, #0xB4                    // MSDC_PATCH_BIT1
+    movz w1, #0x00C9
+    movk w1, #0xFFFF, lsl #16
+    bl mmc_reg_write
+    mov x0, #0xB0                    // MSDC_PATCH_BIT0
+    bl mmc_reg_read
+    movz w1, #0x4000, lsl #16        // bit30
+    orr w1, w0, w1
+    mov x0, #0xB0
     bl mmc_reg_write
 
-    // Set block size to 512
-    mov x0, #0x20                    // SDC_CFG
-    mov w1, #MMC_BLOCK_SIZE
+    // SDC_CFG: DTOC=3 (bits31:24), SDIO set (bit19, vendor probe),
+    // BUSWIDTH=0 (1-bit throughout; legacy SDR timing <=25 MHz).
+    mov x0, #0x30                    // SDC_CFG
+    movz w1, #0x0308, lsl #16        // (3<<24) | (1<<19)
     bl mmc_reg_write
 
-    // Store block size
+    // Store block size (SDC_CMD BLKSZ field carries 512 per command).
     adrp x19, g_mmc_block_size
     add x19, x19, :lo12:g_mmc_block_size
     mov w20, #MMC_BLOCK_SIZE
     str w20, [x19]
+
+    // Identification clock: 400 kHz (vendor HOST_MIN_MCLK class).
+    mov x0, x23                      // hclk_hz
+    movz x1, #0x1A80
+    movk x1, #0x0006, lsl #16        // 400 kHz identification clock
+    bl mmc_clock_set_div
+    cbnz x0, init_fail
 
     // CMD0: GO_IDLE_STATE
     mov x0, #CMD0
@@ -957,7 +1379,7 @@ mmc_init:
     mov x4, #0
     bl mmc_send_cmd
     // CMD8 may fail on older cards, that's ok
-    mov x0, #0x30                    // SDC_RESP0
+    mov x0, #0x40                    // SDC_RESP0
     bl mmc_reg_read
     // Check voltage acceptance (bits 8-11 = VHS, bits 0-7 = check pattern)
     // We just continue
@@ -971,15 +1393,15 @@ mmc_init:
 1:  // CMD1 loop: send OCR until card is ready (bit 31 = 1)
     mov x0, #CMD1
     movz w1, #0x8000
-    movk w1, #0xFF, lsl #16
-    movk w1, #0x40, lsl #0
+    movk w1, #0x40FF, lsl #16        // HCS (bit30) | voltage window
+                                     // 2.7-3.6V (bits23:16) = 0x40FF8000
     mov x2, #RSP_R3
     mov x3, #0
     mov x4, #0
     bl mmc_send_cmd
     cbnz x0, init_fail
 
-    mov x0, #0x30                    // SDC_RESP0 (OCR)
+    mov x0, #0x40                    // SDC_RESP0 (OCR)
     bl mmc_reg_read
     tbnz w0, #31, 2f                 // busy bit set = card ready
     mov x0, #10000                   // 10 ms
@@ -1020,12 +1442,12 @@ mmc_init:
     bl mmc_send_cmd
     cbnz x0, init_fail
 
-    mov x0, #0x30                    // SDC_RESP0
-    bl mmc_reg_read
-    // RCA is in upper 16 bits of response
-    lsr w20, w0, #16
+    // eMMC RCA is fixed at 1 by the spec (CMD3 takes no address
+    // argument on MMC; the SD-style RCA-in-response does not apply).
+    // The old code stored RESP0[31:16] (R1 status bits) here.
     adrp x19, g_mmc_rca
     add x19, x19, :lo12:g_mmc_rca
+    mov w20, #1
     str w20, [x19]
 
     // CMD9: SEND_CSD
@@ -1085,6 +1507,15 @@ mmc_init:
     bl mmc_send_cmd
     cbnz x0, init_fail
 
+    // Raise the bus clock to 25 MHz (legacy SDR maximum) now that
+    // identification is done at 400 kHz (vendor msdc_set_mclk on
+    // ios.clock change; data transfers never exceed this here).
+    mov x0, x23                      // hclk_hz
+    movz x1, #0x7840
+    movk x1, #0x017D, lsl #16        // 25 MHz bus clock
+    bl mmc_clock_set_div
+    cbnz x0, init_fail
+
     // CMD16: SET_BLOCKLEN (512)
     mov x0, #CMD16
     mov x1, #MMC_BLOCK_SIZE
@@ -1094,16 +1525,8 @@ mmc_init:
     bl mmc_send_cmd
     cbnz x0, init_fail
 
-    // Mark initialized
-    mov x20, #1
-    str x20, [x19]                   // g_mmc_initialized (overwrites capacity, fix below)
-
-    // Fix: re-store capacity
-    adrp x19, g_mmc_capacity_blocks
-    add x19, x19, :lo12:g_mmc_capacity_blocks
-    str x21, [x19]
-
-    // Mark initialized
+    // Mark initialized (capacity was already stored above; the old
+    // store-to-wrong-symbol + re-store dance is gone).
     adrp x19, g_mmc_initialized
     add x19, x19, :lo12:g_mmc_initialized
     mov x20, #1
@@ -1168,6 +1591,13 @@ mmc_read_block_once:
     // Check count
     cbz x21, read_fail_count
 
+    // #108: SDC_BLK_NUM is programmed BEFORE the data command
+    // (vendor sets the block count ahead of CMD17/18/24/25; the
+    // BLKSZ field in SDC_CMD alone does not count blocks).
+    mov x0, #0x50                    // SDC_BLK_NUM
+    mov x1, x21
+    bl mmc_reg_write
+
     // Choose command: CMD17 for single, CMD18 for multi
     cmp x21, #1
     beq read_single
@@ -1184,51 +1614,13 @@ mmc_read_block_once:
     // R1 permanent-error check (#103): any of bits 31..19 except
     // COM_CRC_ERROR (bit 23, transient) means the card rejected the
     // command — retrying cannot help, report -EIO.
-    mov x0, #0x30                    // SDC_RESP0 (R1)
+    mov x0, #0x40                    // SDC_RESP0 (R1)
     bl mmc_reg_read
     movz w22, #0xFF78, lsl #16       // R1_PERMANENT_MASK
     and w22, w0, w22
-    cbz w22, 1f
+    cbz w22, read_pio
     mov x24, #EIO
     b read_once_stop_fail
-1:
-    // Set block count
-    mov x0, #0x40                    // SDC_BLK_NUM
-    mov x1, x21
-    bl mmc_reg_write
-
-    // PIO read multiple blocks
-    mov x22, x20                     // dest buffer
-    mov x23, x21                     // remaining blocks
-    adrp x24, g_mmc_block_size
-    add x24, x24, :lo12:g_mmc_block_size
-    ldr w24, [x24]                   // block size
-
-read_multi_loop:
-    mov x0, x22
-    mov x1, x24
-    bl mmc_pio_read_block
-    cmp x0, #0
-    b.gt 1f
-    mov x24, x0                      // classified rc (-EILSEQ/-ETIMEDOUT)
-    b read_once_stop_fail            // stop the streaming transfer first
-
-1:
-    add x22, x22, x24                // advance buffer
-    subs x23, x23, #1
-    b.ne read_multi_loop
-
-    // Send CMD12 to stop multi-block transfer
-    mov x0, #12                      // CMD12
-    mov x1, #0
-    mov x2, #RSP_R1B
-    mov x3, #0
-    mov x4, #0
-    bl mmc_send_cmd
-    // Ignore CMD12 errors
-
-    mov x0, x21                      // return count
-    b read_done
 
 read_single:
     // CMD17: READ_SINGLE_BLOCK
@@ -1241,29 +1633,49 @@ read_single:
     cbnz x0, read_done               // classified rc preserved (#103)
 
     // R1 permanent-error check (#103), as in the multi-block path.
-    mov x0, #0x30                    // SDC_RESP0 (R1)
+    mov x0, #0x40                    // SDC_RESP0 (R1)
     bl mmc_reg_read
     movz w22, #0xFF78, lsl #16       // R1_PERMANENT_MASK
     and w22, w0, w22
     cbnz w22, read_r1_perm_single
 
-    // Set block count = 1
-    mov x0, #0x40                    // SDC_BLK_NUM
-    mov w1, #1
-    bl mmc_reg_write
-
-    // PIO read
+read_pio:
+    // One PIO transfer for the whole request (count*512 bytes);
+    // XFER_COMPL then covers the full multi-block transfer (#108).
     mov x0, x20                      // buffer
     adrp x1, g_mmc_block_size
     add x1, x1, :lo12:g_mmc_block_size
     ldr w1, [x1]
+    mul x1, x1, x21                  // size = count * block_size
     bl mmc_pio_read_block
     cmp x0, #0
-    b.gt 2f
-    b read_done                      // classified rc preserved (#103)
+    b.gt read_ok
+    mov x24, x0                      // classified rc (-EILSEQ/-ETIMEDOUT)
+    cmp x21, #1
+    b.eq read_fail_rc
+    b read_once_stop_fail            // stop the streaming transfer first
 
-2:  // Success
+read_ok:
+    cmp x21, #1
+    b.eq read_ok_single
+    // Explicit CMD12 stop (no autocmd12 in this driver).
+    mov x0, #CMD12
+    mov x1, #0
+    mov x2, #RSP_R1B
+    mov x3, #0
+    mov x4, #0
+    bl mmc_send_cmd
+    // Ignore CMD12 errors
+    mov x0, x21                      // return count
+    b read_done
+
+read_ok_single:
     mov x0, #1                       // 1 block read
+    b read_done
+
+read_fail_rc:
+    mov x0, x24
+    b read_done
 
 read_done:
     ldp x23, x24, [sp], #16
@@ -1403,12 +1815,17 @@ mmc_write_block_once:
     // Check count
     cbz x21, write_fail_count
 
+    // #108: SDC_BLK_NUM before the data command (see read path).
+    mov x0, #0x50                    // SDC_BLK_NUM
+    mov x1, x21
+    bl mmc_reg_write
+
     // Choose command: CMD24 for single, CMD25 for multi
     cmp x21, #1
     beq write_single
 
     // Multi-block write: CMD25
-    mov x0, #25                      // CMD25
+    mov x0, #CMD25
     mov x1, x19                      // LBA
     mov x2, #RSP_R1
     mov x3, #1                       // with_data
@@ -1417,94 +1834,69 @@ mmc_write_block_once:
     cbnz x0, write_done              // classified rc preserved (#103)
 
     // R1 permanent-error check (#103), as in the read path.
-    mov x0, #0x30                    // SDC_RESP0 (R1)
+    mov x0, #0x40                    // SDC_RESP0 (R1)
     bl mmc_reg_read
     movz w22, #0xFF78, lsl #16       // R1_PERMANENT_MASK
     and w22, w0, w22
-    cbz w22, 1f
+    cbz w22, write_pio
     mov x24, #EIO
     b write_once_stop_fail
-1:
-    // Set block count
-    mov x0, #0x40                    // SDC_BLK_NUM
-    mov x1, x21
-    bl mmc_reg_write
 
-    // PIO write multiple blocks
-    mov x22, x20                     // src buffer
-    mov x23, x21                     // remaining blocks
-    adrp x24, g_mmc_block_size
-    add x24, x24, :lo12:g_mmc_block_size
-    ldr w24, [x24]                   // block size
+write_single:
+    // CMD24: WRITE_SINGLE_BLOCK
+    mov x0, #CMD24
+    mov x1, x19                      // LBA
+    mov x2, #RSP_R1
+    mov x3, #1                       // with_data
+    mov x4, #0                       // write
+    bl mmc_send_cmd
+    cbnz x0, write_done              // classified rc preserved (#103)
 
-write_multi_loop:
-    // Wait for FIFO ready (TXDATA)
-    mov x0, #0x14                    // MSDC_FIFOCS
+    // R1 permanent-error check (#103), as in the read path.
+    mov x0, #0x40                    // SDC_RESP0 (R1)
     bl mmc_reg_read
-    tbnz w0, #1, write_fifo_ready    // TXFIFOCNT > 0 means space available
-    // Simple polling - in real hardware check FIFO count
-    // For now just proceed
+    movz w22, #0xFF78, lsl #16       // R1_PERMANENT_MASK
+    and w22, w0, w22
+    cbnz w22, write_r1_perm_single
 
-write_fifo_ready:
-    mov x0, x22
-    mov x1, x24
+write_pio:
+    // One PIO transfer for the whole request (count*512 bytes);
+    // FIFO-space handling lives in mmc_pio_write_block (#108 —
+    // the old stub poll of FIFOCS bit1 is gone).
+    mov x0, x20                      // buffer
+    adrp x1, g_mmc_block_size
+    add x1, x1, :lo12:g_mmc_block_size
+    ldr w1, [x1]
+    mul x1, x1, x21                  // size = count * block_size
     bl mmc_pio_write_block
     cmp x0, #0
-    b.gt 1f
-    mov x24, x0                      // classified rc; x24 block-size is dead now
+    b.gt write_ok
+    mov x24, x0                      // classified rc (-EILSEQ/-ETIMEDOUT)
+    cmp x21, #1
+    b.eq write_fail_rc
     b write_once_stop_fail           // stop the streaming transfer first
 
-1:
-    add x22, x22, x24                // advance buffer
-    subs x23, x23, #1
-    b.ne write_multi_loop
-
-    // Send CMD12 to stop multi-block transfer
-    mov x0, #12                      // CMD12
+write_ok:
+    cmp x21, #1
+    b.eq write_ok_single
+    // Explicit CMD12 stop (no autocmd12 in this driver).
+    mov x0, #CMD12
     mov x1, #0
     mov x2, #RSP_R1B
     mov x3, #0
     mov x4, #0
     bl mmc_send_cmd
     // Ignore CMD12 errors
-
     mov x0, x21                      // return count
     b write_done
 
-write_single:
-    // CMD24: WRITE_SINGLE_BLOCK
-    mov x0, #24                      // CMD24
-    mov x1, x19                      // LBA
-    mov x2, #RSP_R1
-    mov x3, #1                       // with_data
-    mov x4, #0                       // write
-    bl mmc_send_cmd
-    cbnz x0, write_done              // classified rc preserved (#103)
-
-    // R1 permanent-error check (#103), as in the read path.
-    mov x0, #0x30                    // SDC_RESP0 (R1)
-    bl mmc_reg_read
-    movz w22, #0xFF78, lsl #16       // R1_PERMANENT_MASK
-    and w22, w0, w22
-    cbnz w22, write_r1_perm_single
-
-    // Set block count = 1
-    mov x0, #0x40                    // SDC_BLK_NUM
-    mov w1, #1
-    bl mmc_reg_write
-
-    // PIO write
-    mov x0, x20                      // buffer
-    adrp x1, g_mmc_block_size
-    add x1, x1, :lo12:g_mmc_block_size
-    ldr w1, [x1]
-    bl mmc_pio_write_block
-    cmp x0, #0
-    b.gt 2f
-    b write_done                     // classified rc preserved (#103)
-
-2:  // Success
+write_ok_single:
     mov x0, #1                       // 1 block written
+    b write_done
+
+write_fail_rc:
+    mov x0, x24
+    b write_done
 
 write_done:
     ldp x23, x24, [sp], #16
@@ -1614,7 +2006,12 @@ write_wrap_done:
 .size mmc_write_block, . - mmc_write_block
 
 // ------------------------------------------------------------
-// mmc_pio_write_block(buffer, size) -> x0 (bytes written or 0 error)
+// mmc_pio_write_block(buffer, size) -> x0 (bytes written or <0 error)
+// #108: vendor-style PIO transmit — fill MSDC_TXDATA while
+// MSDC_FIFOCS TXCNT (bytes in the 128 B FIFO) leaves room,
+// watching MSDC_INT DATCRCERR/DATTMO, then wait for XFER_COMPL
+// (mmc_wait_data_done) for the whole transfer. Bounded by
+// DATA_TIMEOUT_MS of no-progress polling.
 // ------------------------------------------------------------
 .global mmc_pio_write_block
 .type mmc_pio_write_block, @function
@@ -1623,29 +2020,73 @@ mmc_pio_write_block:
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
 
-    mov x19, x0                      // buffer
-    mov x20, x1                      // size
+    mov x19, x0                      // src pointer (advances)
+    mov x20, x1                      // remaining bytes
+    mov x22, x1                      // total size (return value)
+    mov x21, #DATA_TIMEOUT_MS        // no-progress budget (ms)
+    cbz x20, pio_write_xfer
 
-    // Wait for data phase ready
+pio_write_loop:
+    // Data-phase errors first (latched in MSDC_INT).
+    mov x0, #0x0C                    // MSDC_INT
+    bl mmc_reg_read
+    tbnz w0, #15, pio_write_crc      // DATCRCERR
+    tbnz w0, #14, pio_write_tmo      // DATTMO
+    cbz x20, pio_write_xfer          // all bytes pushed to the FIFO
+    mov x0, #0x14                    // MSDC_FIFOCS
+    bl mmc_reg_read
+    mov x9, x0
+    lsr x9, x9, #16
+    and x9, x9, #0xFF                // TXCNT (bytes)
+    mov x10, #128
+    sub x9, x10, x9                  // free bytes in the 128 B FIFO
+    cbz x9, pio_write_poll
+    cmp x9, x20
+    csel x9, x9, x20, ls             // chunk = min(free, remaining)
+    lsr x9, x9, #2                   // whole words
+    cbz x9, pio_write_poll
+    mov x23, x9                      // words this chunk
+pio_write_word:
+    ldr w1, [x19], #4
+    mov x0, #0x18                    // MSDC_TXDATA
+    bl mmc_reg_write
+    sub x20, x20, #4
+    subs x23, x23, #1
+    b.ne pio_write_word
+    b pio_write_loop
+
+pio_write_poll:
+    mov x0, #1000                    // 1 ms
+    bl udelay
+    subs x21, x21, #1
+    b.ne pio_write_loop
+    mov x0, #ETIMEDOUT
+    b pio_write_done
+
+pio_write_xfer:
     mov x0, #DATA_TIMEOUT_MS
     bl mmc_wait_data_done
     cbnz x0, pio_write_done
+    mov x0, x22                      // return bytes written
+    b pio_write_done
 
-    // Write to TXDATA port (FIFO) - 32-bit writes
-    mov x21, x20
-    lsr x21, x21, #2                 // number of 32-bit words
-    mov x22, x19                     // src pointer
-1:
-    ldr w1, [x22], #4
-    mov x0, #0x18                    // MSDC_TXDATA
+pio_write_crc:
+    mov x0, #0x0C
+    movz w1, #INT_DAT_MASK
+    bl mmc_reg_write                 // W1C: clear data events
+    mov x0, #EILSEQ
+    b pio_write_done
+
+pio_write_tmo:
+    mov x0, #0x0C
+    movz w1, #INT_DAT_MASK
     bl mmc_reg_write
-    subs x21, x21, #1
-    b.ne 1b
-
-    mov x0, x20                      // return bytes written
+    mov x0, #ETIMEDOUT
 
 pio_write_done:
+    ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
@@ -1779,6 +2220,7 @@ mmc_fake_reset:                      // x0=mode, x1=fail_left; clobbers x9,x10
     ret
 .size mmc_fake_reset, . - mmc_fake_reset
 
+    .align 4                       // code after .asciz data: keep bl targets aligned
 .global mmc_fault_selftest
 .type mmc_fault_selftest, @function
 mmc_fault_selftest:
@@ -1787,9 +2229,10 @@ mmc_fault_selftest:
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
     stp x23, x24, [sp, #-16]!
-    sub sp, sp, #1024                // read buf [sp,512) + write buf [sp+512,1024)
+    sub sp, sp, #4096                // read buf [sp,2048) (4-block case5)
+                                     // + write buf [sp+2048,2560)
     mov x20, sp                      // read buffer
-    add x21, sp, #512                // write buffer
+    add x21, sp, #2048               // write buffer
     mov x19, #0                      // failure count
     mov x9, #0
 1:  strb w9, [x21, x9]
@@ -2041,7 +2484,7 @@ cs_fail:
     adr x0, msg_mmcst_fail
     bl uart_puts
 cs_done:
-    add sp, sp, #1024
+    add sp, sp, #4096
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
