@@ -4,9 +4,10 @@ Issue #53 [P6-03]. The first user process owns startup and service
 supervision: it boots at EL0 as task 1, spawns services, restarts them when
 they exit, crash or are killed, and reaps orphans adopted from dead parents.
 Implementation: `user/init/init.S` (EL0 flat program), kernel support in
-`kernel/sched/sched.S` and syscalls 15–23 in `kernel/syscall.S`. Acceptance:
+`kernel/sched/sched.S` and syscalls 15–26 in `kernel/syscall.S`. Acceptance:
 `make initelf` + `tests/unit/test_init53.sh` under QEMU; the AINA-FS
-open/read/write/close surface (20–23) is accepted by `make initfself` +
+open/read/write/close/lseek/fstat/unlink surface (20–26) and `/init.conf`
+parsing into the service table are accepted by `make initfself` +
 `tests/unit/test_ainafs_syscall.sh` (RAM-stub FS image mounted at boot).
 
 ## Kernel primitives (#53)
@@ -36,7 +37,7 @@ task `EXITED` with status 137 via `task_exit` (so reparenting happens too).
 Slot lifetime is unchanged otherwise: an exited task stays visible in
 `tasks` until it is reaped or `sched_alloc_slot` reclaims the slot (#112).
 
-## Syscalls 15–23
+## Syscalls 15–26
 
 | # | Name | Arguments | Result |
 |---|---|---|---|
@@ -49,6 +50,9 @@ Slot lifetime is unchanged otherwise: an exited task stays visible in
 | 21 | `aina_read` | `x0` = fd, `x1` = buf, `x2` = count | bytes read (0 at EOF); `-EBADF` for closed/wrong-owner/WRONLY fds |
 | 22 | `aina_write` | `x0` = fd, `x1` = buf, `x2` = count | bytes written; `-EBADF` for RDONLY fds; `-ENOSPC`/`-EIO` from AINA-FS |
 | 23 | `aina_close` | `x0` = fd | 0; `-EBADF` if not open by this task |
+| 24 | `aina_lseek` | `x0` = fd, `x1` = signed offset, `x2` = whence (0 `SEEK_SET`, 1 `SEEK_CUR`, 2 `SEEK_END`) | new position; `-EINVAL` for bad whence or a negative result; `-EBADF` if not open by this task |
+| 25 | `aina_fstat` | `x0` = fd, `x1` = out (24 bytes: `+0` u64 inode, `+8` u64 size, `+16` u32 mode, `+20` u32 flags) | 0; `-EBADF`/`-EFAULT`. Stat-by-path is open+fstat+close from userland |
+| 26 | `aina_unlink` | `x0` = path (same copying/resolution rules as `aina_open`) | 0; `-ENOENT`/`-ENOTDIR`/`-EISDIR` (directories are rejected here; `afs_unlink` itself does not check) |
 
 `wait` blocks with the same yield loop as `read`: it re-checks after every
 `task_yield` (a child exiting, or its slot being reclaimed, is picked up on
@@ -58,17 +62,20 @@ runs on the caller's TTBR0, so user VAs are readable at EL1 and the loader
 copies them into the child's slab. The child's kernel stack is
 auto-allocated (`task_create_user` with top = 0).
 
-The AINA-FS file syscalls (20–23) keep a 16-slot fd table (fds ≥ 3,
-owner-pid checked, per-fd position, no `lseek` yet). `aina_open` copies
+The AINA-FS file syscalls (20–26) keep a 16-slot fd table (fds ≥ 3,
+owner-pid checked, per-fd position). `aina_open` copies
 the path to a kernel buffer (byte-wise validation, ≤256 bytes), walks
 components from the root inode with `afs_lookup` (`.` skipped; missing
 final component created under `O_CREAT`; directories rejected with
 `-EISDIR`), and `O_TRUNC` zeroes the inode size. Reads/writes call
-`afs_read_file`/`afs_write_file` at the fd position and advance it.
+`afs_read_file`/`afs_write_file` at the fd position and advance it;
+`aina_lseek` repositions it (`SEEK_END` reads the inode size), `aina_fstat`
+reports inode/size/mode/flags, and `aina_unlink` resolves the parent path
+and calls `afs_unlink`.
 Because AINA-FS helpers nest 4 KiB block buffers on the caller's kernel
 stack, per-task kernel stacks are 32 KiB (stride 32768 in
 `kernel/sched/sched.S`, all explicit stack-top sites updated). Builds
-without `ainafs.S` linked (plain QEMU) return `-ENODEV` from 19–23.
+without `ainafs.S` linked (plain QEMU) return `-ENODEV` from 19–26.
 
 ## The init program
 
@@ -82,18 +89,27 @@ embeds the grandchild `gc.aina` from `user/init/gc.S`):
 3. Mount AINA-FS via `SYS_AINA_MOUNT` (19): mounts the "cache" partition,
    prints `INIT: AINA-FS mounted (cache partition)` on success or
    `INIT: AINA-FS mount failed` on error (QEMU builds return `-ENODEV`).
-4. Read `/init.conf` via `SYS_AINA_OPEN`/`READ`/`CLOSE` (20/21/23):
-   logs `INIT: /init.conf:` + the file contents + `INIT: /init.conf done`,
-   or `INIT: /init.conf unavailable ...` when open fails (plain QEMU).
-5. Spawn `svc-a` (argv0 selects behaviour): it spawns `gc`, exits 3.
-   Init reaps status 3 and restarts (#1); `gc` is adopted by PID 1.
+4. Read `/init.conf` via `SYS_AINA_OPEN`/`READ`/`CLOSE` (20/21/23) into a
+   stack buffer (1023-byte cap), log `INIT: /init.conf:` + contents +
+   `INIT: /init.conf done`, then parse `service <name>` lines (max 16;
+   `#` comments, blank and unknown lines ignored; names NUL-terminated in
+   place) into the service table and log `INIT: init.conf services=N`.
+   When open fails (`INIT: /init.conf unavailable ...`, plain QEMU) or no
+   service lines are found (`... has no services ...`), the compiled-in
+   `svc-a..d` table below is used instead.
+5. Spawn the next table service (steps 5–8 use the compiled-in fallback
+   order/names; a file table can reorder/rename — the acceptance FS test
+   runs `worker-d,a,b,c` from the file). `svc-a` (argv0 selects behaviour)
+   spawns `gc`, exits 3. Init reaps status 3 and restarts (#1); `gc` is
+   adopted by PID 1.
 6. `svc-b` faults on a kernel address → kernel kills it (139) → restart (#2).
 7. `svc-c` spawns `gc`, sleeps 5 s → init `SYS_KILL`s it (137) → restart (#3).
-8. `svc-d` runs the FS write probe (`O_CREAT|O_TRUNC` write + readback
-   compare via syscalls 20–23; silent exit(0) where no FS is linked),
-   exits 0 → restart count 4 → init drains adopted orphans with
-   `wait(-1)` until `-ECHILD`, prints both `INIT: reaped orphan ...` lines,
-   then `INIT: PASS supervision complete` and exits 0.
+8. `svc-d` runs the FS probe (`O_CREAT|O_TRUNC` write + readback compare +
+   `fstat` + `lseek` tail-read + `unlink`/reopen-`-ENOENT` via syscalls
+   20–26; silent exit(0) where no FS is linked), exits 0 → restart count 4 →
+   init drains adopted orphans with `wait(-1)` until `-ECHILD`, prints both
+   `INIT: reaped orphan ...` lines, then `INIT: PASS supervision complete`
+   and exits 0.
 
 So the acceptance criteria hold in QEMU: boot reaches the supervisor
 automatically, a crashed **or killed** service is restarted, and orphans
@@ -101,11 +117,15 @@ are adopted and reaped (they do not accumulate).
 
 ### Config
 
-The service table is still compiled into init for now (the `svc-a..d`
-sequence above): init *reads and logs* `/init.conf` at startup, but does
-not parse it yet. Parsing the file into the service table is the next
-slice; the supervision loop is unchanged either way. This is an explicit
-deferral, not a silent omission.
+The service table comes from `/init.conf` (`service <name>` lines parsed
+at startup, max 16; the 1152-byte stack buffer holding the file copy and
+the parsed name pointers stays allocated for the supervision lifetime).
+Missing/unreadable file or a file with no `service` lines falls back to
+the compiled-in `svc-a..d` table. In the acceptance image every table name
+is passed as argv0 to the same embedded `svc` image (behaviour selected by
+the name's last char; the kill test arms on a trailing `c`). Loading a
+distinct binary per service (exec-by-path from AINA-FS) is future work, as
+is raising the 1023-byte read cap for large configs.
 
 ## Limits / next steps
 

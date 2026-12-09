@@ -167,10 +167,13 @@ negative errno (not a separate status register).
 | 21 | `aina_read` | `x0` = fd, `x1` = buf, `x2` = count | bytes read, or `-EBADF`/`-EFAULT` (#53) |
 | 22 | `aina_write` | `x0` = fd, `x1` = buf, `x2` = count | bytes written, or `-EBADF`/`-EFAULT` (#53) |
 | 23 | `aina_close` | `x0` = fd | 0, or `-EBADF` (#53) |
+| 24 | `aina_lseek` | `x0` = fd, `x1` = signed offset, `x2` = whence (0 SET, 1 CUR, 2 END) | new position, or `-EBADF`/`-EINVAL` (#53) |
+| 25 | `aina_fstat` | `x0` = fd, `x1` = out 24 B `{+0 u64 inode, +8 u64 size, +16 u32 mode, +20 u32 flags}` | 0, or `-EBADF`/`-EFAULT` (#53) |
+| 26 | `aina_unlink` | `x0` = path | 0, or `-ENOENT`/`-ENOTDIR`/`-EISDIR`/`-ENODEV` (#53) |
 
 Error numbers currently used: `EPERM = -1`, `ESRCH = -3`, `EBADF = -9`,
 `ECHILD = -10`, `EAGAIN = -11`, `EFAULT = -14`, `ENODEV = -19`, `EINVAL = -22`,
-`ENOSYS = -38`. The AINA-FS syscalls (19–23) additionally use `ENOENT = -2`,
+`ENOSYS = -38`. The AINA-FS syscalls (19–26) additionally use `ENOENT = -2`,
 `EIO = -5`, `EISDIR = -21`, `ENOTDIR = -20` and `EMFILE = -24`.
 `write` to fd 1 or 2 goes to the UART and keeps the legacy NUL-terminated stop
 so the shell's string helpers behave as before.
