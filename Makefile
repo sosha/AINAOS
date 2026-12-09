@@ -58,6 +58,12 @@ PREREQ_SYMTAB := $(BUILD)/symtab.$(PLATFORM).prereq.S
 LLM_ELF       := $(BUILD)/ainaos.$(PLATFORM).llm.elf
 LLM_NOSYM     := $(BUILD)/ainaos.$(PLATFORM).llm.nosym.elf
 LLM_SYMTAB    := $(BUILD)/symtab.$(PLATFORM).llm.S
+# MMC fault-injection image (#103): QEMU build that links the real
+# drivers/mmc_mtk.S with -DMMC_SELFTEST (fake MMIO, scripted CRC/timeout/R1
+# errors) instead of the RAM stub. PLATFORM=qemu only.
+MMC_ELF       := $(BUILD)/ainaos.mmcself.elf
+MMC_NOSYM     := $(BUILD)/ainaos.mmcself.nosym.elf
+MMC_SYMTAB    := $(BUILD)/symtab.mmcself.S
 GEN_SYMTAB   := tools/gen_symtab.py
 MKAINABIN    := tools/mkainabin.py
 LDS     := boot/linker.ld
@@ -76,6 +82,8 @@ endif
 
 # Ensure start.S (entry point) is linked first so the flat binary starts at _start, not panic
 PAYLOAD_SRCS := boot/start.S $(sort $(filter-out boot/start.S,$(PAYLOAD_SRCS)))
+# MMC fault-injection source list (#103): real driver restored for QEMU.
+MMC_SRCS      := $(filter-out drivers/mmc_mtk.S,$(PAYLOAD_SRCS)) drivers/mmc_mtk.S
 
 AARCH64_FLAGS := -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none
 ifeq ($(UART_QEMU),1)
@@ -85,7 +93,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795 -DPLATFORM_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf timer-soak
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf timer-soak
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -274,6 +282,22 @@ $(LLM_ELF): $(PAYLOAD_SRCS) $(LDS) $(LLM_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DLLM_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(LLM_SYMTAB)
 
 llmelf: $(LLM_ELF)
+
+# MMC fault-injection image (#103): real MSDC driver + fake MMIO. The
+# -DMMC_SELFTEST build swaps mmc_reg_read/write for a scripted register
+# block and runs mmc_fault_selftest during boot (tests/unit/test_mmc.sh).
+# QEMU/virt only: PLATFORM=mt6795 would also run platform_init first.
+$(MMC_NOSYM): $(MMC_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DMMC_SELFTEST -T $(LDS) -o $@ $(MMC_SRCS)
+
+$(MMC_SYMTAB): $(MMC_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(MMC_NOSYM) --out $@
+
+$(MMC_ELF): $(MMC_SRCS) $(LDS) $(MMC_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DMMC_SELFTEST -T $(LDS) -o $@ $(MMC_SRCS) $(MMC_SYMTAB)
+
+mmcselfelf: $(MMC_ELF)
 
 timer-soak: $(SOAK_ELF)
 	bash tests/soak/timer_soak.sh $(SOAK_ELF)

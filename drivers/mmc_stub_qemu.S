@@ -23,6 +23,12 @@
 g_mmc_stub_base:
     .zero 8
 
+// The stub functions are excluded from MMC_SELFTEST builds: the
+// fault-injection image links the real drivers/mmc_mtk.S (fake MMIO)
+// instead. The BSS symbol above stays defined because kernel/shell/
+// shell.S references it in every non-MT6795 build.
+#ifndef MMC_SELFTEST
+
     .section .text
     .align 4
 
@@ -79,4 +85,5 @@ stub_exit:
     ret
 .size mmc_read_block, . - mmc_read_block
 
+#endif // !MMC_SELFTEST
 #endif // UART_QEMU

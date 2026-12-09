@@ -221,6 +221,13 @@ bl timer_init
     bl timer_selftest
 #endif
 
+// MMC fault-injection self-test (#103, make mmcselfelf): exercises the
+// real MSDC driver's retry/classification logic against fake MMIO.
+// Runs after timer_init so udelay() works; falls through to normal boot.
+#ifdef MMC_SELFTEST
+    bl mmc_fault_selftest
+#endif
+
 // Try to load stage-2 from cache partition.
 
 // If it returns, load failed → fall through to built-in payload
