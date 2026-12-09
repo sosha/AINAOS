@@ -342,3 +342,22 @@ Next:
   stock backup re-verified sha256 `cf2b71c1...47e4`) -> `fastboot reboot`.
   Stock Android boots: adb `device` state, `ro.product.model=PURE XL`,
   build `P0010UU`. Device left on stock Android.
+
+## 2026-12-09 - Custom LK boot logo replaces BLU splash (logo partition)
+
+- Device: BLU Pure XL (serial <redacted>), stock Android running at start.
+- Image: `tools/make_logo.py` splices a zlib stream into slot 0 of the
+  stock `logo` partition image (`backups/stock-20261130/logo.img`,
+  sha256 `dbef6882...`): headers, offset table and images 1..89 stay
+  byte-identical, only image 0 (1440x2560 RGBA8888) is replaced.
+  v1 (DejaVu design) sha256 `c3e0cc10...`; v2 (Gucina: "aina" Bold /
+  "os" Regular, tagline "Aina Is Not An Os") sha256 `e2430a71...`.
+  Format and procedure: `docs/hardware/boot-logo.md`.
+- Flash: `adb reboot bootloader` -> `fastboot flash logo`
+  (8192 KB OKAY) + `fastboot flash boot build/boot.img` (38 KB OKAY,
+  AINAOS `68c09dc0...`) -> `fastboot reboot`.
+- Observed: user-confirmed the splash flashes briefly at power-on and
+  the phone boots straight into AINAOS - too fast to photograph, no BLU
+  linger (LK does not dwell on the logo). v2 reflash (logo-only, OKAY)
+  rebooted into AINAOS the same way.
+- Restore: `fastboot flash logo backups/stock-20261130/logo.img`.
