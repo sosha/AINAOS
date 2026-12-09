@@ -11,7 +11,7 @@
 // 16550 registers (MT6795 8250-compatible, 4-byte-aligned layout):
 //   THR      0x00  transmitter holding register
 //   LSR      0x14  line status: bit5 THRE
-//   IER      0x04, LCR 0x0C, FCR 0x08, DLL 0x00, DLM 0x04
+//   IER      0x04, LCR 0x0C, FCR 0x08, DLL 0x00, DLM 0x04, MCR 0x10 (OUT2 bit3)
 
 .section .data
 .balign 8
@@ -282,8 +282,9 @@ min_done:
 // ---- UART receive (issue #22) -------------------------------------------
 // uart_rx_init(x0=irq) — enable the UART receiver and route its IRQ.
 //   QEMU PL011: RXIM (UARTIMSC bit 4); IRQ 33 (SPI 1).
-//   16550/MT6795: IER bit 0; the IRQ number is platform-specific.
-// x0 = 0 disables RX (used on MT6795 until the UART3 IRQ is verified).
+//   16550/MT6795: MCR.OUT2 + IER bit 0; MT6795 boot passes UART0 INTID 123
+//   (stock DTB AP_UART0 SPI 91 + 32; see boot/start.S).
+// x0 = 0 disables RX IRQ (SHELL_POLLED test image; polled fallback remains).
 .global uart_rx_init
 .type uart_rx_init, @function
 uart_rx_init:
@@ -329,10 +330,19 @@ uart_rx_init:
     b rx_init_route
 
 rx_init_16550:
-    // 16550: enable "received data available" in IER.
+    // 16550 (MT6795 word-scaled layout): assert MCR.OUT2 (reg 4 -> offset
+    // 0x10, bit 3) so received-data interrupts reach the GIC, then enable
+    // "received data available" in IER (reg 1 -> offset 0x04, bit 0).
+    ldrb w11, [x9, #0x10]
+    orr w11, w11, #0x08
+    strb w11, [x9, #0x10]
     ldrb w11, [x9, #0x04]
     orr w11, w11, #1
     strb w11, [x9, #0x04]
+    // Drain any bytes that arrived before the IRQ was routed (same
+    // type-ahead concern as the PL011 path, #100/#111): reading RBR via
+    // uart_rx_irq clears the data-ready condition into the software ring.
+    bl uart_rx_irq
 
 rx_init_route:
     mov x0, x19
