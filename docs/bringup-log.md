@@ -268,3 +268,33 @@ Next:
 - Next: fix MSDC clock programming in `mmc_init` (set CKGEN_EN/SEL in
   MSDC_PATCH_BIT 0x60 + divider/mode in MSDC_CFG after reset), re-verify with
   two-boot expdb dump expecting seq 1+2 boot records corrupt=0.
+
+## 2026-12-09 — Default-boot boot.img flash (main 61b7fbf)
+
+- Device: BLU Pure XL (serial <redacted>), stock build P0010UU via adb.
+  Image: `make PLATFORM=mt6795 bootimg` from main `61b7fbf` (default boot =
+  PID 1 init + EL0 shell fallback `{sh}`; SYS_AINA_MKDIR/RENAME; 8 KiB
+  `/init.conf` cap), sha256
+  `cd4835d40705f7a2e1deccfb03c92fc4257cde44bd0a31189f5e21f87ef05efe`.
+  Stock backup re-verified before flash: `backups/stock-20261130/boot.img`
+  sha256 `cf2b71c1…47e4` (unchanged).
+- Flash: `adb reboot bootloader` → `fastboot flash boot build/boot.img`
+  (38 KB OKAY, `boot` partition only) → `fastboot reboot` OKAY.
+- Observed (photo `mmc2.jpeg`, 2026-12-09 15:32): slab-metro dashboard
+  reached; boot-log tile stops at `FB: active base=0x00000000F1FC0000`
+  (end of `platform_init`). eMMC/MSDC0 tile unchanged from probe v2
+  (`INIT:0 RCA:0x0000 BLK:0 CAPS:0 CFG:0x003A0099 STS:0 ERR:0 P60:0`) —
+  values are the one-time `platform_init` render, before `mmc_init`.
+- Not observable on screen: everything after `platform_init` is UART-only
+  (UI owns FB), and there is no USB-UART adapter (#111). `expdb_init`
+  returning on hardware was already proven by probe v2, and the remaining
+  path (`sched_init` → `init_selftest_setup` → PID 1) is the QEMU-proven
+  platform-independent code; mount is expected to fail cleanly (#108) and
+  the EL0 shell to block on UART0 RX. **PID 1 / shell reach on hardware is
+  therefore likely but NOT directly confirmed — no hardware-success claim.**
+- Decision: leave AINAOS flashed as the test target. Restore path while
+  AINAOS runs (no adb): hold Vol-Down + Power for fastboot, then
+  `fastboot flash boot backups/stock-20261130/boot.img`.
+- Next for direct on-device proof: MSDC clock fix (#108) and/or a build
+  mirroring UART output to the FB console after `platform_init` (output
+  only; shell input still needs UART RX, #111).
