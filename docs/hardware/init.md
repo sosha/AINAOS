@@ -4,7 +4,7 @@ Issue #53 [P6-03]. The first user process owns startup and service
 supervision: it boots at EL0 as task 1, spawns services, restarts them when
 they exit, crash or are killed, and reaps orphans adopted from dead parents.
 Implementation: `user/init/init.S` (EL0 flat program), kernel support in
-`kernel/sched/sched.S` and syscalls 15–18 in `kernel/syscall.S`. Acceptance:
+`kernel/sched/sched.S` and syscalls 15–19 in `kernel/syscall.S`. Acceptance:
 `make initelf` + `tests/unit/test_init53.sh` under QEMU.
 
 ## Kernel primitives (#53)
@@ -34,7 +34,7 @@ task `EXITED` with status 137 via `task_exit` (so reparenting happens too).
 Slot lifetime is unchanged otherwise: an exited task stays visible in
 `tasks` until it is reaped or `sched_alloc_slot` reclaims the slot (#112).
 
-## Syscalls 15–18
+## Syscalls 15–19
 
 | # | Name | Arguments | Result |
 |---|---|---|---|
@@ -42,6 +42,7 @@ Slot lifetime is unchanged otherwise: an exited task stays visible in
 | 16 | `exec` | `x0` = image, `x1` = len, `x2` = argv0 or 0 | child pid (> 0), or a negative errno from the flat loader (`-ENOEXEC`/`-ENOMEM`/`-EINVAL`/`-EFAULT`) |
 | 17 | `kill` | `x0` = pid | 0; `-ESRCH` if pid is unused/already exited; `-EPERM` unless caller is the parent, PID 1, or the task itself (self-kill = `exit(137)`, never returns) |
 | 18 | `mount` | reserved | `-ENODEV` for now (see below) |
+| 19 | `aina_mount` | — | 0 on success; `-EPERM` if caller is not PID 1; `-ENODEV` on non-MT6795 builds; `-EIO`/`-EINVAL` from MMC/GPT/mount layers |
 
 `wait` blocks with the same yield loop as `read`: it re-checks after every
 `task_yield` (a child exiting, or its slot being reclaimed, is picked up on
@@ -59,14 +60,15 @@ embeds the grandchild `gc.aina` from `user/init/gc.S`):
 
 1. Verify `getpid() == 1`, print `INIT: pid 1 online`.
 2. Probe `SYS_MOUNT` (18): prints `INIT: mount deferred (ENODEV: ...)` —
-   the number is reserved so init's startup log stays honest, but the
-   AINA-FS syscall surface (mount/open/read/write) is a later slice (it
-   needs the #34 hardware path validated first; see `docs/hardware/ainafs.md`).
-3. Spawn `svc-a` (argv0 selects behaviour): it spawns `gc`, exits 3.
+   the number is reserved so init's startup log stays honest.
+3. Mount AINA-FS via `SYS_AINA_MOUNT` (19): mounts the "cache" partition,
+   prints `INIT: AINA-FS mounted (cache partition)` on success or
+   `INIT: AINA-FS mount failed` on error (QEMU builds return `-ENODEV`).
+4. Spawn `svc-a` (argv0 selects behaviour): it spawns `gc`, exits 3.
    Init reaps status 3 and restarts (#1); `gc` is adopted by PID 1.
-4. `svc-b` faults on a kernel address → kernel kills it (139) → restart (#2).
-5. `svc-c` spawns `gc`, sleeps 5 s → init `SYS_KILL`s it (137) → restart (#3).
-6. `svc-d` exits 0 → restart count 4 → init drains adopted orphans with
+5. `svc-b` faults on a kernel address → kernel kills it (139) → restart (#2).
+6. `svc-c` spawns `gc`, sleeps 5 s → init `SYS_KILL`s it (137) → restart (#3).
+7. `svc-d` exits 0 → restart count 4 → init drains adopted orphans with
    `wait(-1)` until `-ECHILD`, prints both `INIT: reaped orphan ...` lines,
    then `INIT: PASS supervision complete` and exits 0.
 
@@ -78,8 +80,10 @@ are adopted and reaped (they do not accumulate).
 
 The service table is compiled into init for now (the `svc-a..d` sequence
 above). A file-based config (`/init.conf` on AINA-FS) replaces it once the
-FS syscall surface exists; the supervision loop is unchanged either way.
-This is an explicit deferral, not a silent omission.
+FS read syscalls (open/read) land; the supervision loop is unchanged either
+way. The mount half (`SYS_AINA_MOUNT`) is now implemented — init mounts
+AINA-FS at startup and logs the result. Reading `/init.conf` is the next
+slice. This is an explicit deferral, not a silent omission.
 
 ## Limits / next steps
 
