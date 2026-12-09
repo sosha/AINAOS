@@ -25,6 +25,11 @@
 .equ SHM_PROMPT,     0x20            // char[64]
 .equ SHM_REPLY,      0x60            // char[96]
 .equ SHM_ACT,        0xC0            // char[32]
+.equ SHM_TEMP_M,     0xE0            // u32 temperature * 1000 (0 = greedy argmax)
+.equ SHM_TOPK,       0xE4            // u32 top_k (<= 1 = greedy argmax)
+.equ SHM_RNG,        0xE8            // u32 xorshift32 PRNG seed/state
+.equ SHM_SRC,        0xEC            // u32 active weights: 0=embedded, 1=external SHM (+1MB)
+.equ SHM_EXT_OFF,    0x100000        // +1 MB inside USER_SHM_VA / PA 0x58100000
 
 .equ TCB_STATE,      140
 .equ TCB_SIZE,       688
@@ -100,9 +105,30 @@ daemon_loop:
     svc #0
     mov x21, x0                      // x21 = t0 (ns)
 
-    // Run NEON quantized transformer over shm_prompt[0..len-1] + '\n'
+    // Use external SHM weights at x20+1MB if valid header ("AINA" + matching dims), else embedded
+    add x22, x20, #SHM_EXT_OFF
+    ldr w9,  [x22, #0x18]
+    movz w10, #0x4E41
+    movk w10, #0x4149, lsl #16       // "AINA"
+    cmp w9, w10
+    b.ne use_emb_weights
+    ldr w9, [x22, #0x00]             // dim == 32
+    cmp w9, #32
+    b.ne use_emb_weights
+    ldr w9, [x22, #0x08]             // layers == 2
+    cmp w9, #2
+    b.ne use_emb_weights
+    ldr w9, [x22, #0x10]             // vocab == 128
+    cmp w9, #128
+    b.ne use_emb_weights
+    mov w9, #1
+    str w9, [x20, #SHM_SRC]
+    b weights_selected
+use_emb_weights:
     adrp x22, llm_model_blob
     add x22, x22, :lo12:llm_model_blob
+    str wzr, [x20, #SHM_SRC]
+weights_selected:
     mov x23, #0                      // pos = 0
     mov x24, #0                      // last logits ptr
     add x25, x20, #SHM_PROMPT
@@ -131,10 +157,18 @@ feed_eos:
     mov x24, x0                      // logits_f32
     add x23, x23, #1                 // total token steps
 
-    // Argmax token & quantized-calibrated logit*1000
+    // Sample token (greedy argmax when SHM_TEMP_M==0 or SHM_TOPK<=1, else top-k + temp)
+    ldr w9, [x20, #SHM_TEMP_M]
+    scvtf s0, w9
+    movz w10, #0x0000
+    movk w10, #0x447A, lsl #16       // 1000.0f
+    fmov s1, w10
+    fdiv s0, s0, s1
+    ldr w2, [x20, #SHM_TOPK]
+    add x3, x20, #SHM_RNG
     mov x0, x24
     mov x1, #128
-    bl llm_argmax
+    bl llm_sample_topk
     mov w26, w0                      // w26 = top_tok
     str w26, [x20, #SHM_LAST_TOK]
 

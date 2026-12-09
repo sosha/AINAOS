@@ -72,13 +72,23 @@ if grep -qF "AINAOS PANIC" "$log"; then
 fi
 
 if [ "$fail" -eq 0 ]; then
-    # Part 2: Interactive shell (`llm` command + live SHM Harness UI integration)
+    # Part 2: External weights via AINA-FS -> SHM (+1MB) + Top-K sampling + Live Harness UI
     make --no-print-directory PLATFORM=qemu build >/dev/null
+    tmp_dir=$(mktemp -d)
+    raw_q8="$tmp_dir/model.q8"
+    fs_img="$tmp_dir/weights.ainafs"
+    ext_q8="$tmp_dir/extracted.q8"
+    python3 tools/gen_tiny_llm.py --bin "$raw_q8" >/dev/null
+    python3 tools/ainafs.py mkfs "$fs_img" --blocks 128 --inodes 32 >/dev/null
+    python3 tools/ainafs.py write "$fs_img" "$raw_q8" /model.q8
+    python3 tools/ainafs.py cat "$fs_img" /model.q8 "$ext_q8"
+
     sh_log=$(mktemp)
     sh_fifo=$(mktemp -u)
     mkfifo "$sh_fifo"
     exec 3<>"$sh_fifo"
     qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
+        -device "loader,file=$ext_q8,addr=0x58100000" \
         -nographic -nic none -kernel build/ainaos.qemu.elf \
         <"$sh_fifo" >"$sh_log" 2>&1 &
     spid=$!
@@ -107,6 +117,8 @@ if [ "$fail" -eq 0 ]; then
     }
 
     sh_send "llm status"  || true
+    sh_send "peek 0x580000e8" || true
+    sh_send "poke 0x580000e0 0x0000000400000258" || true
     sh_send "llm cam"     || true
     sh_send "ui 48000000" || true
     sh_send "peek 0x58000000" || true
@@ -125,12 +137,13 @@ if [ "$fail" -eq 0 ]; then
         fi
     }
     sh_expect "LLM: resident daemon pid=2" "shell spawns daemon cleanly as pid=2"
-    sh_expect "AINA:OK [ACT:SYS.INFO]"    "shell llm status executes"
-    sh_expect "CAM:STUB [ACT:CAM.OPEN]"   "shell llm cam executes"
+    sh_expect "AINA:OK [ACT:SYS.INFO]"    "shell llm status executes from external AINA-FS weights"
+    sh_expect "peek 0x00000000580000E8 = 0x0000000100000000" "daemon loaded external SHM weights (SHM_SRC=1)"
+    sh_expect "CAM:STUB [ACT:CAM.OPEN]"   "shell llm cam executes with temp=0.6 top-k=4 sampler (#68)"
     sh_expect "ui: fb=0x0000000048000000" "shell ui renders live SHM harness bar"
     sh_expect "peek 0x0000000058000000 = 0x0000000141494E41" "SHM magic=AINA & status=READY verified"
     if [ "$fail" -ne 0 ]; then cat "$sh_log"; fi
-    rm -f "$sh_log" "$sh_fifo"
+    rm -rf "$tmp_dir" "$sh_log" "$sh_fifo"
 fi
 
 if [ "$fail" -eq 0 ]; then

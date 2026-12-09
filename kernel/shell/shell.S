@@ -622,6 +622,12 @@ shell_execute:
     bl str_eq
     cbnz w0, do_gpt
 
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_stage2
+    bl str_eq
+    cbnz w0, do_stage2
+
     b do_unknown
 
 do_help:
@@ -1181,6 +1187,38 @@ do_gpt:
 #endif
     b exec_done
 
+do_stage2:
+    mov x0, x19
+    bl parse_hex
+    cbz w2, tap_bad
+    mov x20, x0                      // blob_addr
+    mov x0, x1
+    bl parse_hex
+    cbz w2, tap_bad
+    mov x1, x0                       // blob_len
+    mov x0, x20
+    movz x2, #0x4620, lsl #16        // S2_LOAD_ADDR (0x46200000)
+    bl stage2_validate_and_load
+    cmp x0, #0
+    b.lt 1f
+    mov x20, x0
+    adr x0, msg_s2_ok
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+1:
+    neg x20, x0
+    adr x0, msg_s2_err
+    bl uart_puts
+    mov x0, x20
+    bl uart_putdec
+    adr x0, msg_s2_fb
+    bl uart_puts
+    b exec_done
+
 do_unknown:
     adr x0, msg_unknown
     bl uart_puts
@@ -1333,6 +1371,7 @@ msg_help:
            "  touch [x y [hi]]  Synaptics I2C2 probe or RMI4 tap decode\r\n" \
            "  mmc               init MSDC0 eMMC and print CID/CSD/capacity\r\n" \
            "  gpt               parse GPT header and list partitions\r\n" \
+           "  stage2 <hex> <n>  validate CRC32 and stage payload\r\n" \
            "  panic             take a synchronous fault\r\n" \
            "  reboot            PSCI SYSTEM_RESET\r\n" \
            "  poweroff          PSCI SYSTEM_OFF\r\n"
@@ -1360,6 +1399,7 @@ cmd_kpd:      .asciz "kpd"
 cmd_touch:    .asciz "touch"
 cmd_mmc:      .asciz "mmc"
 cmd_gpt:      .asciz "gpt"
+cmd_stage2:   .asciz "stage2"
 arg_llm_def:  .asciz "status"
 arg_home:     .asciz "home"
 arg_lock:     .asciz "lock"
@@ -1408,3 +1448,6 @@ msg_comma:     .asciz ","
 msg_stor_qemu: .asciz "storage: MT6795 MSDC0 only (QEMU virt)\r\n"
 msg_mmc_err:   .asciz "mmc: init err=0x"
 msg_gpt_err:   .asciz "gpt: err=0x"
+msg_s2_ok:     .asciz "stage2: ok entry=0x"
+msg_s2_err:    .asciz "stage2: err=-"
+msg_s2_fb:     .asciz " fallback\r\n"

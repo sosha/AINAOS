@@ -705,3 +705,113 @@ llm_argmax:
 9:
     mov w0, #0
     ret
+
+// llm_sample_topk(x0 = logits_f32, x1 = n, s0 = temp_f32, w2 = k, x3 = rng_ptr) -> w0 = token
+// When temp <= 0 or k <= 1 falls back to exact greedy llm_argmax without modifying logits_f32.
+.global llm_sample_topk
+.type llm_sample_topk, @function
+llm_sample_topk:
+    fcmp s0, #0.0
+    b.le llm_argmax
+    cmp w2, #1
+    b.le llm_argmax
+    cmp x1, #128
+    b.hi llm_argmax
+
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp d8,  d9,  [sp, #-16]!
+    sub sp, sp, #640                 // [0..511]=scaled copy, [512..639]=top_k (idx,prob) pairs
+
+    mov x19, x0                      // logits
+    mov x20, x1                      // n (<=128)
+    fmov s8, s0                      // temp
+    cmp w2, #16
+    mov w9, #16
+    csel w21, w2, w9, ls             // k = min(k, 16)
+    cmp x21, x20
+    csel x21, x21, x20, ls
+    mov x22, x3                      // rng_ptr
+
+    // Copy and scale buf[i] = logits[i] / temp
+    mov x9, #0
+1:
+    cmp x9, x20
+    b.hs 2f
+    ldr s1, [x19, x9, lsl #2]
+    fdiv s1, s1, s8
+    str s1, [sp, x9, lsl #2]
+    add x9, x9, #1
+    b 1b
+2:
+    mov x0, sp
+    mov x1, x20
+    bl llm_softmax
+
+    // Extract top-k entries and compute partial sum s8
+    fmov s8, wzr
+    add x10, sp, #512
+    mov x11, #0                      // j = 0..k-1
+3:
+    cmp x11, x21
+    b.hs 4f
+    mov x0, sp
+    mov x1, x20
+    stp x10, x11, [sp, #-16]!
+    bl llm_argmax
+    ldp x10, x11, [sp], #16
+    ldr s1, [sp, x0, lsl #2]         // prob
+    fadd s8, s8, s1
+    add x13, x10, x11, lsl #3
+    str w0, [x13, #0]
+    str s1, [x13, #4]
+    movz w12, #0x0000
+    movk w12, #0xBF80, lsl #16       // -1.0f
+    str w12, [sp, x0, lsl #2]
+    add x11, x11, #1
+    b 3b
+4:
+    // Xorshift32 u in [0, 1) * total_p -> s0 threshold
+    ldr w9, [x22]
+    cbnz w9, 5f
+    movz w9, #0xACE1
+5:
+    eor w9, w9, w9, lsl #13
+    eor w9, w9, w9, lsr #17
+    eor w9, w9, w9, lsl #5
+    str w9, [x22]
+    and w9, w9, #0xFFFFFF
+    ucvtf s1, w9
+    movz w12, #0x0000
+    movk w12, #0x4B80, lsl #16       // 16777216.0f
+    fmov s2, w12
+    fdiv s1, s1, s2
+    fmul s0, s1, s8                  // threshold
+
+    fmov s3, wzr                     // cumulative
+    mov x11, #0
+    add x10, sp, #512
+6:
+    cmp x11, x21
+    b.hs 7f
+    add x13, x10, x11, lsl #3
+    ldr s4, [x13, #4]
+    fadd s3, s3, s4
+    fcmp s3, s0
+    b.hs 8f
+    add x11, x11, #1
+    b 6b
+7:
+    sub x11, x21, #1
+8:
+    add x13, x10, x11, lsl #3
+    ldr w0, [x13, #0]
+
+    add sp, sp, #640
+    ldp d8,  d9,  [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret

@@ -290,6 +290,56 @@ def emit_asm(model, out_path):
     print(f"wrote {out_path} ({len(lines)} lines)")
 
 
+def emit_bin(model, out_path):
+    """Emit raw binary model blob for AINA-FS / SHM external loading (#68).
+    Matches exact .llm.weights layout (header +0x18=0x41494E41 magic, +0x1C=crc32)."""
+    body = bytearray()
+
+    def pad16():
+        while len(body) % 16:
+            body.append(0)
+
+    def pad4():
+        while len(body) % 4:
+            body.append(0)
+
+    def add_q8(q_mat, s_vec):
+        pad16()
+        for row in q_mat:
+            body.extend((v + 256) & 0xFF for v in row)
+        pad4()
+        for s in s_vec:
+            body.extend(struct.pack("<f", s))
+
+    def add_f32(vec):
+        pad4()
+        for v in vec:
+            body.extend(struct.pack("<f", v))
+
+    add_q8(model["tok_q"], model["tok_s"])
+    for layer in model["layers"]:
+        add_f32(layer["rms_att"])
+        add_q8(*layer["wq"])
+        add_q8(*layer["wk"])
+        add_q8(*layer["wv"])
+        add_q8(*layer["wo"])
+        add_f32(layer["rms_ffn"])
+        add_q8(*layer["w1"])
+        add_q8(*layer["w2"])
+        add_q8(*layer["w3"])
+    add_f32(model["rms_out"])
+    add_q8(model["wcls_q"], model["wcls_s"])
+
+    import zlib
+    crc = zlib.crc32(body) & 0xFFFFFFFF
+    hdr = struct.pack("<8I", DIM, FFN_DIM, N_LAYERS, N_HEADS, VOCAB, MAX_SEQ, 0x41494E41, crc)
+    blob = hdr + bytes(body)
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    with open(out_path, "wb") as f:
+        f.write(blob)
+    print(f"wrote {out_path} ({len(blob)} bytes, crc=0x{crc:08X})")
+
+
 def verify_ref(model):
     for prompt, expected_resp in CORPUS:
         kv_k = [[[0.0] * DIM for _ in range(MAX_SEQ)] for _ in range(N_LAYERS)]
@@ -307,13 +357,17 @@ def verify_ref(model):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--out", default="user/llm_weights.S")
+    p.add_argument("--bin", help="Write raw external AINA-FS weight blob")
     p.add_argument("--verify", action="store_true")
     args = p.parse_args()
 
     model = build_calibrated_model()
     if args.verify:
         verify_ref(model)
-    emit_asm(model, args.out)
+    if args.bin:
+        emit_bin(model, args.bin)
+    elif not args.verify or args.out != "user/llm_weights.S":
+        emit_asm(model, args.out)
 
 
 if __name__ == "__main__":

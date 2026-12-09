@@ -95,6 +95,59 @@ else
     fail=1
 fi
 
+# 4. Stage-2 header/CRC32 validation & corruption fallback in QEMU (#105)
+make --no-print-directory PLATFORM=qemu build >/dev/null
+s2_good="$tmp/stage2_good.bin"
+s2_bad="$tmp/stage2_bad.bin"
+python3 tools/stage2.py --out "$s2_good" >/dev/null
+python3 - "$s2_good" "$s2_bad" <<'PY'
+import sys
+b = bytearray(open(sys.argv[1], "rb").read())
+b[-1] ^= 0x01  # flip 1 bit in payload to trigger CRC failure
+open(sys.argv[2], "wb").write(b)
+PY
+s2_len=$(wc -c < "$s2_good" | tr -d ' ')
+s2_hex=$(printf '0x%x' "$s2_len")
+
+q_log="$tmp/stage2_qemu.log"
+q_fifo="$tmp/stage2_qemu.fifo"
+mkfifo "$q_fifo"
+exec 4<>"$q_fifo"
+qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
+    -device "loader,file=$s2_good,addr=0x46000000" \
+    -device "loader,file=$s2_bad,addr=0x46100000" \
+    -nographic -nic none -kernel build/ainaos.qemu.elf \
+    <"$q_fifo" >"$q_log" 2>&1 &
+qpid=$!
+
+for i in $(seq 1 100); do
+    if grep -qF 'AINAOS> ' "$q_log" 2>/dev/null; then break; fi
+    sleep 0.1
+done
+q_send() {
+    local s=$1 before ch
+    before=$(grep -oF 'AINAOS> ' "$q_log" 2>/dev/null | wc -l | tr -d ' ')
+    while [ -n "$s" ]; do ch=${s:0:1}; printf '%s' "$ch" >&4; sleep 0.005; s=${s#?}; done
+    printf '\r' >&4
+    for i in $(seq 1 80); do
+        if [ "$(grep -oF 'AINAOS> ' "$q_log" 2>/dev/null | wc -l | tr -d ' ')" -gt "$before" ]; then break; fi
+        sleep 0.05
+    done
+}
+q_send "stage2 0x46000000 $s2_hex"
+q_send "stage2 0x46100000 $s2_hex"
+exec 4>&- 2>/dev/null || true
+kill "$qpid" 2>/dev/null || true
+wait "$qpid" 2>/dev/null || true
+
+if grep -qE "stage2: ok entry=0x00000000462000[0-9a-fA-F]{2}" "$q_log" && grep -qF "stage2: err=-3 fallback" "$q_log"; then
+    echo "  ok: Stage-2 CRC32 validation passed and 1-bit corruption triggered fallback (#105)"
+else
+    echo "  FAIL: Stage-2 validation/fallback check failed"
+    cat "$q_log"
+    fail=1
+fi
+
 if [ "$fail" -eq 0 ]; then
     echo "RESULT: PASS (AINA-FS host tools + indirect blocks + MSDC0/GPT fixes)"
     exit 0
