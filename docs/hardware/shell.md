@@ -1,7 +1,9 @@
 # Interactive shell (AINAOS)
 
-Issue #26. Status: implemented and tested under QEMU; the default boot image
-now runs the shell as task 1.
+Issue #26. Status: implemented and tested under QEMU. The EL1 kernel shell
+runs as task 1 in the `kernshell` (and polled `shellpoll`) images; the
+default boot image now runs PID 1 init + the EL0 shell service (`user/sh`,
+#53 — see the EL0 section below).
 
 ## Boot behaviour
 
@@ -12,8 +14,10 @@ now runs the shell as task 1.
    created as task 1.
 4. `task_yield` hands the CPU to the shell; task 0 becomes the idle task.
 
-`make qemu` reaches the `AINAOS>` prompt in well under a second (measured
-~60–230 ms; the CI budget is 5 s).
+`make qemu` (default boot: init + EL0 shell) reaches the `sh>` prompt in
+well under a second (measured ~117 ms; the CI budget is 5 s,
+`tests/unit/test_boot_prompt.sh`). The `kernshell` image reaches the
+`AINAOS>` prompt similarly.
 
 ## Task model
 
@@ -85,6 +89,9 @@ drives two `service sh` entries over serial to `INIT: PASS`).
 Line editing: CR/LF ends a line, backspace/DEL erase, printable ASCII is
 echoed, lines cap at 127 chars, ESC sequences are swallowed. Not yet: arrow-key
 history recall, and kernel-only commands (`tasks`, `mem`, `peek`/`poke`,
-`panic`, `reboot`) deliberately do not exist at EL0. Switching the default
-boot from this document's EL1 shell to PID 1 init + EL0 shell is the next
-slice (see `docs/hardware/init.md`).
+`panic`, `reboot`) deliberately do not exist at EL0. The default boot is
+now PID 1 init supervising this shell (loop variant: fallback table is
+just `{sh}`, table wraps and respawns forever, PID 1 never exits;
+`tests/unit/test_defaultboot.sh`). The EL1 kernel shell above remains
+available opt-in via `make kernshell` / `make shellpoll` for diagnostics
+and its acceptance tests.
