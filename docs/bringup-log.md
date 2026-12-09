@@ -361,3 +361,22 @@ Next:
   linger (LK does not dwell on the logo). v2 reflash (logo-only, OKAY)
   rebooted into AINAOS the same way.
 - Restore: `fastboot flash logo backups/stock-20261130/logo.img`.
+
+## 2026-12-10 - Gucina dashboard wordmark (boot) + charge-slot mapping
+
+- Image: `make PLATFORM=mt6795 bootimg`, sha256 `728dc622...`
+  (payload `4f761745...`). Hero "ainaos" now a baked Gucina bitmap
+  (380x87 1-bpp, `drivers/fb_wordmark_data.S` via
+  `tools/gen_fb_wordmark.py`; `fb_draw_wordmark` in `fb_font.S`;
+  aina=COL_MUTED, os=COL_PAPER at (48,96), caption y 176->200).
+  `make test` + `make PLATFORM=mt6795 test`: 31 PASS each, no FAILs.
+- Flash: `adb reboot bootloader` -> `fastboot flash boot` (40 KB OKAY)
+  -> `fastboot reboot`. Dashboard photo pending (static screen).
+- Logo slot map completed host-side from the stock backup (see
+  `docs/hardware/boot-logo.md`): slot 1 second full logo; slots 2..50
+  856x856 charge frames (1 full + 4 bands x 12 wave frames); 51..83
+  digit glyphs; 84 over-voltage; 85 "Charging"; 86 "Power is low";
+  87 near-black; 88/89 temp-paused warnings.
+  `tools/make_logo_charge.py` built branded charge image
+  `7b9724f2...` (all slot fits + round-trips verified). Flash +
+  off-mode charging test pending fastboot entry.
