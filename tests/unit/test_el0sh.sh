@@ -1,0 +1,160 @@
+#!/bin/bash
+# Unit test: EL0 shell (user/sh) supervised by init as PID 1 (#53).
+#
+# Builds the init+FS acceptance image (make initfself) with a RAM-stub
+# AINA-FS image whose /init.conf is:
+#     service sh
+#     service sh
+# init mounts, parses both entries (services=2), execs the embedded EL0
+# shell image for name "sh", and supervises it: when the shell runs
+# `exit`, init reaps status 0 (restart #1) and spawns the second entry;
+# when that one exits too (restart #2) init drains orphans and PASSes.
+#
+# The test talks to the shell over the serial console, synchronising on
+# the "sh> " prompt (byte-paced sends, like test_shell.sh), and verifies
+# help/echo (incl. backspace editing)/pid/uptime/unknown-command output.
+set -eu
+
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/../.." && pwd)"
+cd "$root"
+
+echo "== test_el0sh =="
+fail=0
+ok() { echo "  ok: $1"; }
+bad() { echo "  FAIL: $1"; fail=1; }
+
+tmp=$(mktemp -d)
+fifo=$(mktemp -u)
+mkfifo "$fifo"
+log="$tmp/el0sh.log"
+qpid=""
+cleanup() {
+    exec 3>&- 2>/dev/null || true
+    [ -n "$qpid" ] && kill "$qpid" 2>/dev/null || true
+    rm -rf "$tmp" "$fifo"
+}
+trap cleanup EXIT
+
+# 2048 FS blocks (8 MiB) to match the FSRAM boot mount (16384 sectors).
+printf 'service sh\nservice sh\n' > "$tmp/init.conf.host"
+python3 tools/ainafs.py mkfs --blocks 2048 --inodes 512 "$tmp/fs.img" >/dev/null
+python3 tools/ainafs.py write "$tmp/fs.img" "$tmp/init.conf.host" /init.conf >/dev/null
+
+make --no-print-directory PLATFORM=qemu initfself >/dev/null
+
+# wait_for <fixed-string> <tenths>
+wait_for() {
+    local i
+    for i in $(seq 1 "$2"); do
+        if grep -qF "$1" "$log" 2>/dev/null; then return 0; fi
+        sleep 0.1
+    done
+    return 1
+}
+
+prompt_count() {
+    grep -oF 'sh> ' "$log" 2>/dev/null | wc -l | tr -d ' '
+}
+
+# send_bytes <fd> <string> — one byte at a time with a small gap so the
+# 16-byte UART FIFO never overflows while the guest is busy.
+send_bytes() {
+    local fd=$1 s=$2 ch
+    while [ -n "$s" ]; do
+        ch=${s:0:1}
+        printf '%s' "$ch" >&"$fd"
+        sleep 0.01
+        s=${s#?}
+    done
+}
+
+# send <fd> <command> — send a line, then wait for the next sh> prompt.
+send() {
+    local fd=$1 cmd=$2 before i
+    before=$(prompt_count)
+    send_bytes "$fd" "$cmd"
+    printf '\r' >&"$fd"
+    for i in $(seq 1 80); do
+        if [ "$(prompt_count)" -gt "$before" ]; then return 0; fi
+        sleep 0.1
+    done
+    return 1
+}
+
+qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
+    -device "loader,file=$tmp/fs.img,addr=0x46000000" \
+    -nographic -nic none -kernel build/ainaos.qemu.initfs.elf \
+    <"$fifo" >"$log" 2>&1 &
+qpid=$!
+exec 3>"$fifo"
+
+if ! wait_for "sh> " 100; then
+    bad "EL0 shell prompt never appeared"
+fi
+
+send 3 "help"            || true
+send 3 "echo el0-marker" || true
+# Backspace editing: type "ecX", DEL erases the X, finish "ho bs-marker".
+send_bytes 3 "ecX"
+printf '\177' >&3
+sleep 0.3
+send 3 "ho bs-marker"    || true
+send 3 "pid"             || true
+send 3 "uptime"          || true
+send 3 "nosuchcmd"       || true
+send 3 "exit"            || true   # 2nd incarnation prompt must follow
+send 3 "exit"            || true   # table exhausted -> drain -> PASS
+
+wait_for "INIT: PASS supervision complete" 100 || true
+exec 3>&-
+kill "$qpid" 2>/dev/null || true
+wait "$qpid" 2>/dev/null || true
+qpid=""
+
+check() {
+    if grep -qF "$1" "$log"; then ok "$2"; else bad "missing '$1' ($2)"; fi
+}
+check_re() {
+    if grep -qE "$1" "$log"; then ok "$2"; else bad "missing regex '$1' ($2)"; fi
+}
+# Exact-line check (CR stripped): echo output appears at column 0, the
+# merely-echoed input rides on the "sh> ..." line.
+check_line() {
+    if tr -d '\r' <"$log" | grep -qxF "$1"; then ok "$2"; else bad "missing exact line '$1' ($2)"; fi
+}
+
+check "INIT: init.conf services=2" "init parsed both sh entries from /init.conf"
+check "sh: EL0 shell ready" "EL0 shell banner printed"
+banners=$(grep -cF "sh: EL0 shell ready" "$log" || true)
+if [ "$banners" -ge 2 ]; then
+    ok "shell respawned after exit (banner x$banners)"
+else
+    bad "expected >= 2 shell banners (respawn), saw $banners"
+fi
+check "commands: help echo uptime pid exit" "help lists the EL0 commands"
+check_line "el0-marker" "echo prints its argument"
+check_line "bs-marker" "backspace editing works (ecX<DEL>ho -> echo)"
+check_re '^pid=[0-9]+' "pid prints the shell's EL0 pid"
+check_re 'uptime: [0-9]+ ms' "uptime prints ms since boot (SYS_TIME)"
+check "unknown command: nosuchcmd" "unknown command rejected by name"
+check_re 'INIT: svc pid=[0-9]+ exited status=0 restart #1' "init reaped first shell exit"
+check_re 'INIT: svc pid=[0-9]+ exited status=0 restart #2' "init reaped second shell exit"
+check "INIT: PASS supervision complete" "init PASS after supervised shell exits"
+
+if grep -qF "INIT: svc exec FAILED" "$log"; then
+    bad "a SYS_EXEC spawn failed"
+fi
+if grep -qiE 'undefined instruction|unhandled exception|kernel panic' "$log"; then
+    bad "kernel took an unhandled fault"
+fi
+
+if [ "$fail" -ne 0 ]; then
+    echo "--- serial log ---"
+    sed 's/\r$//' "$log"
+    echo "RESULT: FAIL"
+    exit 1
+fi
+
+echo "RESULT: PASS (EL0 shell supervised by init: prompts, commands, exit+respawn #53)"
+exit 0

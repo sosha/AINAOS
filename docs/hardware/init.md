@@ -9,6 +9,10 @@ Implementation: `user/init/init.S` (EL0 flat program), kernel support in
 open/read/write/close/lseek/fstat/unlink surface (20–26) and `/init.conf`
 parsing into the service table are accepted by `make initfself` +
 `tests/unit/test_ainafs_syscall.sh` (RAM-stub FS image mounted at boot).
+The EL0 shell (`user/sh/sh.S`) is accepted by
+`tests/unit/test_el0sh.sh`: an `/init.conf` table of two `service sh`
+entries, driven over serial through help/echo/pid/uptime/exit, with init
+reaping each shell exit and respawning the next entry.
 
 ## Kernel primitives (#53)
 
@@ -121,18 +125,22 @@ The service table comes from `/init.conf` (`service <name>` lines parsed
 at startup, max 16; the 1152-byte stack buffer holding the file copy and
 the parsed name pointers stays allocated for the supervision lifetime).
 Missing/unreadable file or a file with no `service` lines falls back to
-the compiled-in `svc-a..d` table. In the acceptance image every table name
-is passed as argv0 to the same embedded `svc` image (behaviour selected by
-the name's last char; the kill test arms on a trailing `c`). Loading a
+the compiled-in `svc-a..d` table. In the acceptance image a table name is
+passed as argv0 to an embedded service image: the name `sh` execs the EL0
+shell (`user/sh/sh.S`, via `user/init/sh_blob.S`); every other name execs
+the `svc` image (behaviour selected by the name's last char; the kill test
+arms on a trailing `c`). Loading a
 distinct binary per service (exec-by-path from AINA-FS) is future work, as
 is raising the 1023-byte read cap for large configs.
 
 ## Limits / next steps
 
 - The default boot image still launches the EL1 kernel shell as task 1
-  (issue #26) — switching the default boot to this init waits for an EL0
-  shell (`user/sh`, currently a placeholder) to supervise as a service.
-  `make initelf` is the opt-in acceptance image; `make test` stays green
+  (issue #26). The EL0 shell now exists (`user/sh/sh.S`) and runs as a
+  supervised service in the acceptance image (`make initfself` +
+  `/init.conf` `service sh` entries; `tests/unit/test_el0sh.sh`), so
+  switching the default boot to this init is the next slice. `make
+  initelf` stays the opt-in acceptance image; `make test` stays green
   either way.
 - No shutdown/reboot request path yet: that arrives with the EL0 shell
   sending IPC to PID 1; there is no signal mechanism (intentionally).

@@ -63,3 +63,28 @@ The last 8 commands are kept in a ring; the up/down arrows recall them, and
 - `reboot`/`poweroff` rely on a PSCI implementation; a bare LK payload may
   ignore them (the shell prints "failed").
 - IRQs do not preempt the shell; a long-running command is not interruptible.
+
+## EL0 shell (`user/sh`, #53)
+
+`user/sh/sh.S` is a minimal shell running entirely at EL0 on syscalls
+(blocking `SYS_READ` byte-at-a-time, `SYS_WRITE`, `SYS_TIME`, `SYS_GETPID`,
+`SYS_EXIT`); it has no access to kernel memory by construction. init
+execs its embedded image for service-table entries named `sh`
+(`user/init/sh_blob.S`); when the shell runs `exit`, init reaps it and
+advances/respawns like any supervised service (`tests/unit/test_el0sh.sh`
+drives two `service sh` entries over serial to `INIT: PASS`).
+
+| Command | Description |
+|---|---|
+| `help` | Command list |
+| `echo <text>` | Print the argument |
+| `uptime` | Milliseconds since boot (`SYS_TIME`) |
+| `pid` | The shell's own EL0 pid (`SYS_GETPID`) |
+| `exit` | Exit 0; init reaps and advances to the next service |
+
+Line editing: CR/LF ends a line, backspace/DEL erase, printable ASCII is
+echoed, lines cap at 127 chars, ESC sequences are swallowed. Not yet: arrow-key
+history recall, and kernel-only commands (`tasks`, `mem`, `peek`/`poke`,
+`panic`, `reboot`) deliberately do not exist at EL0. Switching the default
+boot from this document's EL1 shell to PID 1 init + EL0 shell is the next
+slice (see `docs/hardware/init.md`).

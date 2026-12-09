@@ -66,6 +66,8 @@ SVC_ELF       := $(BUILD)/svc.elf
 SVC_AINA      := $(BUILD)/svc.aina
 INITAPP_ELF   := $(BUILD)/init.elf
 INIT_AINA     := $(BUILD)/init.aina
+SH_ELF        := $(BUILD)/sh.elf
+SH_AINA       := $(BUILD)/sh.aina
 # Kernel acceptance image (#53): -DINIT_SELFTEST boots init as PID 1.
 INIT_ELF      := $(BUILD)/ainaos.$(PLATFORM).init.elf
 INIT_NOSYM    := $(BUILD)/ainaos.$(PLATFORM).init.nosym.elf
@@ -345,7 +347,9 @@ afsselfelf: $(AFS_ELF)
 
 # init-as-PID-1 nested flat images (#53): gc (grandchild) <- svc (service)
 # <- init (PID 1). Each binary embeds the next via .incbin, so SYS_EXEC from
-# EL0 hands flat_exec a complete image out of the caller's own slab.
+# EL0 hands flat_exec a complete image out of the caller's own slab. The EL0
+# shell (user/sh/sh.S) is a sibling service image embedded into init the
+# same way; init execs it for table entries named "sh".
 $(GC_ELF): user/init/gc.S user/flat.ld
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DGC_USER_BUILD -T user/flat.ld -o $@ user/init/gc.S
@@ -360,9 +364,16 @@ $(SVC_ELF): user/init/svc.S user/init/svc_blob.S user/flat.ld $(GC_AINA)
 $(SVC_AINA): $(SVC_ELF) $(MKAINABIN)
 	$(PYTHON) $(MKAINABIN) --elf $(SVC_ELF) --out $@
 
-$(INITAPP_ELF): user/init/init.S user/init/init_blob.S user/flat.ld $(SVC_AINA)
+$(SH_ELF): user/sh/sh.S user/flat.ld
 	@mkdir -p $(BUILD)
-	$(CC) $(AARCH64_FLAGS) -DINIT_USER_BUILD -T user/flat.ld -o $@ user/init/init.S user/init/init_blob.S
+	$(CC) $(AARCH64_FLAGS) -DSH_USER_BUILD -T user/flat.ld -o $@ user/sh/sh.S
+
+$(SH_AINA): $(SH_ELF) $(MKAINABIN)
+	$(PYTHON) $(MKAINABIN) --elf $(SH_ELF) --out $@
+
+$(INITAPP_ELF): user/init/init.S user/init/init_blob.S user/init/sh_blob.S user/flat.ld $(SVC_AINA) $(SH_AINA)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DINIT_USER_BUILD -T user/flat.ld -o $@ user/init/init.S user/init/init_blob.S user/init/sh_blob.S
 
 $(INIT_AINA): $(INITAPP_ELF) $(MKAINABIN)
 	$(PYTHON) $(MKAINABIN) --elf $(INITAPP_ELF) --out $@
