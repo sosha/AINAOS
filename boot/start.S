@@ -239,6 +239,22 @@ bl timer_init
     bl afs_write_selftest
 #endif
 
+#ifdef FSRAM_SELFTEST
+    // initfs acceptance (#53, make initfself): point the QEMU MMC stub at
+    // the harness-loaded RAM FS image (0x46000000, host-populated with
+    // /init.conf via tools/ainafs.py) and mount it directly — the stub
+    // disk has no GPT, so SYS_AINA_MOUNT later reports already-mounted
+    // and SYS_AINA_OPEN exercises the real resolver/fd path from EL0.
+    adrp x0, g_mmc_stub_base
+    add x0, x0, :lo12:g_mmc_stub_base
+    movz x1, #0x4600, lsl #16        // 0x46000000
+    str x1, [x0]
+    mov x0, #0
+    movz x1, #16384                  // 2048 FS blocks, in sectors
+    bl afs_mount
+    // Result ignored: init logs the outcome via SYS_AINA_MOUNT/open.
+#endif
+
 // Try to load stage-2 from cache partition.
 
 // If it returns, load failed → fall through to built-in payload
@@ -379,13 +395,13 @@ bl sched_init
     adr x0, task1_entry
     adrp x1, task_stacks
     add x1, x1, :lo12:task_stacks
-    add x1, x1, #4096
+    add x1, x1, #8, lsl #12            // task 1 kernel stack (32768)
     bl task_create
 
     adr x0, task2_entry
     adrp x1, task_stacks
     add x1, x1, :lo12:task_stacks
-    add x1, x1, #8192
+    add x1, x1, #16, lsl #12           // task 2 kernel stack (65536)
     bl task_create
 
     // Unmask IRQs before the first yield so the tasks run with the generic
@@ -415,7 +431,7 @@ bl sched_init
     adr x0, shell_entry
     adrp x1, task_stacks
     add x1, x1, :lo12:task_stacks
-    add x1, x1, #4096
+    add x1, x1, #8, lsl #12            // task 1 kernel stack (32768)
     bl task_create
 
     msr daifclr, #2
@@ -506,7 +522,7 @@ b 1b
 .global __stack_space
 .global __stack_top
 __stack_space:
-#ifdef AFS_SELFTEST
+#if defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
 // AINA-FS runs on this early-boot stack in the self-test build and its
 // helpers allocate 4 KiB block buffers on the stack (nested), so the
 // default 4 KiB stack would overflow into adjacent .bss/.data.
@@ -657,13 +673,13 @@ sched_selftest_setup:
     adr x0, stress_task_a
     adrp x1, task_stacks
     add x1, x1, :lo12:task_stacks
-    add x1, x1, #4096
+    add x1, x1, #8, lsl #12            // task 1 kernel stack (32768)
     bl task_create
 
     adr x0, stress_task_b
     adrp x1, task_stacks
     add x1, x1, :lo12:task_stacks
-    add x1, x1, #8192
+    add x1, x1, #16, lsl #12           // task 2 kernel stack (65536)
     bl task_create
 
     adrp x9, g_sched_remaining

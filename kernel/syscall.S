@@ -33,6 +33,10 @@
 //  17: kill       (x0 = pid) -> 0 / -ESRCH / -EPERM                                 (#53)
 //  18: mount      (reserved) -> -ENODEV until the AINA-FS syscall surface lands     (#53)
 //  19: aina_mount () -> 0 / -errno  (mount AINA-FS from "cache" partition)          (#53)
+//  20: aina_open  (x0 = path, x1 = flags) -> fd >= 3 / -errno                        (#53)
+//  21: aina_read  (x0 = fd, x1 = buf, x2 = count) -> bytes / -errno                  (#53)
+//  22: aina_write (x0 = fd, x1 = buf, x2 = count) -> bytes / -errno                  (#53)
+//  23: aina_close (x0 = fd) -> 0 / -EBADF                                            (#53)
 
 // System call numbers (must match PLAN.md §3.6 and docs/hardware/el0.md)
 .equ SYS_EXIT,       0
@@ -55,21 +59,42 @@
 .equ SYS_KILL,       17
 .equ SYS_MOUNT,      18
 .equ SYS_AINA_MOUNT, 19
+.equ SYS_AINA_OPEN,  20
+.equ SYS_AINA_READ,  21
+.equ SYS_AINA_WRITE, 22
+.equ SYS_AINA_CLOSE, 23
 
 .equ EPERM,   -1
+.equ ENOENT,  -2
 .equ ESRCH,   -3
+.equ EIO,     -5
 .equ ECHILD,  -10
 .equ EBADF,  -9
 .equ EAGAIN, -11
 .equ EFAULT, -14
 .equ ENODEV, -19
+.equ EISDIR, -21
 .equ EINVAL, -22
+.equ EMFILE, -24
 .equ ENOSYS, -38
 
 .equ MAX_TASKS,      8
 .equ IPC_SLOTS,      4
 .equ IPC_MSG_MAX,    128
 .equ IPC_SLOT_SIZE,  136             // src_pid(4), len(4), data[128]
+
+// AINA-FS fd table (#53): process-visible fds start at 3 (0/1/2 are the
+// console stdin/stdout/stderr handled by sys_read/sys_write). 16 slots;
+// each slot is 32 bytes: valid(4), owner_pid(4), inode(8), pos(8),
+// access(4: 0=RDONLY 1=WRONLY 2=RDWR), pad(4).
+.equ FS_FD_COUNT,    16
+.equ FS_FD_SIZE,     32
+.equ FS_FD_BASE,     3
+.equ FS_O_RDONLY,    0
+.equ FS_O_WRONLY,    1
+.equ FS_O_RDWR,      2
+.equ FS_O_CREAT,     0x40
+.equ FS_O_TRUNC,     0x200
 
 // TCB state values and offsets (from kernel/sched/sched.S, issue #53)
 .equ ST_UNUSED, 0
@@ -92,6 +117,8 @@ ipc_tail:
     .zero MAX_TASKS * 4
 ipc_count:
     .zero MAX_TASKS * 4
+fs_fd_table:
+    .zero FS_FD_COUNT * FS_FD_SIZE
 
 .section .text
 .align 4
@@ -146,6 +173,14 @@ syscall_dispatch:
     b.eq sys_mount
     cmp x8, #SYS_AINA_MOUNT
     b.eq sys_aina_mount
+    cmp x8, #SYS_AINA_OPEN
+    b.eq sys_aina_open
+    cmp x8, #SYS_AINA_READ
+    b.eq sys_aina_read
+    cmp x8, #SYS_AINA_WRITE
+    b.eq sys_aina_write
+    cmp x8, #SYS_AINA_CLOSE
+    b.eq sys_aina_close
 
     mov x0, #ENOSYS
     b sys_return
@@ -652,12 +687,10 @@ sys_mount:
 // Mounts the AINA-FS filesystem from the "cache" GPT partition.
 // Only PID 1 (init) may call this. Idempotent: if already mounted, returns 0.
 // Steps: ensure MMC+GPT ready, look up partition range, call afs_mount.
-// Returns -ENODEV on non-MT6795 builds (ainafs.S not linked in QEMU).
+// Returns -ENODEV on builds without ainafs.S linked (plain QEMU).
 sys_aina_mount:
-#ifndef PLATFORM_MT6795
-    mov x0, #ENODEV
-    b sys_return
-#else
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+    // (real handler: ainafs.S is linked in these builds)
     // Only PID 1 may mount (supervision policy).
     adrp x19, g_current_task
     add x19, x19, :lo12:g_current_task
@@ -702,6 +735,355 @@ sys_aina_mount:
 
 aina_mount_ok:
     mov x0, #0
+    b sys_return
+#else
+    mov x0, #ENODEV
+    b sys_return
+#endif
+
+// ---- AINA-FS file syscalls (#53): open/read/write/close --------------------
+// fd table slots are owner-checked (fs_fd_lookup) and carry the file
+// position. Paths are copied to a kernel buffer first (byte-wise range
+// validation like sys_exec's argv0), then walked component by component
+// from the root inode with afs_lookup; "." components are skipped and a
+// missing final component is created when FS_O_CREAT is set. Buffers for
+// read/write go straight to afs_read_file/afs_write_file: the syscall
+// runs on the caller's TTBR0, so the validated user buffer is directly
+// addressable (the same pattern sys_read/sys_write use for the console).
+// Builds without ainafs.S linked return -ENODEV.
+
+// fs_fd_lookup(x0 = fd) -> x0 = slot ptr, or -EBADF (bad fd / wrong owner).
+// Clobbers x9-x12 only; preserves x19-x24.
+fs_fd_lookup:
+    sub x9, x0, #FS_FD_BASE
+    cmp x9, #FS_FD_COUNT
+    b.hs fd_lookup_bad
+    adrp x10, fs_fd_table
+    add x10, x10, :lo12:fs_fd_table
+    mov x11, #FS_FD_SIZE
+    mul x12, x9, x11
+    add x10, x10, x12                // slot ptr
+    ldr w11, [x10, #0]
+    cbz w11, fd_lookup_bad
+    adrp x12, g_current_task
+    add x12, x12, :lo12:g_current_task
+    ldr w12, [x12]                   // current pid
+    ldr w11, [x10, #4]               // owner pid
+    cmp w11, w12
+    b.ne fd_lookup_bad
+    mov x0, x10
+    ret
+fd_lookup_bad:
+    mov x0, #EBADF
+    ret
+
+// aina_open(path=x0, flags=x1) -> fd (>=3) / -errno (#53)
+// flags: access mode in bits 0-1 (0=RDONLY 1=WRONLY 2=RDWR), FS_O_CREAT
+// creates a missing final component, FS_O_TRUNC zeroes size on an
+// existing file opened for writing. Directories -> -EISDIR.
+sys_aina_open:
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+    mov x19, x1                      // flags
+    mov x24, x0                      // user path ptr (temp)
+    sub sp, sp, #272                 // kernel path copy (256) + parent slot
+    mov x20, sp                      // buf
+    and x9, x19, #3                  // access mode must be 0..2
+    cmp x9, #3
+    b.ne fs_open_acc_ok
+    mov x0, #EINVAL
+    b fs_open_out
+fs_open_acc_ok:
+    adrp x9, g_fs_mounted
+    add x9, x9, :lo12:g_fs_mounted
+    ldr x9, [x9]
+    cbnz x9, fs_open_mounted
+    mov x0, #ENODEV
+    b fs_open_out
+fs_open_mounted:
+    mov x21, #0                      // i / path len
+fs_open_copy:
+    cmp x21, #256
+    b.hs fs_open_toolong
+    mov x0, x24
+    add x0, x0, x21
+    mov x1, #1
+    bl user_range_ok
+    cbnz x0, fs_open_out             // -EFAULT
+    ldrb w9, [x24, x21]
+    cbz w9, fs_open_copied
+    strb w9, [x20, x21]
+    add x21, x21, #1
+    b fs_open_copy
+fs_open_toolong:
+    mov x0, #EINVAL
+    b fs_open_out
+fs_open_enoent:
+    mov x0, #ENOENT
+    b fs_open_out
+fs_open_copied:
+    cbz x21, fs_open_enoent          // empty path
+    strb wzr, [x20, x21]
+    // x21 = path len, x20 = buf, x19 = flags, x22 = dir inode, x23 = cursor
+    adrp x9, g_fs_root_inode
+    add x9, x9, :lo12:g_fs_root_inode
+    ldr x22, [x9]
+    cbnz x22, fs_resolve_start
+    mov x22, #2                      // mkfs root is always inode 2
+fs_resolve_start:
+    mov x23, #0
+fs_resolve_loop:
+    cmp x23, x21
+    b.hs fs_resolve_done             // no more components: inode = x22
+    ldrb w9, [x20, x23]
+    cmp w9, #0x2F
+    b.ne fs_comp_start
+    add x23, x23, #1
+    b fs_resolve_loop
+fs_comp_start:
+    mov x24, x23                     // component start
+    mov x9, x24                      // scan to component end
+fs_scan1:
+    cmp x9, x21
+    b.hs fs_comp_scanned
+    ldrb w10, [x20, x9]
+    cmp w10, #0x2F
+    b.eq fs_comp_scanned
+    add x9, x9, #1
+    b fs_scan1
+fs_comp_scanned:
+    sub x10, x9, x24                 // component length
+    cmp x10, #1
+    b.ne fs_lookup_comp
+    ldrb w10, [x20, x24]
+    cmp w10, #0x2E
+    b.ne fs_lookup_comp
+    mov x23, x9                      // "." component: stay in this dir
+    b fs_resolve_loop
+fs_lookup_comp:
+    str x22, [x20, #256]             // parent dir (for FS_O_CREAT)
+    mov x0, x22
+    add x1, x20, x24
+    sub x2, x9, x24
+    bl afs_lookup
+    cmp x0, #0
+    b.ge fs_lookup_found
+    cmp x0, #ENOENT
+    b.ne fs_open_out                 // propagate ENOTDIR/EIO/...
+    and x10, x19, #FS_O_CREAT
+    cbz x10, fs_open_out             // x0 = -ENOENT
+    // Create only works for the final component: rescan end of this one.
+    mov x9, x24
+fs_scan2:
+    cmp x9, x21
+    b.hs fs_scan2_done
+    ldrb w10, [x20, x9]
+    cmp w10, #0x2F
+    b.eq fs_scan2_done
+    add x9, x9, #1
+    b fs_scan2
+fs_scan2_done:
+    mov x10, x9
+fs_scan2_peek:
+    cmp x10, x21
+    b.hs fs_create_now
+    ldrb w11, [x20, x10]
+    cmp w11, #0x2F
+    b.ne fs_open_out                 // more components: x0 = -ENOENT
+    add x10, x10, #1
+    b fs_scan2_peek
+fs_create_now:
+    ldr x0, [x20, #256]              // parent dir
+    add x1, x20, x24
+    sub x2, x9, x24
+    movz x3, #0x81A4                 // IFREG | 0644
+    bl afs_create
+    cmp x0, #0
+    b.lt fs_open_out                 // propagate create error
+    mov x22, x0                      // new inode
+    b fs_resolve_done
+fs_lookup_found:
+    mov x22, x0                      // found inode (final, or next dir)
+    mov x9, x24
+fs_scan3:
+    cmp x9, x21
+    b.hs fs_scan3_done
+    ldrb w10, [x20, x9]
+    cmp w10, #0x2F
+    b.eq fs_scan3_done
+    add x9, x9, #1
+    b fs_scan3
+fs_scan3_done:
+    mov x23, x9                      // cursor past this component
+    mov x10, x23
+fs_scan3_peek:
+    cmp x10, x21
+    b.hs fs_resolve_done             // final component: x22 is the inode
+    ldrb w11, [x20, x10]
+    cmp w11, #0x2F
+    b.ne fs_resolve_loop             // more: next afs_lookup enforces dir
+    add x10, x10, #1
+    b fs_scan3_peek
+fs_resolve_done:
+    // x22 = inode. Reject directories; buf is reused as inode scratch.
+    mov x0, x22
+    mov x1, x20
+    bl afs_read_inode
+    cbnz x0, fs_open_out
+    ldrh w9, [x20, #0x1C]            // inode flags (1 = directory)
+    cmp w9, #1
+    b.ne fs_not_dir
+    mov x0, #EISDIR
+    b fs_open_out
+fs_not_dir:
+    and x9, x19, #FS_O_TRUNC
+    cbz x9, fs_alloc_fd
+    and x9, x19, #3
+    cbz x9, fs_alloc_fd              // RDONLY: TRUNC is a no-op
+    str wzr, [x20, #0x04]            // size = 0
+    str wzr, [x20, #0x18]            // blocks count = 0
+    mov x0, x22
+    mov x1, x20
+    bl afs_write_inode
+    cbnz x0, fs_open_out
+fs_alloc_fd:
+    adrp x9, fs_fd_table
+    add x9, x9, :lo12:fs_fd_table
+    mov x10, #0                      // slot index
+fs_alloc_loop:
+    cmp x10, #FS_FD_COUNT
+    b.hs fs_open_emfile
+    mov x11, #FS_FD_SIZE
+    mul x12, x10, x11
+    add x12, x9, x12                 // slot ptr
+    ldr w13, [x12, #0]
+    cbz w13, fs_alloc_found
+    add x10, x10, #1
+    b fs_alloc_loop
+fs_open_emfile:
+    mov x0, #EMFILE
+    b fs_open_out
+fs_alloc_found:
+    mov w13, #1
+    str w13, [x12, #0]               // valid
+    adrp x13, g_current_task
+    add x13, x13, :lo12:g_current_task
+    ldr w13, [x13]
+    str w13, [x12, #4]               // owner pid
+    str x22, [x12, #8]               // inode
+    str xzr, [x12, #16]              // pos = 0
+    and w13, w19, #3
+    str w13, [x12, #24]              // access mode
+    add x0, x10, #FS_FD_BASE         // fd = slot + 3
+fs_open_out:
+    add sp, sp, #272
+    b sys_return
+#else
+    mov x0, #ENODEV
+    b sys_return
+#endif
+
+// aina_read(fd=x0, buf=x1, count=x2) -> bytes / -errno (#53)
+sys_aina_read:
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+    mov x19, x0                      // fd
+    mov x20, x1                      // buf
+    mov x21, x2                      // count
+    mov x0, x19
+    bl fs_fd_lookup
+    cmp x0, #0
+    b.lt sys_return                  // -EBADF
+    mov x22, x0                      // slot ptr
+    ldr w9, [x22, #24]               // access mode
+    cmp w9, #1                       // WRONLY cannot read
+    b.eq sys_bad_fd
+    cbz x21, fs_read_zero
+    mov x0, x20
+    mov x1, x21
+    bl user_range_ok
+    cbnz x0, sys_return              // -EFAULT
+    adrp x9, g_fs_mounted
+    add x9, x9, :lo12:g_fs_mounted
+    ldr x9, [x9]
+    cbnz x9, fs_read_go
+    mov x0, #ENODEV
+    b sys_return
+fs_read_go:
+    ldr x0, [x22, #8]                // inode
+    ldr x1, [x22, #16]               // pos
+    mov x2, x20
+    mov x3, x21
+    bl afs_read_file
+    cmp x0, #0
+    b.lt sys_return                  // propagate -errno, pos unchanged
+    ldr x9, [x22, #16]
+    add x9, x9, x0
+    str x9, [x22, #16]               // pos += bytes read
+    b sys_return
+fs_read_zero:
+    mov x0, #0
+    b sys_return
+#else
+    mov x0, #ENODEV
+    b sys_return
+#endif
+
+// aina_write(fd=x0, buf=x1, count=x2) -> bytes / -errno (#53)
+sys_aina_write:
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+    mov x19, x0                      // fd
+    mov x20, x1                      // buf
+    mov x21, x2                      // count
+    mov x0, x19
+    bl fs_fd_lookup
+    cmp x0, #0
+    b.lt sys_return                  // -EBADF
+    mov x22, x0                      // slot ptr
+    ldr w9, [x22, #24]               // access mode
+    cmp w9, #0                       // RDONLY cannot write
+    b.eq sys_bad_fd
+    cbz x21, fs_write_zero
+    mov x0, x20
+    mov x1, x21
+    bl user_range_ok
+    cbnz x0, sys_return              // -EFAULT
+    adrp x9, g_fs_mounted
+    add x9, x9, :lo12:g_fs_mounted
+    ldr x9, [x9]
+    cbnz x9, fs_write_go
+    mov x0, #ENODEV
+    b sys_return
+fs_write_go:
+    ldr x0, [x22, #8]                // inode
+    ldr x1, [x22, #16]               // pos
+    mov x2, x20
+    mov x3, x21
+    bl afs_write_file
+    cmp x0, #0
+    b.lt sys_return                  // propagate -errno, pos unchanged
+    ldr x9, [x22, #16]
+    add x9, x9, x0
+    str x9, [x22, #16]               // pos += bytes written
+    b sys_return
+fs_write_zero:
+    mov x0, #0
+    b sys_return
+#else
+    mov x0, #ENODEV
+    b sys_return
+#endif
+
+// aina_close(fd=x0) -> 0 / -EBADF (#53)
+sys_aina_close:
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+    bl fs_fd_lookup
+    cmp x0, #0
+    b.lt sys_return                  // -EBADF
+    str wzr, [x0, #0]                // valid = 0
+    str wzr, [x0, #4]                // owner = 0
+    mov x0, #0
+    b sys_return
+#else
+    mov x0, #ENODEV
     b sys_return
 #endif
 

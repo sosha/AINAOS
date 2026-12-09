@@ -124,10 +124,14 @@ g_task_ticks:
     .zero 8
 
 // Per-task stacks: task 0 (main) uses the boot stack; tasks 1..7 use these.
+// 32 KiB each (stride 32768): AINA-FS syscalls run on the calling task's
+// kernel stack and its helpers nest 4 KiB block buffers 2–3 deep
+// (afs_write_file -> afs_get_or_alloc_block -> afs_alloc_block ≈ 13 KiB
+// peak), which the old 4 KiB stacks would overflow (#53 FS surface).
 .align 12
 .global task_stacks
 task_stacks:
-    .skip 4096 * (MAX_TASKS - 1)
+    .skip 32768 * (MAX_TASKS - 1)
 
 .global idle_stack_top
 idle_stack_top:
@@ -360,7 +364,7 @@ task_create:
     cbnz x20, 1f
     adrp x20, task_stacks
     add x20, x20, :lo12:task_stacks
-    add x20, x20, x3, lsl #12        // auto-allocate slot_id * 4096
+    add x20, x20, x3, lsl #15        // auto-allocate slot_id * 32768
 1:
 
     // Zero scalar register save area.
@@ -449,7 +453,7 @@ task_create_user:
     cbnz x20, user_slot_found
     adrp x20, task_stacks
     add x20, x20, :lo12:task_stacks
-    add x20, x20, x22, lsl #12       // slot_id * 4096
+    add x20, x20, x22, lsl #15       // slot_id * 32768
 
 user_slot_found:
     // Zero the register save area, leaving (x19, x20, x21) = (user_sp, entry, SPSR)

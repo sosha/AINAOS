@@ -376,7 +376,7 @@ flat_selftest:
     mov x1, x21
     adrp x2, task_stacks
     add x2, x2, :lo12:task_stacks
-    add x2, x2, #4096                // task 1 kernel stack
+    add x2, x2, #8, lsl #12          // task 1 kernel stack (32768)
     adr x3, argv0_bad
     bl flat_exec
     add x9, x0, #8                   // expected -ENOEXEC
@@ -388,7 +388,7 @@ flat_selftest:
     mov x1, x21
     adrp x2, task_stacks
     add x2, x2, :lo12:task_stacks
-    add x2, x2, #4096
+    add x2, x2, #8, lsl #12          // task 1 kernel stack (32768)
     adr x3, argv0_user
     bl flat_exec
     cmp x0, #1
@@ -445,7 +445,7 @@ init_selftest_setup:
     mov x1, x21
     adrp x2, task_stacks
     add x2, x2, :lo12:task_stacks
-    add x2, x2, #4096                // task 1 kernel stack
+    add x2, x2, #8, lsl #12          // task 1 kernel stack (32768)
     adr x3, argv0_init
     bl flat_exec
     cmp x0, #1

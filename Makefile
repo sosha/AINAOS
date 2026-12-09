@@ -70,6 +70,12 @@ INIT_AINA     := $(BUILD)/init.aina
 INIT_ELF      := $(BUILD)/ainaos.$(PLATFORM).init.elf
 INIT_NOSYM    := $(BUILD)/ainaos.$(PLATFORM).init.nosym.elf
 INIT_SYMTAB   := $(BUILD)/symtab.$(PLATFORM).init.S
+# init + AINA-FS syscall acceptance (#53): QEMU build with ainafs.S linked
+# and -DINIT_SELFTEST -DFSRAM_SELFTEST (RAM-stub FS image mounted at boot;
+# tests/unit/test_ainafs_syscall.sh populates /init.conf host-side).
+INIFS_ELF     := $(BUILD)/ainaos.qemu.initfs.elf
+INIFS_NOSYM   := $(BUILD)/ainaos.qemu.initfs.nosym.elf
+INIFS_SYMTAB  := $(BUILD)/symtab.qemu.initfs.S
 # MMC fault-injection image (#103): QEMU build that links the real
 # drivers/mmc_mtk.S with -DMMC_SELFTEST (fake MMIO, scripted CRC/timeout/R1
 # errors) instead of the RAM stub. PLATFORM=qemu only.
@@ -114,7 +120,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795 -DPLATFORM_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf timer-soak log
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself timer-soak log
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -376,6 +382,22 @@ $(INIT_ELF): $(PAYLOAD_SRCS) $(LDS) $(INIT_SYMTAB) $(INIT_AINA)
 
 initelf: $(INIT_ELF)
 
+# init + AINA-FS syscall acceptance (#53): AFS sources (ainafs.S restored)
+# with -DINIT_SELFTEST -DFSRAM_SELFTEST. tests/unit/test_ainafs_syscall.sh
+# loads a host-populated FS image at 0x46000000; init must mount-report,
+# open/read/close /init.conf through the new syscalls, then supervise.
+$(INIFS_NOSYM): $(AFS_SRCS) $(LDS) $(INIT_AINA)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DFSRAM_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS)
+
+$(INIFS_SYMTAB): $(INIFS_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(INIFS_NOSYM) --out $@
+
+$(INIFS_ELF): $(AFS_SRCS) $(LDS) $(INIFS_SYMTAB) $(INIT_AINA)
+	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DFSRAM_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS) $(INIFS_SYMTAB)
+
+initfself: $(INIFS_ELF)
+
 timer-soak: $(SOAK_ELF)
 	bash tests/soak/timer_soak.sh $(SOAK_ELF)
 
@@ -471,6 +493,7 @@ help:
 	@echo "  make execelf    build the flat-binary loader acceptance image (#52)"
 	@echo "  make typeaheadelf build the boot-time type-ahead test image (#100)"
 	@echo "  make initelf    build the init-as-PID-1 acceptance image (#53)"
+	@echo "  make initfself  init + AINA-FS syscall acceptance image (#53)"
 	@echo "  make timer-soak run the 10-minute tick-stability soak (opt-in)"
 	@echo "  make log        decode an expdb dump (EXPDB_DUMP=file, default expdb.bin)"
 	@echo "  make clean      remove build/"
