@@ -929,7 +929,7 @@ ui_harness_done:
     bl ui_kv_hex
 
     movz x1, #0x1123, lsl #16
-    movk x1, #0x002C                 // SDC_STS (0x1123002C) via guarded peek32
+    movk x1, #0x003C                 // SDC_STS (0x1123003C) via guarded peek32
     bl peek32
     mov x3, x0
     mov x0, #760
