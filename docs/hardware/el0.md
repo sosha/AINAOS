@@ -162,10 +162,16 @@ negative errno (not a separate status register).
 | 16 | `exec` | `x0` = image, `x1` = len, `x2` = argv0 or 0 | child pid, or `-errno` (#53) |
 | 17 | `kill` | `x0` = pid | 0, or `-ESRCH`/`-EPERM`/`-EINVAL` (#53) |
 | 18 | `mount` | (reserved) | `-ENODEV` until the AINA-FS syscall surface lands (#53) |
+| 19 | `aina_mount` | — | 0, or `-EPERM` (non-PID-1) / `-ENODEV` / `-EIO` (#53) |
+| 20 | `aina_open` | `x0` = path, `x1` = flags (access 0–2, `O_CREAT=0x40`, `O_TRUNC=0x200`) | fd ≥ 3, or `-ENOENT`/`-EISDIR`/`-ENODEV`/`-EMFILE` (#53) |
+| 21 | `aina_read` | `x0` = fd, `x1` = buf, `x2` = count | bytes read, or `-EBADF`/`-EFAULT` (#53) |
+| 22 | `aina_write` | `x0` = fd, `x1` = buf, `x2` = count | bytes written, or `-EBADF`/`-EFAULT` (#53) |
+| 23 | `aina_close` | `x0` = fd | 0, or `-EBADF` (#53) |
 
 Error numbers currently used: `EPERM = -1`, `ESRCH = -3`, `EBADF = -9`,
 `ECHILD = -10`, `EAGAIN = -11`, `EFAULT = -14`, `ENODEV = -19`, `EINVAL = -22`,
-`ENOSYS = -38`.
+`ENOSYS = -38`. The AINA-FS syscalls (19–23) additionally use `ENOENT = -2`,
+`EIO = -5`, `EISDIR = -21`, `ENOTDIR = -20` and `EMFILE = -24`.
 `write` to fd 1 or 2 goes to the UART and keeps the legacy NUL-terminated stop
 so the shell's string helpers behave as before.
 
