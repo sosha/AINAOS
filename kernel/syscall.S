@@ -37,6 +37,9 @@
 //  21: aina_read  (x0 = fd, x1 = buf, x2 = count) -> bytes / -errno                  (#53)
 //  22: aina_write (x0 = fd, x1 = buf, x2 = count) -> bytes / -errno                  (#53)
 //  23: aina_close (x0 = fd) -> 0 / -EBADF                                            (#53)
+//  24: aina_lseek (x0 = fd, x1 = offset, x2 = whence) -> new pos / -errno           (#53)
+//  25: aina_fstat (x0 = fd, x1 = out{inode,size,mode,flags}) -> 0 / -errno         (#53)
+//  26: aina_unlink(x0 = path) -> 0 / -errno                                         (#53)
 
 // System call numbers (must match PLAN.md §3.6 and docs/hardware/el0.md)
 .equ SYS_EXIT,       0
@@ -63,6 +66,9 @@
 .equ SYS_AINA_READ,  21
 .equ SYS_AINA_WRITE, 22
 .equ SYS_AINA_CLOSE, 23
+.equ SYS_AINA_LSEEK, 24
+.equ SYS_AINA_FSTAT, 25
+.equ SYS_AINA_UNLINK, 26
 
 .equ EPERM,   -1
 .equ ENOENT,  -2
@@ -181,6 +187,12 @@ syscall_dispatch:
     b.eq sys_aina_write
     cmp x8, #SYS_AINA_CLOSE
     b.eq sys_aina_close
+    cmp x8, #SYS_AINA_LSEEK
+    b.eq sys_aina_lseek
+    cmp x8, #SYS_AINA_FSTAT
+    b.eq sys_aina_fstat
+    cmp x8, #SYS_AINA_UNLINK
+    b.eq sys_aina_unlink
 
     mov x0, #ENOSYS
     b sys_return
@@ -1081,6 +1093,230 @@ sys_aina_close:
     str wzr, [x0, #0]                // valid = 0
     str wzr, [x0, #4]                // owner = 0
     mov x0, #0
+    b sys_return
+#else
+    mov x0, #ENODEV
+    b sys_return
+#endif
+
+// aina_lseek(fd=x0, offset=x1, whence=x2) -> new position / -errno (#53)
+// whence: 0=SEEK_SET, 1=SEEK_CUR, 2=SEEK_END (needs the inode size).
+// Negative resulting positions are rejected with -EINVAL.
+sys_aina_lseek:
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+    mov x19, x0                      // fd
+    mov x20, x1                      // offset (signed)
+    mov x21, x2                      // whence
+    mov x0, x19
+    bl fs_fd_lookup
+    cmp x0, #0
+    b.lt sys_return                  // -EBADF
+    mov x22, x0                      // slot ptr
+    cmp x21, #0
+    b.eq fs_lseek_set
+    cmp x21, #1
+    b.eq fs_lseek_cur
+    cmp x21, #2
+    b.ne fs_lseek_inval
+    // SEEK_END: base = inode size.
+    sub sp, sp, #256
+    mov x23, sp                      // inode scratch
+    ldr x0, [x22, #8]
+    mov x1, x23
+    bl afs_read_inode
+    cbnz x0, fs_lseek_end_err
+    ldr w9, [x23, #4]                // size (u32)
+    add sp, sp, #256
+    add x9, x9, x20
+    b fs_lseek_apply
+fs_lseek_end_err:
+    add sp, sp, #256
+    b sys_return                     // x0 = -errno from afs_read_inode
+fs_lseek_set:
+    mov x9, x20
+    b fs_lseek_apply
+fs_lseek_cur:
+    ldr x9, [x22, #16]               // pos
+    add x9, x9, x20
+fs_lseek_apply:
+    cmp x9, #0
+    b.lt fs_lseek_inval
+    str x9, [x22, #16]               // pos = new position
+    mov x0, x9
+    b sys_return
+fs_lseek_inval:
+    mov x0, #EINVAL
+    b sys_return
+#else
+    mov x0, #ENODEV
+    b sys_return
+#endif
+
+// aina_fstat(fd=x0, out=x1) -> 0 / -errno (#53)
+// out layout (24 bytes): +0 u64 inode, +8 u64 size, +16 u32 mode, +20 u32 flags.
+// Stat-by-path is open+fstat+close from userland (no separate resolver).
+sys_aina_fstat:
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+    mov x19, x0                      // fd
+    mov x20, x1                      // out ptr
+    mov x0, x19
+    bl fs_fd_lookup
+    cmp x0, #0
+    b.lt sys_return                  // -EBADF
+    mov x22, x0                      // slot ptr
+    mov x0, x20
+    mov x1, #24
+    bl user_range_ok
+    cbnz x0, sys_return              // -EFAULT
+    sub sp, sp, #256
+    mov x23, sp                      // inode scratch
+    ldr x0, [x22, #8]
+    mov x1, x23
+    bl afs_read_inode
+    cbnz x0, fs_fstat_err
+    ldr x9, [x22, #8]
+    str x9, [x20, #0]                // inode
+    ldr w9, [x23, #4]
+    str x9, [x20, #8]                // size (zero-extended u32)
+    ldrh w9, [x23, #0]
+    str w9, [x20, #16]               // mode
+    ldrh w9, [x23, #0x1C]
+    str w9, [x20, #20]               // flags
+    add sp, sp, #256
+    mov x0, #0
+    b sys_return
+fs_fstat_err:
+    add sp, sp, #256
+    b sys_return                     // x0 = -errno
+#else
+    mov x0, #ENODEV
+    b sys_return
+#endif
+
+// aina_unlink(path=x0) -> 0 / -errno (#53)
+// Slim resolver: copies/validates the path like aina_open, walks all but
+// the final component, rejects a directory final component with -EISDIR
+// (afs_unlink itself does not), then afs_unlink(parent, name, len).
+sys_aina_unlink:
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+    mov x19, x0                      // user path ptr (temp)
+    sub sp, sp, #528                 // buf(256) + parent(8) + len(8) + inode scratch(256)
+    mov x20, sp                      // buf
+    adrp x9, g_fs_mounted
+    add x9, x9, :lo12:g_fs_mounted
+    ldr x9, [x9]
+    cbnz x9, fs_unlink_mounted
+    mov x0, #ENODEV
+    b fs_unlink_out
+fs_unlink_mounted:
+    mov x21, #0                      // i / path len
+fs_unlink_copy:
+    cmp x21, #256
+    b.hs fs_unlink_toolong
+    mov x0, x19
+    add x0, x0, x21
+    mov x1, #1
+    bl user_range_ok
+    cbnz x0, fs_unlink_out           // -EFAULT
+    ldrb w9, [x19, x21]
+    cbz w9, fs_unlink_copied
+    strb w9, [x20, x21]
+    add x21, x21, #1
+    b fs_unlink_copy
+fs_unlink_toolong:
+    mov x0, #EINVAL
+    b fs_unlink_out
+fs_unlink_copied:
+    cbz x21, fs_unlink_enoent
+    strb wzr, [x20, x21]
+    adrp x9, g_fs_root_inode
+    add x9, x9, :lo12:g_fs_root_inode
+    ldr x22, [x9]
+    cbnz x22, fs_unlink_resolve
+    mov x22, #2
+fs_unlink_resolve:
+    mov x23, #0                      // cursor
+fs_unlink_loop:
+    cmp x23, x21
+    b.hs fs_unlink_enoent            // no final component (root dir)
+    ldrb w9, [x20, x23]
+    cmp w9, #0x2F
+    b.ne fs_unlink_comp
+    add x23, x23, #1
+    b fs_unlink_loop
+fs_unlink_comp:
+    mov x24, x23                     // component start
+    mov x9, x24
+fs_unlink_scan:
+    cmp x9, x21
+    b.hs fs_unlink_scanned
+    ldrb w10, [x20, x9]
+    cmp w10, #0x2F
+    b.eq fs_unlink_scanned
+    add x9, x9, #1
+    b fs_unlink_scan
+fs_unlink_scanned:
+    sub x10, x9, x24                 // component length
+    cmp x10, #1
+    b.ne fs_unlink_lookup
+    ldrb w10, [x20, x24]
+    cmp w10, #0x2E
+    b.ne fs_unlink_lookup
+    mov x23, x9                      // "." component: skip
+    b fs_unlink_loop
+fs_unlink_lookup:
+    str x9, [x20, #264]              // remember component end across calls
+    mov x10, x9
+fs_unlink_peek:
+    cmp x10, x21
+    b.hs fs_unlink_final
+    ldrb w11, [x20, x10]
+    cmp w11, #0x2F
+    b.ne fs_unlink_intermediate
+    add x10, x10, #1
+    b fs_unlink_peek
+fs_unlink_intermediate:
+    mov x0, x22                      // current dir
+    add x1, x20, x24
+    ldr x9, [x20, #264]
+    sub x2, x9, x24
+    bl afs_lookup
+    cmp x0, #0
+    b.lt fs_unlink_out               // propagate ENOENT/ENOTDIR/EIO
+    mov x22, x0
+    ldr x23, [x20, #264]             // cursor past this component
+    b fs_unlink_loop
+fs_unlink_final:
+    str x22, [x20, #256]             // parent dir
+    // Reject directories (afs_unlink would free them silently).
+    mov x0, x22
+    add x1, x20, x24
+    ldr x9, [x20, #264]
+    sub x2, x9, x24
+    bl afs_lookup
+    cmp x0, #0
+    b.lt fs_unlink_out               // -ENOENT etc.
+    mov x0, x0                       // child inode (kept across next call setup)
+    add x1, x20, #272                // inode scratch
+    bl afs_read_inode
+    cbnz x0, fs_unlink_out
+    add x13, x20, #272
+    ldrh w9, [x13, #0x1C]
+    cmp w9, #1
+    b.ne fs_unlink_do
+    mov x0, #EISDIR
+    b fs_unlink_out
+fs_unlink_do:
+    ldr x0, [x20, #256]              // parent dir
+    add x1, x20, x24
+    ldr x9, [x20, #264]
+    sub x2, x9, x24
+    bl afs_unlink
+    b fs_unlink_out                  // propagate 0 / -errno
+fs_unlink_enoent:
+    mov x0, #ENOENT
+fs_unlink_out:
+    add sp, sp, #528
     b sys_return
 #else
     mov x0, #ENODEV

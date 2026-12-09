@@ -5,8 +5,9 @@ path — create, write/read with direct + single/double/triple-indirect
 allocation, unlink (tree free), rename — is complete and covered by the
 QEMU RAM-stub self-test (`tests/unit/test_ainafs_write.sh`, cases 0–10).
 SYS_AINA_MOUNT (19, #53) mounts the "cache" partition from EL0 init, and
-SYS_AINA_OPEN/READ/WRITE/CLOSE (20–23, #53) give EL0 processes file fds
-(init reads `/init.conf`; verified by `tests/unit/test_ainafs_syscall.sh`).
+SYS_AINA_OPEN/READ/WRITE/CLOSE/LSEEK/FSTAT/UNLINK (20–26, #53) give EL0
+processes file fds (init reads and parses `/init.conf`; verified by
+`tests/unit/test_ainafs_syscall.sh`).
 On-device eMMC mount/write/reboot-persistence proof on MT6795 hardware is
 still pending. See [Integration status](#integration-status-and-limitations).
 
@@ -238,14 +239,18 @@ is created and metadata blocks are marked used in the bitmap.
   by the mount syscall.
 - **FS syscall surface:** `SYS_AINA_MOUNT` (19) mounts AINA-FS from the
   "cache" partition (PID 1 only, idempotent); `SYS_AINA_OPEN` /
-  `SYS_AINA_READ` / `SYS_AINA_WRITE` / `SYS_AINA_CLOSE` (20–23) provide
-  owner-checked fds with per-fd positions, root-relative path walking,
-  `O_CREAT` (final component) and `O_TRUNC`. PID 1 (`user/init`, #53)
-  mounts at startup and reads/logs `/init.conf`; service `svc-d` proves
-  the write path. `SYS_MOUNT` (18) remains a `-ENODEV` stub. Not yet:
-  `lseek`, `stat`, `unlink`/`mkdir` syscalls. Builds without `ainafs.S`
-  linked return `-ENODEV` from 19–23. Per-task kernel stacks are 32 KiB
-  because the helpers nest 4 KiB buffers on the caller's stack.
+  `SYS_AINA_READ` / `SYS_AINA_WRITE` / `SYS_AINA_CLOSE` / `SYS_AINA_LSEEK` /
+  `SYS_AINA_FSTAT` / `SYS_AINA_UNLINK` (20–26) provide owner-checked fds
+  with per-fd positions, root-relative path walking, `O_CREAT` (final
+  component), `O_TRUNC`, seek, fstat (inode/size/mode/flags) and unlink
+  (directories rejected with `-EISDIR`). PID 1 (`user/init`, #53) mounts
+  at startup, reads `/init.conf` and parses its `service <name>` lines
+  into the service table (compiled-in fallback when unavailable/empty);
+  service `svc-d` proves the write/fstat/lseek/unlink path end-to-end.
+  `SYS_MOUNT` (18) remains a `-ENODEV` stub. Not yet: `mkdir`/`rename`
+  syscalls, stat-by-path (open+fstat+close covers it). Builds without
+  `ainafs.S` linked return `-ENODEV` from 19–26. Per-task kernel stacks
+  are 32 KiB because the helpers nest 4 KiB buffers on the caller's stack.
 - **Directories** are limited to 12 direct blocks (48 KiB of entries);
   entry scans stop at the first empty slot.
 - **Sparse reads** fail with `-EIO` instead of returning zeroes.
@@ -282,10 +287,14 @@ persistence, not real eMMC behaviour.
 EL0 syscall surface (primary for #53; part of `make test`):
 `tests/unit/test_ainafs_syscall.sh` builds `make initfself`
 (`-DINIT_SELFTEST -DFSRAM_SELFTEST`, `ainafs.S` linked), populates a RAM
-FS image host-side (`tools/ainafs.py write` → `/init.conf`), and verifies
-EL0 init mounts, opens/reads/closes `/init.conf` and logs its contents,
-svc-d creates/truncates/writes/readbacks a probe file, and supervision
-still completes.
+FS image host-side (`tools/ainafs.py write` → `/init.conf` with
+`service worker-d/a/b/c` lines), and verifies EL0 init mounts,
+opens/reads/closes `/init.conf`, logs it, parses the four service lines
+(first spawned service is file-driven `worker-d`, proving the parsed
+table rather than the compiled-in fallback), svc-d
+creates/truncates/writes/readbacks a probe file, fstats it, seeks to its
+tail and re-reads, unlinks it (reopen → `-ENOENT`), and supervision still
+completes.
 
 Hardware (MT6795): **pending**. Flash `boot` only (never `preloader`),
 mount/write on real eMMC, reboot, and verify the data survives. No
@@ -299,12 +308,13 @@ on-device success is claimed yet.
 - [x] CRC32 superblock validation
 - [x] `tools/mkfs_aina.py` host tool (+ `tools/ainafs.py`, #107)
 - [x] `SYS_AINA_MOUNT` (19): EL0 mount from "cache" partition (#53)
-- [x] FS open/read/write/close syscalls (20–23): init reads `/init.conf`;
-      svc-d write+readback probe (`make initfself`, #53)
+- [x] FS open/read/write/close/lseek/fstat/unlink syscalls (20–26): init
+      mounts, reads and parses `/init.conf` into its service table;
+      svc-d write/readback/fstat/seek/unlink probe (`make initfself`, #53)
 - [ ] Boot-time GPT partition detection → `afs_mount` (cache/userdata) in
       production boot path (currently only via syscall)
-- [ ] Parse `/init.conf` into init's service table (#53 next slice);
-      `lseek`/`stat`/`unlink`/`mkdir` syscalls
+- [ ] `mkdir`/`rename` syscalls; load distinct service binaries by path
+      (exec-from-AINA-FS) instead of one embedded svc image
 - [ ] On-device MT6795 eMMC mount/write/reboot-persistence proof
 - [ ] Directory indirect growth beyond 12 direct blocks; sparse-read
       zero-fill; real timestamps

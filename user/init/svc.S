@@ -9,9 +9,11 @@
 //   c: spawn gc, sleep 5 s                -> init SIGKILLs us (status 137),
 //                                            init restarts (#3) [kill restart]
 //   d: FS write probe, then exit(0)        -> init drains orphans, PASS
-//      (opens/creates+truncates /fs-write-test.txt via SYS_AINA_* 20-23,
-//      writes a marker, reads it back and compares; where no AINA-FS is
-//      linked the open fails -ENODEV and mode d stays a plain exit(0))
+//      (opens/creates+truncates /fs-write-test.txt via SYS_AINA_* 20-26,
+//      writes a marker, reads it back and compares, fstats it, seeks and
+//      re-reads the tail, unlinks it and verifies reopen gives -ENOENT;
+//      where no AINA-FS is linked the open fails -ENODEV and mode d stays
+//      a plain exit(0))
 //
 // The embedded gc image comes from svc_blob.S (.incbin build/gc.aina).
 
@@ -76,9 +78,10 @@ svc_mode_c:
     b svc_exit0                  // only if init failed to kill us
 
 // Mode d (#53): exercise SYS_AINA_OPEN/CREATE/TRUNC + WRITE + READ +
-// CLOSE end-to-end, then exit(0) exactly like the plain mode-d service.
-// Any failure still exits 0 (init's sequence is unchanged); the test
-// harness greps for the ok/FAILED line. x22 = fd, x23 = buf, x24 = len.
+// CLOSE + FSTAT(25) + LSEEK(24) + UNLINK(26) end-to-end, then exit(0)
+// exactly like the plain mode-d service. Any failure still exits 0
+// (init's sequence is unchanged); the test harness greps for the
+// ok/FAILED lines. x22 = fd, x23 = buf, x24 = len.
 svc_mode_d:
     adr x0, path_fs_test
     mov x1, #0x242               // O_RDWR(2) | O_CREAT(0x40) | O_TRUNC(0x200)
@@ -127,7 +130,7 @@ svc_fs_read:
     mov x10, #0                  // compare buffer vs payload byte-wise
 svc_fs_cmp:
     cmp x10, x24
-    b.hs svc_fs_ok
+    b.hs svc_fs_readback_ok
     ldrb w11, [x23, x10]
     adr x12, data_fs_payload
     ldrb w12, [x12, x10]
@@ -135,12 +138,79 @@ svc_fs_cmp:
     b.ne svc_fs_fail
     add x10, x10, #1
     b svc_fs_cmp
-svc_fs_ok:
+svc_fs_readback_ok:
     adr x0, msg_svc_fs_ok
+    bl u_print
+    // FSTAT (25): out reuses the bounce buffer; size must be the payload
+    // length and inode non-zero.
+    mov x0, x22
+    mov x1, x23
+    mov x8, #25                  // SYS_AINA_FSTAT
+    svc #0
+    cmp x0, #0
+    b.ne svc_fs_fail
+    ldr x9, [x23, #8]            // size (u64)
+    cmp x9, x24
+    b.ne svc_fs_fail
+    ldr x9, [x23, #0]            // inode (u64)
+    cbz x9, svc_fs_fail
+    adr x0, msg_svc_fs_fstat_ok
+    bl u_print
+    // LSEEK (24): SEEK_END(0) -> size, SEEK_CUR(-4) -> size-4, then read
+    // the last 4 payload bytes ("KER\n" = payload[14..17]) and compare.
+    mov x0, x22
+    mov x1, #0
+    mov x2, #2                   // SEEK_END
+    mov x8, #24                  // SYS_AINA_LSEEK
+    svc #0
+    cmp x0, x24
+    b.ne svc_fs_fail
+    mov x0, x22
+    mov x1, #-4
+    mov x2, #1                   // SEEK_CUR
+    mov x8, #24
+    svc #0
+    sub x9, x24, #4
+    cmp x0, x9
+    b.ne svc_fs_fail
+    mov x0, x22
+    mov x1, x23
+    mov x2, #4
+    mov x8, #21                  // SYS_AINA_READ at the seek position
+    svc #0
+    cmp x0, #4
+    b.ne svc_fs_fail
+    mov x10, #0
+svc_fs_lseek_cmp:
+    cmp x10, #4
+    b.hs svc_fs_lseek_ok
+    ldrb w11, [x23, x10]
+    adr x12, data_fs_payload
+    add x12, x12, #14            // payload offset size-4
+    ldrb w12, [x12, x10]
+    cmp w11, w12
+    b.ne svc_fs_fail
+    add x10, x10, #1
+    b svc_fs_lseek_cmp
+svc_fs_lseek_ok:
+    adr x0, msg_svc_fs_lseek_ok
     bl u_print
     mov x0, x22
     mov x8, #23                  // SYS_AINA_CLOSE
     svc #0
+    adr x0, path_fs_test
+    mov x8, #26                  // SYS_AINA_UNLINK
+    svc #0
+    cmp x0, #0
+    b.ne svc_fs_fail
+    adr x0, path_fs_test
+    mov x1, #0                   // O_RDONLY
+    mov x8, #20                  // SYS_AINA_OPEN: must now fail (-ENOENT)
+    svc #0
+    cmp x0, #0
+    b.ge svc_fs_fail
+    adr x0, msg_svc_fs_unlink_ok
+    bl u_print
     add sp, sp, #64
     b svc_exit0
 svc_fs_fail:
@@ -282,6 +352,12 @@ msg_svc_c_sleep:
     .asciz "SVC: mode c sleeping, awaiting kill\r\n"
 msg_svc_fs_ok:
     .asciz "SVC: fs write+readback ok\r\n"
+msg_svc_fs_fstat_ok:
+    .asciz "SVC: fs fstat ok\r\n"
+msg_svc_fs_lseek_ok:
+    .asciz "SVC: fs lseek ok\r\n"
+msg_svc_fs_unlink_ok:
+    .asciz "SVC: fs unlink ok\r\n"
 msg_svc_fs_fail:
     .asciz "SVC: fs write FAILED\r\n"
 path_fs_test:

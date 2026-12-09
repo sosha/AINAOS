@@ -5,27 +5,31 @@
 //   1. probes the AINA-FS mount syscall (18) — reserved number, currently
 //      -ENODEV until the FS syscall surface lands with the AINA-FS slice;
 //   2. mounts AINA-FS via SYS_AINA_MOUNT (19) from the "cache" partition,
-//      then reads /init.conf via SYS_AINA_OPEN/READ/CLOSE (20/21/23) and
-//      logs its contents (or that it is unavailable, e.g. QEMU -ENODEV);
-//   3. spawns the svc service (embedded flat image, SYS_EXEC 16), which
-//      init supervises for the whole boot: whenever the service exits —
-//      cleanly, by fault (139) or by kill (137) — init reaps it via
-//      SYS_WAIT (15), logs the status and restarts it;
+//      then reads /init.conf via SYS_AINA_OPEN/READ/CLOSE (20/21/23),
+//      logs its contents and parses `service <name>` lines into the
+//      service table (compiled-in svc-a..d defaults when the file is
+//      missing or has no service lines);
+//   3. spawns table services in order (embedded svc flat image via
+//      SYS_EXEC 16), which init supervises for the whole boot: whenever
+//      the service exits — cleanly, by fault (139) or by kill (137) —
+//      init reaps it via SYS_WAIT (15), logs the status and advances
+//      to the next table entry;
 //   4. reaps orphaned grandchildren adopted by PID 1 (kernel reparenting,
 //      sched.S task_exit): svc spawns gc and exits, gc's ppid becomes 1,
 //      and init's wait(-1) collects it — orphans never accumulate.
 //
-// The service table is compiled in for now (svc-a..d in the acceptance
-// image). A file-based config (/init.conf on AINA-FS) replaces it once the
-// FS syscall surface exists; the supervision logic is unchanged. A future
-// EL0 shell (user/sh) becomes just another supervised service, and the
-// default boot switches from the kernel shell ([P6-03] second slice) to
-// this init once user/sh exists. Shutdown/reboot requests from services
-// arrive over IPC in that slice; the kernel half is SYS_KILL/SYS_WAIT here.
+// The service table comes from /init.conf (`service <name>` lines, #53)
+// with the compiled-in svc-a..d sequence as the fallback when the file is
+// unavailable or has no service lines. A future EL0 shell (user/sh)
+// becomes just another supervised service, and the default boot switches
+// from the kernel shell ([P6-03] second slice) to this init once user/sh
+// exists. Shutdown/reboot requests from services arrive over IPC in that
+// slice; the kernel half is SYS_KILL/SYS_WAIT here.
 //
 // Supervisor state lives in helper-safe registers across syscalls (the
 // kernel preserves x21-x28; u_print/u_putdec only touch x19/x20):
-//   x25 = current service pid, x26 = restart count, x27 = kill-armed flag,
+//   x25 = current service pid, x26 = restart count (= next table index),
+//   x27 = kill-armed flag, x21 = service table ptr, x22 = table count,
 //   x24 = last reaped pid, x23 = last exit status, x28 = &status scratch.
 
 #ifdef INIT_USER_BUILD
@@ -73,10 +77,13 @@ _start:
     adr x0, msg_aina_fail
     bl u_print
 7:
-    // AINA-FS config: try to read /init.conf via SYS_AINA_OPEN/READ/CLOSE
-    // (20/21/23, #53). On QEMU builds (no ainafs.S) open returns -ENODEV.
-    // Content is logged raw; supervision below runs from the compiled-in
-    // service table either way until the file-based table lands.
+    // AINA-FS config: read /init.conf via SYS_AINA_OPEN/READ/CLOSE
+    // (20/21/23, #53) into a stack buffer (1024 B file + 16-entry table),
+    // log it raw, then parse `service <name>` lines into the table.
+    // On QEMU builds (no ainafs.S) open returns -ENODEV and the
+    // compiled-in default table is used, exactly as before.
+    // Registers: x19 = fd, x20 = buf, x21 = bytes read, then after the
+    // parse x21 = table ptr and x22 = table count for the main loop.
     adr x0, path_init_conf
     mov x1, #0                   // O_RDONLY
     mov x8, #20                  // SYS_AINA_OPEN
@@ -86,37 +93,180 @@ _start:
     mov x19, x0                  // fd
     adr x0, msg_conf_begin
     bl u_print
-    sub sp, sp, #256
-    mov x20, sp                  // read buffer
+    sub sp, sp, #1152
+    mov x20, sp                  // buf (table at buf+1024)
+    mov x21, #0                  // total bytes read
 conf_read_loop:
-    mov x0, x19
-    mov x1, x20
+    mov x9, #1023
+    sub x9, x9, x21              // remaining capacity
+    cmp x9, #0
+    b.le conf_read_done          // buffer full: parse what we have
     mov x2, #255
+    cmp x9, #255
+    csel x2, x9, x2, lo          // chunk = min(255, remaining)
+    mov x0, x19
+    add x1, x20, x21
     mov x8, #21                  // SYS_AINA_READ
     svc #0
     cmp x0, #0
     b.le conf_read_done          // 0 = EOF, <0 = error: stop either way
-    mov x21, x0                  // bytes read
+    mov x22, x0                  // bytes this chunk (temp until parse)
     mov x0, #1                   // console stdout
-    mov x1, x20
-    mov x2, x21
+    add x1, x20, x21
+    mov x2, x22
     mov x8, #1                   // SYS_WRITE
     svc #0
+    add x21, x21, x22
     b conf_read_loop
 conf_read_done:
+    strb wzr, [x20, x21]         // NUL-terminate the file copy
     mov x0, x19
     mov x8, #23                  // SYS_AINA_CLOSE
     svc #0
-    add sp, sp, #256
     adr x0, msg_conf_end
     bl u_print
-    b conf_start_svc
+    b conf_parse
 conf_unavail:
     adr x0, msg_conf_unavail
     bl u_print
+    adr x21, default_table       // compiled-in fallback table
+    mov x22, #4
+    b conf_start_svc
+conf_parse:
+    // Parse lines of form `service <name>`; '#' comments and blank
+    // lines are skipped, unknown lines are ignored. Names are
+    // NUL-terminated in place. x20 = buf, x21 = len, x23 = table,
+    // x22 = count, x10 = cursor. Pure loop: only x9-x16 temps used.
+    add x23, x20, #1024          // table base (stack, past the buffer)
+    mov x22, #0                  // count
+    mov x10, #0                  // cursor
+parse_skip_ws:
+    cmp x10, x21
+    b.hs parse_done
+    ldrb w11, [x20, x10]
+    cmp w11, #0x20
+    b.eq parse_advance
+    cmp w11, #0x09
+    b.eq parse_advance
+    cmp w11, #0x0D
+    b.eq parse_advance
+    cmp w11, #0x0A
+    b.eq parse_advance
+    b parse_line_start
+parse_advance:
+    add x10, x10, #1
+    b parse_skip_ws
+parse_line_start:
+    cmp w11, #0x23               // '#': comment to end of line
+    b.eq parse_skip_eol
+    b parse_token1
+parse_skip_eol:
+    cmp x10, x21
+    b.hs parse_skip_ws
+    ldrb w11, [x20, x10]
+    add x10, x10, #1
+    cmp w11, #0x0A
+    b.ne parse_skip_eol
+    b parse_skip_ws
+parse_token1:
+    mov x12, x10                 // token1 start
+parse_tok1_scan:
+    cmp x10, x21
+    b.hs parse_tok1_end
+    ldrb w11, [x20, x10]
+    cmp w11, #0x20
+    b.eq parse_tok1_end
+    cmp w11, #0x09
+    b.eq parse_tok1_end
+    cmp w11, #0x0D
+    b.eq parse_tok1_end
+    cmp w11, #0x0A
+    b.eq parse_tok1_end
+    add x10, x10, #1
+    b parse_tok1_scan
+parse_tok1_end:
+    sub x13, x10, x12            // token1 length
+    cmp x13, #7
+    b.ne parse_skip_eol
+    add x15, x20, x12            // token1 ptr
+    adr x16, str_service
+    mov x14, #0
+parse_tok1_cmp:
+    cmp x14, #7
+    b.hs parse_skip_inline_ws
+    ldrb w11, [x15, x14]
+    ldrb w13, [x16, x14]
+    cmp w11, w13
+    b.ne parse_skip_eol
+    add x14, x14, #1
+    b parse_tok1_cmp
+parse_skip_inline_ws:
+    cmp x10, x21
+    b.hs parse_done
+    ldrb w11, [x20, x10]
+    cmp w11, #0x20
+    b.eq parse_inline_advance
+    cmp w11, #0x09
+    b.eq parse_inline_advance
+    b parse_token2
+parse_inline_advance:
+    add x10, x10, #1
+    b parse_skip_inline_ws
+parse_token2:
+    mov x12, x10                 // token2 (service name) start
+parse_tok2_scan:
+    cmp x10, x21
+    b.hs parse_tok2_end
+    ldrb w11, [x20, x10]
+    cmp w11, #0x20
+    b.eq parse_tok2_end
+    cmp w11, #0x09
+    b.eq parse_tok2_end
+    cmp w11, #0x0D
+    b.eq parse_tok2_end
+    cmp w11, #0x0A
+    b.eq parse_tok2_end
+    add x10, x10, #1
+    b parse_tok2_scan
+parse_tok2_end:
+    cmp x12, x10
+    b.eq parse_skip_eol          // empty name: ignore line
+    cmp x22, #16
+    b.hs parse_skip_eol          // table full (16): ignore rest
+    mov w14, #0
+    cmp x10, x21
+    b.hs parse_tok2_have_delim
+    ldrb w14, [x20, x10]         // delimiter char (0 if at end)
+parse_tok2_have_delim:
+    strb wzr, [x20, x10]         // NUL-terminate the name in place
+    add x15, x20, x12
+    str x15, [x23, x22, lsl #3]  // table[count] = name ptr
+    add x22, x22, #1
+    add x10, x10, #1             // step past the overwritten delimiter
+    cmp w14, #0x0A               // was '\n'? next line starts here
+    b.eq parse_skip_ws
+    cbz w14, parse_skip_ws       // was end-of-buffer
+    b parse_skip_eol             // was inline ws: skip rest of line
+parse_done:
+    cbz x22, conf_fallback       // file read but no service lines
+    mov x21, x23                 // table ptr for the main loop
+    b conf_have_table
+conf_fallback:
+    adr x0, msg_conf_empty
+    bl u_print
+    adr x21, default_table
+    mov x22, #4
+conf_have_table:
+    adr x0, msg_conf_services1   // "INIT: init.conf services="
+    bl u_print
+    mov x0, x22
+    bl u_putdec
+    adr x0, msg_crlf
+    bl u_print
 conf_start_svc:
-    // Service table, entry 1: svc-a.
-    adr x0, argv0_svc_a
+    // Service table, entry 0 (x26 = 0 at this point).
+    ldr x0, [x21, x26, lsl #3]
+    bl init_arm_kill
     bl init_spawn_svc
     mov x25, x0
     cmp x25, #0
@@ -172,33 +322,12 @@ init_loop:
     adr x0, msg_crlf
     bl u_print
 
-    cmp x26, #1
-    b.eq init_spawn_b
-    cmp x26, #2
-    b.eq init_spawn_c
-    cmp x26, #3
-    b.eq init_spawn_d
-    b init_drain                 // 4th exit: sequence complete
-
-init_spawn_b:
-    adr x0, argv0_svc_b
-    bl init_spawn_svc
-    mov x25, x0
-    cmp x25, #0
-    b.le init_exec_fail
-    b init_loop
-
-init_spawn_c:
-    adr x0, argv0_svc_c
-    bl init_spawn_svc
-    mov x25, x0
-    cmp x25, #0
-    b.le init_exec_fail
-    mov x27, #1                  // arm the kill test for this incarnation
-    b init_loop
-
-init_spawn_d:
-    adr x0, argv0_svc_d
+    // Advance to the next table entry (x26 now equals its index), or
+    // drain when the table is exhausted.
+    cmp x26, x22
+    b.hs init_drain
+    ldr x0, [x21, x26, lsl #3]
+    bl init_arm_kill
     bl init_spawn_svc
     mov x25, x0
     cmp x25, #0
@@ -250,6 +379,26 @@ init_exec_fail:
     bl u_print
     mov x0, #1
     b u_exit
+
+// init_arm_kill(x0 = service name) — set x27 if the name's last char is
+// 'c' (svc-c: the sleeping service init must SYS_KILL, #53 acceptance).
+// Preserves x0; clobbers x9-x11 only.
+init_arm_kill:
+    mov x27, #0
+    mov x9, #0
+    mov w11, #0
+1:
+    ldrb w10, [x0, x9]
+    cbz w10, 2f
+    mov w11, w10
+    add x9, x9, #1
+    b 1b
+2:
+    cmp w11, #'c'
+    b.ne 3f
+    mov x27, #1
+3:
+    ret
 
 // init_spawn_svc(x0 = argv0) -> x0 = child pid (or negative -errno)
 init_spawn_svc:
@@ -393,6 +542,12 @@ msg_conf_end:
     .asciz "INIT: /init.conf done\r\n"
 msg_conf_unavail:
     .asciz "INIT: /init.conf unavailable (using compiled-in services)\r\n"
+msg_conf_empty:
+    .asciz "INIT: /init.conf has no services (using compiled-in)\r\n"
+msg_conf_services1:
+    .asciz "INIT: init.conf services="
+str_service:
+    .asciz "service"
 path_init_conf:
     .asciz "/init.conf"
 msg_init_spawn:
@@ -427,5 +582,10 @@ argv0_svc_c:
     .asciz "svc-c"
 argv0_svc_d:
     .asciz "svc-d"
+default_table:
+    .quad argv0_svc_a
+    .quad argv0_svc_b
+    .quad argv0_svc_c
+    .quad argv0_svc_d
 
 #endif
