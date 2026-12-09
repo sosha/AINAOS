@@ -624,6 +624,12 @@ shell_execute:
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_part
+    bl str_eq
+    cbnz w0, do_part
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
     adr x1, cmd_stage2
     bl str_eq
     cbnz w0, do_stage2
@@ -1166,14 +1172,138 @@ do_mmc:
     b exec_done
 
 do_gpt:
-#ifdef PLATFORM_MT6795
+#ifndef PLATFORM_MT6795
+    // QEMU: optional hex arg = RAM base of the GPT image served by the
+    // MMC stub (drivers/mmc_stub_qemu.S). Ignored on MT6795 silicon.
+    ldrb w0, [x19]
+    cbz w0, 1f
+    mov x0, x19
+    bl parse_hex
+    cbz w2, 1f
+    adrp x9, g_mmc_stub_base
+    add x9, x9, :lo12:g_mmc_stub_base
+    str x0, [x9]
+1:
+#endif
+    b gpt_init_and_list
+
+do_part:
+    // `part list [base]` / `part find <name> [base]`; bare `part` lists.
+    // [base] is the QEMU stub image address (ignored on MT6795).
+    mov x0, x19
+    adr x1, arg_find
+    bl tok_eq
+    cbnz w0, part_find
+    ldrb w0, [x19]
+    cbz w0, gpt_init_and_list        // bare `part`
+    mov x0, x19
+    adr x1, arg_list
+    bl tok_eq
+    cbz w0, part_usage
+    mov x0, x19
+    bl tok_end
+    mov x20, x0                      // past "list"
+    mov x0, x20
+    bl skip_ws
+    mov x20, x0
+    ldrb w0, [x20]
+    cbz w0, gpt_init_and_list
+#ifndef PLATFORM_MT6795
+    mov x0, x20
+    bl parse_hex
+    cbz w2, gpt_init_and_list
+    adrp x9, g_mmc_stub_base
+    add x9, x9, :lo12:g_mmc_stub_base
+    str x0, [x9]
+#endif
+    b gpt_init_and_list
+
+part_usage:
+    adr x0, msg_part_usage
+    bl uart_puts
+    b exec_done
+
+part_find:
+    mov x0, x19
+    bl tok_end
+    bl skip_ws
+    mov x21, x0                      // name ptr
+    ldrb w0, [x21]
+    cbz w0, part_usage
+    mov x22, #0                      // name length
+1:
+    ldrb w9, [x21, x22]
+    cbz w9, 2f
+    cmp w9, #0x20
+    b.eq 2f
+    add x22, x22, #1
+    b 1b
+2:
+    add x20, x21, x22                // past the name
+    mov x0, x20
+    bl skip_ws
+    mov x20, x0
+    ldrb w0, [x20]
+    cbz w0, part_find_init
+#ifndef PLATFORM_MT6795
+    mov x0, x20
+    bl parse_hex
+    cbz w2, part_find_init
+    adrp x9, g_mmc_stub_base
+    add x9, x9, :lo12:g_mmc_stub_base
+    str x0, [x9]
+#endif
+part_find_init:
     bl mmc_init
-    cbnz x0, 1f
+    cbnz x0, gpt_err_path
     bl gpt_init
-    cbnz x0, 1f
+    cbnz x0, gpt_err_path
+    mov x0, x21
+    mov x1, x22
+    bl gpt_find_partition
+    cmp x0, #0
+    b.lt part_find_err
+    mov x23, x0                      // first_lba
+    adr x0, msg_part_pre
+    bl uart_puts
+    mov x24, #0                      // printed chars
+    mov x25, x21
+1:
+    cmp x24, x22
+    b.hs 2f
+    ldrb w0, [x25], #1
+    mov w1, w0                       // uart_putc takes the char in w1
+    bl uart_putc
+    add x24, x24, #1
+    b 1b
+2:
+    adr x0, msg_part_lba
+    bl uart_puts
+    mov x0, x23
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+part_find_err:
+    mov x20, x0
+    adr x0, msg_part_err
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+gpt_init_and_list:
+    bl mmc_init
+    cbnz x0, gpt_err_path
+    bl gpt_init
+    cbnz x0, gpt_err_path
     bl gpt_list_partitions
     b exec_done
-1:
+
+gpt_err_path:
     mov x20, x0
     adr x0, msg_gpt_err
     bl uart_puts
@@ -1181,10 +1311,6 @@ do_gpt:
     bl uart_puthex
     adr x0, msg_crlf
     bl uart_puts
-#else
-    adr x0, msg_stor_qemu
-    bl uart_puts
-#endif
     b exec_done
 
 do_stage2:
@@ -1253,6 +1379,46 @@ str_eq:
     ret
 3:
     mov w0, #1
+    ret
+
+// ------------------------------------------------------------
+// tok_eq(x0 = ptr, x1 = word) -> w0 = 1 if the first space/NUL-delimited
+// token at ptr equals the NUL-terminated word. Clobbers w2/w3.
+// ------------------------------------------------------------
+.type tok_eq, @function
+tok_eq:
+1:
+    ldrb w2, [x0], #1
+    ldrb w3, [x1], #1
+    cbz w3, 4f                       // word exhausted: ptr char must delimit
+    cmp w2, w3
+    b.ne 3f
+    b 1b
+4:
+    cbz w2, 5f
+    cmp w2, #0x20
+    b.ne 3f
+5:
+    mov w0, #1
+    ret
+3:
+    mov w0, #0
+    ret
+
+// ------------------------------------------------------------
+// tok_end(x0 = ptr) -> x0 = ptr to the first space/NUL at/after ptr.
+// Clobbers w2.
+// ------------------------------------------------------------
+.type tok_end, @function
+tok_end:
+1:
+    ldrb w2, [x0]
+    cbz w2, 2f
+    cmp w2, #0x20
+    b.eq 2f
+    add x0, x0, #1
+    b 1b
+2:
     ret
 
 // ------------------------------------------------------------
@@ -1371,6 +1537,8 @@ msg_help:
            "  touch [x y [hi]]  Synaptics I2C2 probe or RMI4 tap decode\r\n" \
            "  mmc               init MSDC0 eMMC and print CID/CSD/capacity\r\n" \
            "  gpt               parse GPT header and list partitions\r\n" \
+           "  part list         list GPT partitions\r\n" \
+           "  part find <name>  print a partition's first LBA\r\n" \
            "  stage2 <hex> <n>  validate CRC32 and stage payload\r\n" \
            "  panic             take a synchronous fault\r\n" \
            "  reboot            PSCI SYSTEM_RESET\r\n" \
@@ -1399,6 +1567,7 @@ cmd_kpd:      .asciz "kpd"
 cmd_touch:    .asciz "touch"
 cmd_mmc:      .asciz "mmc"
 cmd_gpt:      .asciz "gpt"
+cmd_part:     .asciz "part"
 cmd_stage2:   .asciz "stage2"
 arg_llm_def:  .asciz "status"
 arg_home:     .asciz "home"
@@ -1411,6 +1580,8 @@ arg_tools:    .asciz "tools"
 arg_system:   .asciz "system"
 arg_on:       .asciz "on"
 arg_off:      .asciz "off"
+arg_list:     .asciz "list"
+arg_find:     .asciz "find"
 msg_uptime:   .asciz "uptime: "
 msg_ticks:    .asciz " ms ticks="
 msg_irq:      .asciz "irq: "
@@ -1448,6 +1619,10 @@ msg_comma:     .asciz ","
 msg_stor_qemu: .asciz "storage: MT6795 MSDC0 only (QEMU virt)\r\n"
 msg_mmc_err:   .asciz "mmc: init err=0x"
 msg_gpt_err:   .asciz "gpt: err=0x"
+msg_part_usage: .asciz "usage: part list | part find <name>\r\n"
+msg_part_pre:  .asciz "part: "
+msg_part_lba:  .asciz " lba="
+msg_part_err:  .asciz "part: err=0x"
 msg_s2_ok:     .asciz "stage2: ok entry=0x"
 msg_s2_err:    .asciz "stage2: err=-"
 msg_s2_fb:     .asciz " fallback\r\n"

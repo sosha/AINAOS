@@ -66,9 +66,12 @@ RUNTIME_DIRS := boot kernel drivers fs user platform
 PAYLOAD_SRCS := $(shell find $(RUNTIME_DIRS) -type f \( -name '*.S' -o -name '*.s' \) 2>/dev/null)
 
 ifeq ($(PLATFORM),mt6795)
-    # Keep all found files including platform/mt6795/init.S, drivers/mmc_mtk.S, fs/ainafs/ainafs.S, kernel/gpt.S
+    # Keep all found files including platform/mt6795/init.S, drivers/mmc_mtk.S, fs/ainafs/ainafs.S
 else
-    PAYLOAD_SRCS := $(filter-out platform/mt6795/init.S drivers/mmc_mtk.S fs/ainafs/ainafs.S kernel/gpt.S,$(PAYLOAD_SRCS))
+    # kernel/gpt.S is kept for QEMU: drivers/mmc_stub_qemu.S (UART_QEMU-only)
+    # serves it a RAM GPT image so tests/unit/test_gpt.sh can exercise the
+    # real parser, including corrupt-CRC rejection.
+    PAYLOAD_SRCS := $(filter-out platform/mt6795/init.S drivers/mmc_mtk.S fs/ainafs/ainafs.S,$(PAYLOAD_SRCS))
 endif
 
 # Ensure start.S (entry point) is linked first so the flat binary starts at _start, not panic

@@ -3,7 +3,10 @@
 // GPT layout (per UEFI spec 2.10+):
 //   LBA0         Protective MBR
 //   LBA1         GPT Header (Primary)
-//   LBA2..LBA33  Partition Entry Array (128 entries × 128 bytes = 16 KiB = 4 blocks)
+//   LBA2..       Partition Entry Array (count x 128 bytes; UEFI default
+//                count=128 -> 16 KiB = 32 blocks. The MT6795 device GPT
+//                declares count=19, so the count is read from the header
+//                and only range-checked 1..128)
 //   ...          Data partitions
 //   Last LBA-33  Partition Entry Array (Backup)
 //   Last LBA-1   GPT Header (Backup)
@@ -30,7 +33,7 @@
 //   0x030   u64   last_usable_lba    Last LBA for partitions
 //   0x038   u16   disk_guid[8]       Disk GUID (16 bytes)
 //   0x048   u64   part_entry_lba     LBA of partition entry array (2)
-//   0x050   u32   part_entry_count   Number of entries (128)
+//   0x050   u32   part_entry_count   Number of entries (1..128; device: 19)
 //   0x054   u32   part_entry_size    Size of each entry (128)
 //   0x058   u32   part_array_crc32   CRC32 of partition entry array
 //   0x05C   ...  reserved to 512
@@ -53,10 +56,10 @@
 .equ GPT_PART_ARRAY_LBA, 2
 .equ GPT_PART_COUNT, 128
 .equ GPT_PART_ENTRY_SIZE, 128
-.equ GPT_PART_ARRAY_BLOCKS, 32         // 128 * 128 / 512 = 32 sectors (16 KiB)
+.equ GPT_PART_ARRAY_BLOCKS, 32         // max blocks: 128 entries * 128 B / 512 B
 .equ GPT_MBR_SIGNATURE, 0xAA55
-.equ GPT_HEADER_SIGNATURE_LO, 0x54524150  // "PART"
-.equ GPT_HEADER_SIGNATURE_HI, 0x20494645  // "EFI "
+.equ GPT_HEADER_SIGNATURE_LO, 0x20494645  // "EFI " (offset 0, LE)
+.equ GPT_HEADER_SIGNATURE_HI, 0x54524150  // "PART" (offset 4, LE)
 .equ GPT_MBR_PROTECTIVE_TYPE, 0xEE
 
 // CRC32 polynomial (ISO-HDLC, same as zlib)
@@ -94,7 +97,7 @@
 .equ ENT_NAME,          0x38
 
 // MBR offsets
-.equ MBR_PART_TYPE,     0x04
+.equ MBR_PART_TYPE,     0x1C2   // 446 (first partition record) + 4 (type 0xEE)
 .equ MBR_START_LBA,     0x08
 .equ MBR_SIZE_SECTORS,  0x0C
 .equ MBR_SIG,           0x1FE
@@ -180,13 +183,14 @@ gpt_init:
     cmp x0, #1
     b.ne gpt_fail_hdr_read
 
-    // Validate signature "EFI PART" (little-endian: 0x54524150 0x20494645)
+    // Validate signature "EFI PART": offset 0 = "EFI " (0x20494645 LE),
+    // offset 4 = "PART" (0x54524150 LE).
     ldr w22, [x20, #HDR_SIG_LO]
     ldr w23, [x20, #HDR_SIG_HI]
-    movz w24, #0x4150
-    movk w24, #0x5452, lsl #16
-    movz w25, #0x4645
-    movk w25, #0x2049, lsl #16
+    movz w24, #0x4645
+    movk w24, #0x2049, lsl #16
+    movz w25, #0x4150
+    movk w25, #0x5452, lsl #16
     cmp w22, w24
     b.ne gpt_fail_hdr_sig
     cmp w23, w25
@@ -202,13 +206,19 @@ gpt_init:
     cmp w22, #92
     b.lo gpt_fail_hdr_size
 
-    // Validate header CRC32 (field at 0x10 must be zeroed for calculation)
-    // Save original CRC32, zero it, compute, compare
+    // Validate header CRC32 (field at 0x10 must be zeroed for calculation).
+    // CRC covers header_size bytes (92 on the MT6795 device), capped at
+    // the 512-byte block we read. x23 = crc length (w22 still = hdr size).
+    mov x23, #GPT_BLOCK_SIZE
+    cmp w22, #GPT_BLOCK_SIZE
+    b.hi 1f
+    uxtw x23, w22
+1:
     ldr w22, [x20, #HDR_CRC32]
     str wzr, [x20, #HDR_CRC32]
     mov x0, #0xFFFFFFFF
     mov x1, x20
-    mov x2, #92
+    mov x2, x23
     bl gpt_crc32
     mvn w0, w0
     str w22, [x20, #HDR_CRC32]        // restore
@@ -227,10 +237,14 @@ gpt_init:
     add x23, x23, :lo12:g_gpt_part_entry_lba
     str x22, [x23]
 
-    // Read partition count
+    // Read partition count: 1..128. The UEFI default is 128, but the
+    // MT6795 device GPT declares 19 (verified in
+    // backups/stock-20261130/pgpt.img), so only the range is enforced;
+    // the array read length and array CRC scale with the count.
     ldr w22, [x20, #HDR_PART_COUNT]
+    cbz w22, gpt_fail_part_count
     cmp w22, #GPT_PART_COUNT
-    b.ne gpt_fail_part_count
+    b.hi gpt_fail_part_count
     adrp x23, g_gpt_part_count
     add x23, x23, :lo12:g_gpt_part_count
     str w22, [x23]
@@ -251,21 +265,44 @@ gpt_init:
     add x23, x23, :lo12:g_gpt_last_usable
     str x22, [x23]
 
-    // Read partition array CRC32
-    ldr w22, [x20, #HDR_PART_ARRAY_CRC]
-
     // ---- Read Partition Entry Array from HDR_PART_ENTRY_LBA ----
+    // Blocks to read: ceil(count * entry_size / 512) = (count + 3) >> 2
+    // (entry size validated == 128 above). Zero the BSS buffer first so a
+    // re-init with a smaller count never leaves stale entries behind.
+    mov x26, x21
+    mov x27, #(GPT_PART_COUNT * GPT_PART_ENTRY_SIZE / 8)
+1:  str xzr, [x26], #8
+    subs x27, x27, #1
+    b.ne 1b
+    adrp x26, g_gpt_part_count
+    add x26, x26, :lo12:g_gpt_part_count
+    ldr w26, [x26]
+    add x26, x26, #3
+    lsr x26, x26, #2             // x26 = blocks to read
     ldr x0, [x20, #HDR_PART_ENTRY_LBA]
     mov x1, x21
-    mov x2, #GPT_PART_ARRAY_BLOCKS
+    mov x2, x26
     bl mmc_read_block
-    cmp x0, #GPT_PART_ARRAY_BLOCKS
+    // Recompute the expected block count (no register is trusted across
+    // the call beyond the callee-saved x19-x21 buffers).
+    adrp x26, g_gpt_part_count
+    add x26, x26, :lo12:g_gpt_part_count
+    ldr w26, [x26]
+    add x26, x26, #3
+    lsr x26, x26, #2
+    cmp x0, x26
     b.ne gpt_fail_array_read
 
-    // Validate partition array CRC32
+    // Validate partition array CRC32 over count * entry_size bytes.
+    // The stored CRC is reloaded from the header buffer (x20).
+    ldr w22, [x20, #HDR_PART_ARRAY_CRC]
+    adrp x26, g_gpt_part_count
+    add x26, x26, :lo12:g_gpt_part_count
+    ldr w26, [x26]
+    lsl x26, x26, #7             // count * 128
     mov x0, #0xFFFFFFFF
     mov x1, x21
-    mov x2, #GPT_PART_COUNT * GPT_PART_ENTRY_SIZE
+    mov x2, x26
     bl gpt_crc32
     mvn w0, w0
     cmp w0, w22
@@ -368,6 +405,11 @@ gpt_crc32:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
+    // Save every register this routine uses: callers (gpt_init) hold
+    // live values in x21 (array buffer) and w22 (stored CRC) across
+    // the call, and w22 doubles as the polynomial register below.
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
 
     mov x19, x0                      // crc
     mov x20, x1                      // data
@@ -396,6 +438,8 @@ gpt_crc32:
 3:
     mov x0, x19
 
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
@@ -494,15 +538,15 @@ find_next:
     b find_loop
 
 find_not_found:
-    mov w0, #ENOENT
+    mov x0, #ENOENT
     b find_done
 
 find_not_init:
-    mov w0, #EINVAL
+    mov x0, #EINVAL
     b find_done
 
 find_read_fail:
-    mov w0, #EIO
+    mov x0, #EIO
     b find_done
 
 find_done:
@@ -573,7 +617,7 @@ list_name_loop:
     cbz w25, list_name_done
     ubfx w26, w25, #8, #8
     cbnz w26, list_name_done
-    mov w0, w25
+    mov w1, w25                      // uart_putc takes the char in w1
     bl uart_putc
     add x24, x24, #1
     cmp x24, #36
