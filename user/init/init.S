@@ -9,11 +9,14 @@
 //      logs its contents and parses `service <name>` lines into the
 //      service table (compiled-in svc-a..d defaults when the file is
 //      missing or has no service lines);
-//   3. spawns table services in order (embedded svc flat image via
-//      SYS_EXEC 16), which init supervises for the whole boot: whenever
-//      the service exits — cleanly, by fault (139) or by kill (137) —
-//      init reaps it via SYS_WAIT (15), logs the status and advances
-//      to the next table entry;
+//   3. spawns table services in order, which init supervises for the whole
+//      boot: whenever the service exits — cleanly, by fault (139) or by
+//      kill (137) — init reaps it via SYS_WAIT (15), logs the status and
+//      advances to the next table entry, wrapping forever on the
+//      default-boot variant. Spawning first tries the AINA-FS path
+//      /bin/<name> (init_try_fs_load; a name starting with '/' is used as a
+//      literal path) and falls back to the embedded images (sh/svc) when
+//      the file is absent, unreadable, oversized or rejected by SYS_EXEC;
 //   4. reaps orphaned grandchildren adopted by PID 1 (kernel reparenting,
 //      sched.S task_exit): svc spawns gc and exits, gc's ppid becomes 1,
 //      and init's wait(-1) collects it — orphans never accumulate.
@@ -427,30 +430,45 @@ init_arm_kill:
     ret
 
 // init_spawn_svc(x0 = argv0) -> x0 = child pid (or negative -errno)
-// Name "sh" execs the embedded EL0 shell image (user/sh/sh.S via
-// sh_blob.S); every other name execs the svc acceptance image.
+// Exec-by-path first (#53): try /bin/<name> from AINA-FS (a name starting
+// with '/' is a literal path) via init_try_fs_load; on any failure fall
+// back to the embedded images — name "sh" execs the EL0 shell image
+// (user/sh/sh.S via sh_blob.S), every other name the svc image (behaviour
+// selected by the name's last char). Locals: x21 = argv0, x22 = source
+// flag (0 embedded, 1 FS path; caller x22 restored), x19/x20 = image/len.
 init_spawn_svc:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
-    stp x21, xzr, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
     mov x21, x0                  // argv0
+    mov x22, #0                  // source: 0 = embedded, 1 = FS path
+    mov x0, x21
+    bl init_try_fs_load          // -> x0 = image ptr or 0, x1 = length
+    cbz x0, spawn_embedded
+    mov x19, x0
+    mov x20, x1
+    mov x22, #1
+    b spawn_exec
+spawn_embedded:
+    mov x22, #0
     ldrb w9, [x21, #0]
     cmp w9, #'s'
-    b.ne 3f
+    b.ne spawn_svc
     ldrb w9, [x21, #1]
     cmp w9, #'h'
-    b.ne 3f
+    b.ne spawn_svc
     ldrb w9, [x21, #2]
-    cbnz w9, 3f
+    cbnz w9, spawn_svc
     adr x19, sh_image_start
     adr x20, sh_image_end
-    b 4f
-3:
+    sub x20, x20, x19            // image length
+    b spawn_exec
+spawn_svc:
     adr x19, svc_image_start
     adr x20, svc_image_end
-4:
     sub x20, x20, x19            // image length
+spawn_exec:
     mov x0, x19
     mov x1, x20
     mov x2, x21
@@ -458,20 +476,160 @@ init_spawn_svc:
     svc #0
     mov x19, x0                  // child pid or -errno
     cmp x19, #0
-    b.lt 1f
+    b.ge spawn_ok
+    cmp x22, #1
+    b.ne spawn_failed
+    // The FS image was rejected (bad format/CRC/...): log and retry once
+    // with the embedded image instead of taking PID 1 down with it.
+    adr x0, msg_fs_exec_fail1    // "INIT: exec "
+    bl u_print
+    mov x0, x21
+    bl u_print
+    adr x0, msg_fs_exec_fail2    // " failed (using embedded image)\r\n"
+    bl u_print
+    b spawn_embedded
+spawn_failed:
+    adr x0, msg_init_spawn_fail
+    bl u_print
+    b spawn_ret
+spawn_ok:
     adr x0, msg_init_spawn       // "INIT: spawned svc pid="
     bl u_print
     mov x0, x19
     bl u_putdec
     adr x0, msg_crlf
     bl u_print
-    b 2f
-1:
-    adr x0, msg_init_spawn_fail
-    bl u_print
-2:
+spawn_ret:
     mov x0, x19
-    ldp x21, xzr, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// init_try_fs_load(x0 = service name) -> x0 = image ptr in exec_img_buf
+// (or 0 when no usable FS image), x1 = image length. Builds the path
+// (/bin/<name>, or the name verbatim when it starts with '/'), opens it
+// O_RDONLY and reads it into the 64 KiB exec buffer; SYS_EXEC copies the
+// image synchronously, so the buffer can be reused for the next spawn.
+// Absent/unreadable files fail silently (the QEMU/no-FS and embedded-only
+// cases stay quiet); read errors and oversize are logged. Preserves
+// x21-x28; locals x19 = name, x20 = path buffer; stack [sp] = fd,
+// [sp+8] = total bytes, [sp+24] = oversize probe byte.
+init_try_fs_load:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    sub sp, sp, #48
+    mov x19, x0                  // service name
+    adr x20, exec_path_buf
+    mov x10, #0                  // destination index
+    ldrb w9, [x19, #0]
+    cmp w9, #'/'
+    b.eq load_copy_name          // absolute path: use the name verbatim
+    adr x11, path_bin_prefix     // relative name: prefix "/bin/"
+    mov x9, #0
+load_prefix_loop:
+    cmp x9, #5
+    b.hs load_copy_name
+    ldrb w12, [x11, x9]
+    strb w12, [x20, x10]
+    add x9, x9, #1
+    add x10, x10, #1
+    b load_prefix_loop
+load_copy_name:
+    mov x9, #0
+load_name_loop:
+    cmp x10, #255                // kernel path copy cap is 256 incl. NUL
+    b.hs load_fail
+    ldrb w12, [x19, x9]
+    cbz w12, load_path_done
+    strb w12, [x20, x10]
+    add x9, x9, #1
+    add x10, x10, #1
+    b load_name_loop
+load_path_done:
+    strb wzr, [x20, x10]
+    mov x0, x20
+    mov x1, #0                   // O_RDONLY
+    mov x8, #20                  // SYS_AINA_OPEN
+    svc #0
+    cmp x0, #0
+    b.lt load_fail               // absent / no FS: silent embedded fallback
+    str x0, [sp]                 // fd
+    str xzr, [sp, #8]            // total = 0
+    adr x0, msg_fs_loading1      // "INIT: loading "
+    bl u_print
+    mov x0, x20
+    bl u_print
+    adr x0, msg_fs_loading2      // " from AINA-FS\r\n"
+    bl u_print
+load_read_loop:
+    ldr x10, [sp, #8]            // total
+    cmp x10, #65536
+    b.hs load_full_check         // buffer full: probe for one more byte
+    mov x9, #65536
+    sub x9, x9, x10              // remaining capacity
+    mov x2, #4096
+    cmp x9, x2
+    csel x2, x9, x2, lo          // chunk = min(4096, remaining)
+    adr x11, exec_img_buf
+    add x1, x11, x10             // dst = buf + total
+    ldr x0, [sp]                 // fd
+    mov x8, #21                  // SYS_AINA_READ
+    svc #0
+    cmp x0, #0
+    b.lt load_read_fail
+    cbz x0, load_done            // 0 = EOF
+    ldr x10, [sp, #8]
+    add x10, x10, x0
+    str x10, [sp, #8]
+    b load_read_loop
+load_full_check:
+    ldr x0, [sp]
+    add x1, sp, #24              // probe byte
+    mov x2, #1
+    mov x8, #21                  // SYS_AINA_READ
+    svc #0
+    cmp x0, #0
+    b.gt load_too_large          // more data than the buffer holds
+    b.eq load_done               // exactly buffer-sized image
+    b load_read_fail
+load_done:
+    ldr x10, [sp, #8]
+    cbz x10, load_fail_close     // empty file: embedded fallback
+    ldr x0, [sp]
+    mov x8, #23                  // SYS_AINA_CLOSE
+    svc #0
+    adr x0, exec_img_buf
+    ldr x1, [sp, #8]             // length = total bytes read
+    b load_ret
+load_too_large:
+    adr x0, msg_fs_too_big1      // "INIT: "
+    bl u_print
+    mov x0, x20
+    bl u_print
+    adr x0, msg_fs_too_big2      // " too large for exec buffer (using embedded image)\r\n"
+    bl u_print
+    b load_fail_close
+load_read_fail:
+    adr x0, msg_fs_read_fail1    // "INIT: reading "
+    bl u_print
+    mov x0, x20
+    bl u_print
+    adr x0, msg_fs_read_fail2    // " failed (using embedded image)\r\n"
+    bl u_print
+load_fail_close:
+    ldr x9, [sp]
+    cmp x9, #0
+    b.lt load_fail
+    mov x0, x9
+    mov x8, #23                  // SYS_AINA_CLOSE
+    svc #0
+load_fail:
+    mov x0, #0
+    mov x1, #0
+load_ret:
+    add sp, sp, #48
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
@@ -710,6 +868,24 @@ msg_ipc_reboot_fail:
     .asciz "INIT: SYS_REBOOT failed (continuing supervision)\r\n"
 msg_ipc_poweroff_fail:
     .asciz "INIT: SYS_POWEROFF failed (continuing supervision)\r\n"
+msg_fs_loading1:
+    .asciz "INIT: loading "
+msg_fs_loading2:
+    .asciz " from AINA-FS\r\n"
+msg_fs_read_fail1:
+    .asciz "INIT: reading "
+msg_fs_read_fail2:
+    .asciz " failed (using embedded image)\r\n"
+msg_fs_too_big1:
+    .asciz "INIT: "
+msg_fs_too_big2:
+    .asciz " too large for exec buffer (using embedded image)\r\n"
+msg_fs_exec_fail1:
+    .asciz "INIT: exec "
+msg_fs_exec_fail2:
+    .asciz " failed (using embedded image)\r\n"
+path_bin_prefix:
+    .asciz "/bin/"
 msg_crlf:
     .asciz "\r\n"
 argv0_svc_a:
@@ -732,5 +908,14 @@ default_table:
     .quad argv0_svc_c
     .quad argv0_svc_d
 #endif
+
+.section .bss
+.balign 8
+// Exec-by-path staging buffers (#53): the image SYS_EXEC copies from and
+// the /bin/<name> path built per spawn. Zeroed by the flat loader.
+exec_img_buf:
+    .skip 65536
+exec_path_buf:
+    .skip 320
 
 #endif

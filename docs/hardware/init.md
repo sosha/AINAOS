@@ -19,7 +19,9 @@ fallback table `{sh}`, table wraps instead of PASS+exit), accepted by
 `tests/unit/test_defaultboot.sh`. The EL1 kernel shell remains opt-in
 via `make kernshell` / `make shellpoll`. Shutdown/reboot requests over IPC
 (EL0 shell `reboot`/`poweroff` → PID 1 mailbox → syscalls 27/28) are
-accepted by `tests/unit/test_initreboot.sh`.
+accepted by `tests/unit/test_initreboot.sh`. Exec-by-path from AINA-FS
+(`/bin/<name>` first, embedded images as fallback) is accepted by
+`tests/unit/test_execpath.sh`.
 
 ## Kernel primitives (#53)
 
@@ -143,12 +145,21 @@ the compiled-in table: `svc-a..d` in the acceptance variant, or just
 `{sh}` in the default-boot loop variant (`INIT_LOOP_DEFAULT`), where
 supervision also wraps to the first entry forever instead of printing
 PASS and exiting — PID 1 must never exit on the default boot. In the acceptance image a table name is
-passed as argv0 to an embedded service image: the name `sh` execs the EL0
-shell (`user/sh/sh.S`, via `user/init/sh_blob.S`); every other name execs
-the `svc` image (behaviour selected by the name's last char; the kill test
-arms on a trailing `c`). Loading a
-distinct binary per service (exec-by-path from AINA-FS) is future work, as
-is raising the 1023-byte read cap for large configs.
+passed as argv0 to a service image. At spawn time init first tries a
+distinct binary from AINA-FS (`init_try_fs_load`): `/bin/<name>` — or the
+name verbatim when it begins with `/` — is opened `O_RDONLY` (20), read
+into a 64 KiB BSS exec buffer (21), and `SYS_EXEC`d with the name as
+argv0 (log: `INIT: loading /bin/<name> from AINA-FS`). Any failure —
+file absent, no FS, read error, image larger than the 64 KiB buffer, or
+`SYS_EXEC` rejecting the image — falls back to the embedded selection
+above; failures after a successful open are logged
+(`... failed/too large ... (using embedded image)`), while a simply
+absent file stays silent so existing tables behave exactly as before
+when `/bin/<name>` is absent. Accepted by `tests/unit/test_execpath.sh`,
+which stores the `sh` flat image at `/bin/custom`: the non-`sh` name runs
+the shell from the FS (banner + commands), then `sh` runs from the
+embedded image (`/bin/sh` absent). Raising the 1023-byte `/init.conf`
+read cap for large configs remains future work.
 
 ## Limits / next steps
 
@@ -177,5 +188,6 @@ is raising the 1023-byte read cap for large configs.
 - Hardware acceptance (MT6795 default boot reaching PID 1 init and the
   EL0 `sh>` prompt over UART0) follows the #34/#108/#111 on-device
   checks: until the MSDC clock fix (#108) the cache mount fails cleanly
-  and init falls back to `{sh}`, and shell input delivery depends on the
+  and init falls back to `{sh}` (and to the embedded service images for
+  exec-by-path), and shell input delivery depends on the
   INTID 123 RX routing (#111).
