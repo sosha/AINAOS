@@ -378,5 +378,6 @@ Next:
   digit glyphs; 84 over-voltage; 85 "Charging"; 86 "Power is low";
   87 near-black; 88/89 temp-paused warnings.
   `tools/make_logo_charge.py` built branded charge image
-  `7b9724f2...` (all slot fits + round-trips verified). Flash +
-  off-mode charging test pending fastboot entry.
+  `7b9724f2...` (all slot fits + round-trips verified), flashed
+  logo-only (8192 KB OKAY) with the phone left in fastboot for
+  user-run boot + off-mode charging tests (photos pending).

@@ -120,5 +120,5 @@ do not hand-edit it.
 - 2026-12-10: dashboard Gucina wordmark kernel flashed boot-only
   (40 KB OKAY, image sha256 `728dc622…`, payload `4f761745…`;
   `make test` + `make PLATFORM=mt6795 test` 31 PASS each). Charge-mode
-  logo image (`7b9724f2…`) built host-side; flash + off-mode charging
-  test pending device fastboot entry.
+  logo image (`7b9724f2…`) flashed logo-only (8192 KB OKAY); on-device
+  boot-splash sequence and off-mode charging photos pending.
