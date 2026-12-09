@@ -1,7 +1,8 @@
 # UART driver and receive path (AINAOS)
 
-Issues #22 (UART RX interrupt) and #26 (shell). Status: implemented and tested
-under QEMU (interrupt path) and via the polled fallback.
+Issues #22 (UART RX interrupt), #26 (shell) and #111 (MT6795 routing).
+Status: implemented and tested under QEMU (interrupt path) and via the polled
+fallback; the MT6795 INTID-123 route is in code, on-device verification pending.
 
 The same driver serves two register layouts, selected at `uart_set_base()` time:
 
@@ -42,10 +43,16 @@ re-assert for data that arrived before it was enabled.
 | `0x04` | `IER` | bit 0 "received data available" |
 | `0x08` | `FCR` | FIFO enable + clear |
 | `0x0C` | `LCR` | line control (DLAB, 8N1) |
+| `0x10` | `MCR` | bit 3 `OUT2` (asserted so RX interrupts reach the GIC) |
 | `0x14` | `LSR` | bit 0 `DR` (data ready), bit 5 `THRE` |
 
-The MT6795 UART IRQ number is **not verified** on hardware yet, so
-`uart_rx_init(0)` leaves the interrupt path off on that platform.
+MT6795 boot uses UART0 (`0x11002000`). Its RX IRQ is **INTID 123**: the stock
+DTB node `AP_UART0@0x11002000` lists `interrupts = <0x00 0x5b 0x08>`
+(SPI 91 + 32). `boot/start.S` passes 123 to `uart_rx_init`, which sets
+`MCR.OUT2`, enables IER data-available, drains any pre-route bytes into the
+ring, and routes the IRQ via `gic_route` (priority + `ITARGETSR` CPU0 +
+enable). On-device delivery is not yet verified; `uart_rx_init(0)` (polled
+fallback) is now only used by the `SHELL_POLLED` test image.
 
 ## Receive ring
 
@@ -61,10 +68,12 @@ shell:
 
 ## Polled fallback
 
-When the RX interrupt is not routed (`g_uart_irq == 0`, e.g. MT6795),
-`uart_getc_nb` polls the hardware FIFO directly (`UARTFR.RXFE` for PL011,
-`LSR.DR` for the 16550) and returns `-1` when empty. The shell busy-polls in
-this mode instead of `wfi`, so no input is lost between timer ticks.
+When the RX interrupt is not routed (`g_uart_irq == 0`, the `SHELL_POLLED`
+image), `uart_getc_nb` polls the hardware FIFO directly (`UARTFR.RXFE` for
+PL011, `LSR.DR` for the 16550) and returns `-1` when empty. The shell
+busy-polls in this mode instead of `wfi`, so no input is lost between timer
+ticks. With an IRQ routed, the ring is authoritative (the handler drains the
+FIFO), so an empty ring reports empty.
 
 ## API
 
@@ -86,8 +95,9 @@ this mode instead of `wfi`, so no input is lost between timer ticks.
 dispatches:
 
 - **INTID 30** → re-arm the timer, `timer_tick`, `sched_wake`.
-- **INTID `g_uart_irq`** (33 on QEMU) → `uart_rx_irq`.
-- Anything else (including the spurious ID 1023) → counted and EOI'd.
+- **INTID `g_uart_irq`** (33 on QEMU, 123 on MT6795) → `uart_rx_irq`.
+- IDs 1020–1023 (spurious, #111) → ignored: no counter increment, no EOIR.
+- Anything else → counted and EOI'd.
 
 ## Tests
 

@@ -7,7 +7,8 @@ now runs the shell as task 1.
 
 1. UART is initialised and the boot banner is printed.
 2. MMU/caches are enabled.
-3. `uart_rx_init(33)` routes the PL011 RX interrupt (QEMU) and the shell is
+3. `uart_rx_init(33)` routes the PL011 RX interrupt (QEMU); on MT6795 it
+   routes UART0 INTID 123 (stock DTB `AP_UART0` SPI 91 + 32) and the shell is
    created as task 1.
 4. `task_yield` hands the CPU to the shell; task 0 becomes the idle task.
 
@@ -55,8 +56,10 @@ The last 8 commands are kept in a ring; the up/down arrows recall them, and
 
 ## Known limits
 
-- On MT6795 the RX IRQ is not yet routed, so the shell uses the polled
-  fallback. Wiring UART3's IRQ is the remaining #22 hardware step.
+- On MT6795 boot now routes the UART0 RX IRQ (INTID 123); the `SHELL_POLLED`
+  image still exercises the polled fallback. On-device IRQ delivery is pending
+  verification (#111) — if INTID 123 does not fire on silicon, force
+  `make shellpoll` behaviour on hardware until the routing is rechecked.
 - `reboot`/`poweroff` rely on a PSCI implementation; a bare LK payload may
   ignore them (the shell prints "failed").
 - IRQs do not preempt the shell; a long-running command is not interruptible.

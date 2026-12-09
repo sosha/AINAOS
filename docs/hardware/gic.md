@@ -79,10 +79,13 @@ vector slot 5 (IRQ, SPx)
        └─ eret                → back to the interrupted instruction
 ```
 
-Unknown IDs (including the spurious ID 1023) are acknowledged, counted and
-EOId without special handling, so an unexpected interrupt cannot lock up the
-kernel. `tests/unit/test_irq_spurious.sh` raises SGI 0 (which the dispatcher
-does not handle) and verifies exactly one interrupt is delivered and EOId.
+Spurious IDs 1020–1023 are ignored (no counter, no EOIR, #111). Other
+unhandled IDs are acknowledged, counted and EOId without special handling, so
+an unexpected interrupt cannot lock up the kernel.
+`tests/unit/test_irq_spurious.sh` raises SGI 0 (which the dispatcher does not
+handle) and verifies exactly one interrupt is delivered and EOId. All GICD/GICC
+MMIO accesses in `drivers/gic.S` are 32-bit; SPI routing goes through
+`gic_set_target` (`ITARGETSRn` CPU0) inside `gic_route`.
 
 The handler does not switch tasks (issue #96); see `docs/hardware/scheduler.md`
 and `docs/hardware/timer.md`.
@@ -92,7 +95,9 @@ and `docs/hardware/timer.md`.
 - **Timer PPI 30**: implemented — `timer_init` programs `CNTP_CVAL_EL0` /
   `CNTP_CTL_EL0` and calls `gic_route(30, 0x40)`.
 - **UART RX**: implemented — `uart_rx_init` configures the PL011/16550 receive
-  interrupt and calls `gic_route(irq, 0x40)` (QEMU SPI 1 → INTID 33).
+  interrupt and calls `gic_route(irq, 0x40)` (QEMU SPI 1 → INTID 33; MT6795
+  UART0 SPI 91 → INTID 123 from the stock DTB `AP_UART0` node, hardware
+  verification pending).
 - **IRQ counter**: `g_irq_counter` is incremented on every IRQ; the `irq`
   shell command reads it.
 

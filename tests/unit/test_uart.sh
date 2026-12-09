@@ -28,12 +28,42 @@ timeout 5 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
 code=$?
 set -e
 
-if grep -q "AINAOS boot/start.S v0.1" "$log"; then
-    echo "RESULT: PASS (boot banner received verbatim)"
-    exit 0
+if ! grep -q "AINAOS boot/start.S v0.1" "$log"; then
+    # Show what actually came out to make the failure diagnosable.
+    echo "RESULT: FAIL (no readable banner; qemu exit $code)"
+    head -c 64 "$log" | od -An -tx1
+    exit 1
+fi
+echo "  ok: boot banner received verbatim"
+
+# MT6795 UART0 RX routing (#111): boot must pass INTID 123 (stock DTB
+# AP_UART0 SPI 91 + 32) to uart_rx_init, the 16550 path must assert
+# MCR.OUT2 (offset 0x10) and drain pre-route bytes, and GICD/GICC MMIO
+# must stay 32-bit (no ldr/str xN via the x10 MMIO base register).
+make --no-print-directory PLATFORM=mt6795 build >/dev/null
+if aarch64-linux-gnu-objdump -d build/ainaos.mt6795.elf |
+    grep -B6 'bl.*<uart_rx_init>' | grep -q '#0x7b'; then
+    echo "  ok: mt6795 boot passes INTID 123 (0x7b) to uart_rx_init"
+else
+    echo "  FAIL: mt6795 boot does not pass 123 to uart_rx_init"
+    echo "RESULT: FAIL"
+    exit 1
 fi
 
-# Show what actually came out to make the failure diagnosable.
-echo "RESULT: FAIL (no readable banner; qemu exit $code)"
-head -c 64 "$log" | od -An -tx1
-exit 1
+rx16550=$(sed -n '/^rx_init_16550:/,/^rx_init_route:/p' drivers/uart.S)
+if echo "$rx16550" | grep -q '#0x10' && echo "$rx16550" | grep -q 'bl uart_rx_irq'; then
+    echo "  ok: 16550 rx_init sets MCR.OUT2 and drains FIFO before routing"
+else
+    echo "  FAIL: 16550 rx_init missing MCR.OUT2 / pre-route drain"
+    echo "RESULT: FAIL"
+    exit 1
+fi
+
+if grep -Eq '(ldr|str) x[0-9]+, \[x10' drivers/gic.S; then
+    echo "  FAIL: 64-bit GIC MMIO access via x10 base in drivers/gic.S"
+    echo "RESULT: FAIL"
+    exit 1
+fi
+echo "  ok: GIC MMIO accesses are 32-bit"
+
+echo "RESULT: PASS (boot banner verbatim; MT6795 UART0 RX INTID 123 + 16550 OUT2 #111)"

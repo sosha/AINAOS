@@ -389,10 +389,14 @@ bl sched_init
 #else
     // Default: interactive shell (issue #26). Enable the UART RX interrupt and
     // route it, then run the shell as task 1; task 0 becomes the idle task.
-#if defined(SHELL_POLLED) || defined(UART_MT6795)
-    // Polled RX: MT6795 UART3 IRQ is unverified, and SHELL_POLLED forces the
-    // polled path for testing. uart_getc_nb falls back to the hardware FIFO.
+#ifdef SHELL_POLLED
+    // Polled RX test image: uart_getc_nb falls back to the hardware FIFO.
     mov x0, #0
+#elif defined(UART_MT6795)
+    // MT6795 UART0 RX IRQ (#111): the boot UART above is UART0 at 0x11002000.
+    // Stock DTB node AP_UART0@0x11002000 has interrupts = <0x00 0x5b 0x08>
+    // (SPI 91 -> GIC INTID 123), so route INTID 123 to CPU0 via gic_route.
+    mov x0, #123
 #else
     mov x0, #33                      // QEMU virt PL011 SPI 1
 #endif
