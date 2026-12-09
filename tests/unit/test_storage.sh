@@ -68,6 +68,32 @@ else
     echo "  ok: rm removed file cleanly"
 fi
 
+# 1b. Double-indirect round-trip: 3 MiB > (12+512)*4096 ~2 MiB -> exercises ind2 too
+huge_in="$tmp/weights_3m.bin"
+huge_out="$tmp/weights_3m_out.bin"
+huge_img="$tmp/aina_huge.img"
+python3 - "$huge_in" <<'PY'
+import sys
+data = bytes((i * 37 + (i >> 10)) & 0xFF for i in range(3 * 1024 * 1024))
+open(sys.argv[1], "wb").write(data)
+PY
+python3 tools/ainafs.py mkfs "$huge_img" --blocks 8192 --inodes 64 >/dev/null
+python3 tools/ainafs.py write "$huge_img" "$huge_in" /big.bin
+python3 tools/ainafs.py cat "$huge_img" /big.bin "$huge_out"
+if cmp -s "$huge_in" "$huge_out"; then
+    echo "  ok: 3 MiB double-indirect file write/cat exact binary match"
+else
+    echo "  FAIL: 3 MiB double-indirect file mismatch"
+    fail=1
+fi
+python3 tools/ainafs.py rm "$huge_img" /big.bin
+if python3 tools/ainafs.py ls "$huge_img" / | grep -qF "big.bin"; then
+    echo "  FAIL: rm did not remove /big.bin"
+    fail=1
+else
+    echo "  ok: rm freed double-indirect file cleanly"
+fi
+
 # 2. Cross-tool compatibility with existing tools/mkfs_aina.py
 python3 tools/mkfs_aina.py --blocks 256 --inodes 64 --out "$mkimg" >/dev/null
 python3 tools/ainafs.py write "$mkimg" "$small_in" /hello.txt

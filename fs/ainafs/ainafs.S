@@ -79,6 +79,11 @@
 
 .section .bss
 .align 8
+// Scratch buffers for indirect pointers (avoid stack overflow for ind2/ind3)
+.global g_afs_ind_scratch
+g_afs_ind_scratch:
+    .skip 3 * 4096
+
 .global g_fs_mounted
 g_fs_mounted:
     .zero 8
@@ -1474,7 +1479,7 @@ check_indirect2:
     cmp x0, #1
     b.ne get_block_read_fail
     ldr x22, [x25, x23, lsl #3]
-    cbz x22, get_block_zero
+    cbz x22, get_block_zero2
     // Second level
     mov x0, x22
     mov x1, x25
@@ -1488,11 +1493,62 @@ check_indirect2:
     b get_block_done
 
 check_indirect3:
-    // Triple indirect (not fully implemented, return 0)
+    // Triple indirect: x20 = logical - 524, >= 512*512
+    sub x20, x20, #(AINAFS_INDIRECT_PER_BLOCK * AINAFS_INDIRECT_PER_BLOCK)
+    ldr x22, [x21, #0x90]            // indirect3
+    cbz x22, get_block_zero
+    lsr x23, x20, #18                // i3 = rel / 262144
+    lsr x24, x20, #9
+    and x24, x24, #511               // i2 = (rel / 512) % 512
+    and x25, x20, #511               // i1 = rel % 512
+    sub sp, sp, #AINAFS_BLOCK_SIZE
+    mov x26, sp
+    // Level 3: ind3[i3] -> ind2 block
+    mov x0, x22
+    mov x1, x26
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne get_block_read_fail3
+    ldr x22, [x26, x23, lsl #3]
+    cbz x22, get_block_zero3
+    // Level 2: ind2[i2] -> ind1 block
+    mov x0, x22
+    mov x1, x26
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne get_block_read_fail3
+    ldr x22, [x26, x24, lsl #3]
+    cbz x22, get_block_zero3
+    // Level 1: ind1[i1] -> data block
+    mov x0, x22
+    mov x1, x26
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne get_block_read_fail3
+    ldr x22, [x26, x25, lsl #3]
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, x22
+    b get_block_done
+
+get_block_zero3:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+    mov x0, #0
+    b get_block_done
+
+get_block_read_fail3:
+    add sp, sp, #AINAFS_BLOCK_SIZE
     mov x0, #0
     b get_block_done
 
 get_block_zero:
+    mov x0, #0
+    b get_block_done
+
+get_block_zero2:
+    add sp, sp, #AINAFS_BLOCK_SIZE
     mov x0, #0
     b get_block_done
 
@@ -1839,8 +1895,10 @@ get_alloc_indirect1_entry_alloc:
     b get_alloc_done
 
 get_alloc_indirect2:
-    // Double indirect (stub - return 0 for now)
-    mov x0, #0
+    // Double/triple indirect write-allocation not yet implemented (#34).
+    // Return ENOSPC rather than LBA 0: returning 0 made afs_write_file
+    // read-modify-write block 0 (the superblock), corrupting the volume.
+    mov x0, #ENOSPC
     b get_alloc_done
 
 get_alloc_block_fail:
