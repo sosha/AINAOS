@@ -6,6 +6,8 @@
 //   fb_draw_text(x0=x, x1=y, x2=cstr, w3=fg, w4=bg, w5=scale)
 //   fb_draw_hex(x0=x, x1=y, x2=val, w3=fg, w4=bg, w5=scale, w6=digits)
 //   fb_draw_dec(x0=x, x1=y, x2=val, w3=fg, w4=bg, w5=scale)
+//   fb_draw_wordmark(x0=x, x1=y, w2=fg_aina, w3=fg_os) — baked Gucina
+//     "ainaos" bitmap (drivers/fb_wordmark_data.S, tools/gen_fb_wordmark.py)
 
 .section .text
 .align 4
@@ -230,6 +232,90 @@ fb_draw_dec:
     bl fb_draw_text
 
     add sp, sp, #32
+    ldp x29, x30, [sp], #16
+    ret
+
+// fb_draw_wordmark(x0 = x, x1 = y, w2 = fg_aina, w3 = fg_os)
+// Blits the baked Gucina "ainaos" bitmap (fb_wm_bitmap/fb_wm_dims in
+// drivers/fb_wordmark_data.S): 1-bpp MSB-first rows, transparent
+// background; columns left of split_x take fg_aina, the rest fg_os.
+// Clipped to the framebuffer geometry. Leaf routine (no calls), so the
+// entry colors in w2/w3 survive the whole blit.
+.global fb_draw_wordmark
+.type fb_draw_wordmark, @function
+fb_draw_wordmark:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+
+    adrp x9, g_fb_base
+    add x9, x9, :lo12:g_fb_base
+    ldr x19, [x9]                    // x19 = fb_base
+    cbz x19, wm_done
+    adrp x9, g_fb_width
+    add x9, x9, :lo12:g_fb_width
+    ldr w20, [x9]                    // w20 = fb_width
+    adrp x9, g_fb_height
+    add x9, x9, :lo12:g_fb_height
+    ldr w21, [x9]                    // w21 = fb_height
+    adrp x9, g_fb_stride
+    add x9, x9, :lo12:g_fb_stride
+    ldr w22, [x9]                    // w22 = fb_stride (bytes)
+    adrp x9, fb_wm_dims
+    add x9, x9, :lo12:fb_wm_dims
+    ldr w23, [x9, #0]                // w23 = bitmap width
+    ldr w24, [x9, #4]                // w24 = bitmap height
+    ldr w25, [x9, #8]                // w25 = split column
+    ldr w26, [x9, #12]               // w26 = row bytes
+    adrp x16, fb_wm_bitmap
+    add x16, x16, :lo12:fb_wm_bitmap // x16 = bitmap base
+
+    mov x6, #0                       // row 0..height-1
+wm_row_loop:
+    cmp x6, x24
+    b.hs wm_done
+    add x9, x1, x6                   // py = y + row
+    cmp x9, x21
+    b.hs wm_next_row
+    mul x10, x9, x22
+    add x10, x10, x19                // x10 = row_ptr
+    mul x11, x6, x26
+    add x11, x11, x16                // x11 = src row ptr
+
+    mov x12, #0                      // col 0..width-1
+wm_col_loop:
+    cmp x12, x23
+    b.hs wm_next_row
+    lsr x13, x12, #3                 // byte index = col >> 3
+    ldrb w14, [x11, x13]
+    and x15, x12, #7
+    mov w17, #7
+    sub w17, w17, w15                // shift = 7 - (col & 7)
+    lsr w14, w14, w17
+    and w14, w14, #1
+    cbz w14, wm_col_next
+    add x17, x0, x12                 // px = x + col
+    cmp x17, x20
+    b.hs wm_col_next
+    cmp x12, x25
+    csel w14, w2, w3, lo             // col < split ? fg_aina : fg_os
+    str w14, [x10, x17, lsl #2]
+wm_col_next:
+    add x12, x12, #1
+    b wm_col_loop
+
+wm_next_row:
+    add x6, x6, #1
+    b wm_row_loop
+
+wm_done:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
 

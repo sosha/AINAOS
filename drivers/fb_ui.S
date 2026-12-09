@@ -554,17 +554,16 @@ fb_ui_render:
     mov w5, #3
     bl fb_draw_text
 
-    // 3. Panorama Hero
+    // 3. Panorama Hero — baked Gucina wordmark (matches the LK splash):
+    // "aina" in COL_MUTED + "os" in COL_PAPER, 380x87 bitmap at (48,96).
     mov x0, #48
-    mov x1, #104
-    adr x2, ui_hero_title
+    mov x1, #96
+    LOAD_U32 w2, COL_MUTED
     LOAD_U32 w3, COL_PAPER
-    mov w4, #0
-    mov w5, #7
-    bl fb_draw_text
+    bl fb_draw_wordmark
 
     mov x0, #48
-    mov x1, #176
+    mov x1, #200
     adr x2, ui_hero_sub
     LOAD_U32 w3, COL_MUTED
     mov w4, #0
@@ -1705,7 +1704,6 @@ tap_done:
 .section .rodata
 ui_top_left:   .asciz "ainaos v0.1"
 ui_top_right:  .asciz "MT6795  3GB  EL1"
-ui_hero_title: .asciz "ainaos"
 ui_hero_sub:   .asciz "slab-metro silicon diagnostics"
 ui_harness_1:  .asciz "AINA HARNESS: READY (LLM STAGE NEXT)"
 ui_harness_2:  .asciz "WDT:OFF  MMU:ON  GIC:32B  FB:RGBA8888"
