@@ -64,6 +64,12 @@ LLM_SYMTAB    := $(BUILD)/symtab.$(PLATFORM).llm.S
 MMC_ELF       := $(BUILD)/ainaos.mmcself.elf
 MMC_NOSYM     := $(BUILD)/ainaos.mmcself.nosym.elf
 MMC_SYMTAB    := $(BUILD)/symtab.mmcself.S
+# AINA-FS write-path self-test image (#34): QEMU build with fs/ainafs/
+# ainafs.S linked in (excluded from normal QEMU builds) and -DAFS_SELFTEST.
+# Runs afs_write_selftest against a RAM-stub FS image (test_ainafs_write.sh).
+AFS_ELF       := $(BUILD)/ainaos.afsself.elf
+AFS_NOSYM     := $(BUILD)/ainaos.afsself.nosym.elf
+AFS_SYMTAB    := $(BUILD)/symtab.afsself.S
 GEN_SYMTAB   := tools/gen_symtab.py
 MKAINABIN    := tools/mkainabin.py
 LDS     := boot/linker.ld
@@ -84,6 +90,9 @@ endif
 PAYLOAD_SRCS := boot/start.S $(sort $(filter-out boot/start.S,$(PAYLOAD_SRCS)))
 # MMC fault-injection source list (#103): real driver restored for QEMU.
 MMC_SRCS      := $(filter-out drivers/mmc_mtk.S,$(PAYLOAD_SRCS)) drivers/mmc_mtk.S
+# AFS self-test source list (#34): QEMU payload (ainafs.S filtered out) +
+# fs/ainafs/ainafs.S restored. Keep stub MMC (RAM image), not real driver.
+AFS_SRCS      := $(PAYLOAD_SRCS) fs/ainafs/ainafs.S
 
 AARCH64_FLAGS := -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none
 ifeq ($(UART_QEMU),1)
@@ -93,7 +102,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795 -DPLATFORM_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf timer-soak log
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf timer-soak log
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -298,6 +307,23 @@ $(MMC_ELF): $(MMC_SRCS) $(LDS) $(MMC_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DMMC_SELFTEST -T $(LDS) -o $@ $(MMC_SRCS) $(MMC_SYMTAB)
 
 mmcselfelf: $(MMC_ELF)
+
+# AINA-FS write-path self-test image (#34): QEMU build with fs/ainafs/ainafs.S
+# linked in and -DAFS_SELFTEST. boot/start.S points the MMC stub at the RAM
+# image (0x46000000) and runs afs_write_selftest (mount/create/write/read/
+# unlink incl. direct/ind1/ind2). tests/unit/test_ainafs_write.sh drives it.
+# QEMU/virt only.
+$(AFS_NOSYM): $(AFS_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DAFS_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS)
+
+$(AFS_SYMTAB): $(AFS_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(AFS_NOSYM) --out $@
+
+$(AFS_ELF): $(AFS_SRCS) $(LDS) $(AFS_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DAFS_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS) $(AFS_SYMTAB)
+
+afsselfelf: $(AFS_ELF)
 
 timer-soak: $(SOAK_ELF)
 	bash tests/soak/timer_soak.sh $(SOAK_ELF)
