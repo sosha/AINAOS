@@ -4,7 +4,7 @@ Issue #53 [P6-03]. The first user process owns startup and service
 supervision: it boots at EL0 as task 1, spawns services, restarts them when
 they exit, crash or are killed, and reaps orphans adopted from dead parents.
 Implementation: `user/init/init.S` (EL0 flat program), kernel support in
-`kernel/sched/sched.S` and syscalls 15–26 in `kernel/syscall.S`. Acceptance:
+`kernel/sched/sched.S` and syscalls 15–28 in `kernel/syscall.S`. Acceptance:
 `make initelf` + `tests/unit/test_init53.sh` under QEMU; the AINA-FS
 open/read/write/close/lseek/fstat/unlink surface (20–26) and `/init.conf`
 parsing into the service table are accepted by `make initfself` +
@@ -17,7 +17,9 @@ boot** (`make build` / `make qemu` / `boot.img`) is now PID 1 init + EL0
 shell: it links the loop-forever init variant (`-DINIT_LOOP_DEFAULT`,
 fallback table `{sh}`, table wraps instead of PASS+exit), accepted by
 `tests/unit/test_defaultboot.sh`. The EL1 kernel shell remains opt-in
-via `make kernshell` / `make shellpoll`.
+via `make kernshell` / `make shellpoll`. Shutdown/reboot requests over IPC
+(EL0 shell `reboot`/`poweroff` → PID 1 mailbox → syscalls 27/28) are
+accepted by `tests/unit/test_initreboot.sh`.
 
 ## Kernel primitives (#53)
 
@@ -46,7 +48,7 @@ task `EXITED` with status 137 via `task_exit` (so reparenting happens too).
 Slot lifetime is unchanged otherwise: an exited task stays visible in
 `tasks` until it is reaped or `sched_alloc_slot` reclaims the slot (#112).
 
-## Syscalls 15–26
+## Syscalls 15–28
 
 | # | Name | Arguments | Result |
 |---|---|---|---|
@@ -62,6 +64,8 @@ Slot lifetime is unchanged otherwise: an exited task stays visible in
 | 24 | `aina_lseek` | `x0` = fd, `x1` = signed offset, `x2` = whence (0 `SEEK_SET`, 1 `SEEK_CUR`, 2 `SEEK_END`) | new position; `-EINVAL` for bad whence or a negative result; `-EBADF` if not open by this task |
 | 25 | `aina_fstat` | `x0` = fd, `x1` = out (24 bytes: `+0` u64 inode, `+8` u64 size, `+16` u32 mode, `+20` u32 flags) | 0; `-EBADF`/`-EFAULT`. Stat-by-path is open+fstat+close from userland |
 | 26 | `aina_unlink` | `x0` = path (same copying/resolution rules as `aina_open`) | 0; `-ENOENT`/`-ENOTDIR`/`-EISDIR` (directories are rejected here; `afs_unlink` itself does not check) |
+| 27 | `reboot` | — | never returns on success (PSCI `SYSTEM_RESET`); `-EPERM` unless PID 1, `-EIO` if the firmware refuses the call |
+| 28 | `poweroff` | — | never returns on success (PSCI `SYSTEM_OFF`); `-EPERM` unless PID 1, `-EIO` if the firmware refuses the call |
 
 `wait` blocks with the same yield loop as `read`: it re-checks after every
 `task_yield` (a child exiting, or its slot being reclaimed, is picked up on
@@ -124,6 +128,11 @@ So the acceptance criteria hold in QEMU: boot reaches the supervisor
 automatically, a crashed **or killed** service is restarted, and orphans
 are adopted and reaped (they do not accumulate).
 
+Between services (after logging each reap, before advancing/wrapping/
+draining) init polls its IPC mailbox once, non-blockingly: the EL0 shell's
+`reboot`/`poweroff` queue `AINA_REBOOT`/`AINA_POWEROFF` there and exit, and
+init acts on the request via syscalls 27/28 (see Limits).
+
 ### Config
 
 The service table comes from `/init.conf` (`service <name>` lines parsed
@@ -150,8 +159,17 @@ is raising the 1023-byte read cap for large configs.
   `make shellpoll` (polled RX); its acceptance tests build those images
   explicitly. The acceptance images (`initelf`/`initfself`) keep the
   exit-after-PASS init variant.
-- No shutdown/reboot request path yet: that arrives with the EL0 shell
-  sending IPC to PID 1; there is no signal mechanism (intentionally).
+- Shutdown/reboot requests arrive over IPC, at service boundaries only:
+  a service sends `AINA_REBOOT`/`AINA_POWEROFF` to PID 1 (`SYS_IPC_SEND`,
+  12) and exits; after reaping it, init polls its mailbox non-blockingly
+  (`init_poll_ipc`, one message per boundary, unknown payloads ignored)
+  and calls the PID-1-only `SYS_REBOOT`/`SYS_POWEROFF` (27/28, PSCI via
+  SMC on MT6795 / HVC on QEMU). There is no signal/preemption path by
+  design, so a still-running service is never interrupted mid-flight. If
+  the firmware refuses (bare LK payload), init logs
+  `INIT: SYS_REBOOT failed (continuing supervision)` and keeps running.
+  Accepted by `tests/unit/test_initreboot.sh` (QEMU: reset reboots the
+  guest, poweroff exits the emulator).
 - `wait(pid)` can in principle observe pid reuse if another task reclaims
   the exited slot before the parent waits (same caveat as POSIX pid
   reuse). With `MAX_TASKS = 8` and init reaping promptly this does not

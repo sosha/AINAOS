@@ -3,13 +3,16 @@
 // Runs entirely on EL0 syscalls (no kernel memory access): blocking
 // byte-at-a-time SYS_READ (5) for input, SYS_WRITE (1) for output,
 // SYS_TIME (8) for uptime, SYS_GETPID (7) and SYS_EXIT (0) for `exit`.
+// `reboot`/`poweroff` send an IPC request to PID 1 (SYS_IPC_SEND 12) and
+// then exit so init can act on it from its supervision loop — the shell
+// has no direct PSCI access at EL0.
 // init execs this image when a service-table entry is named "sh"
 // (see user/init/sh_blob.S and init_spawn_svc in user/init/init.S);
 // the shell loops until `exit`, then init reaps it and advances to the
 // next table entry — exactly like any other supervised service.
 //
-// Commands: help, echo <text>, uptime, pid, exit. Unknown commands are
-// rejected by name. Line editing: CR/LF ends the line, backspace/DEL
+// Commands: help, echo <text>, uptime, pid, exit, reboot, poweroff.
+// Unknown commands are rejected by name. Line editing: CR/LF ends the line, backspace/DEL
 // erase, printable ASCII is echoed, lines cap at 127 chars, and ESC
 // sequences (arrow keys etc.) are swallowed — history recall is not
 // implemented in this EL0 shell yet (the EL1 kernel shell has it).
@@ -151,6 +154,14 @@ sh_arg_done:
     mov x1, #4
     bl tok_eq
     cbnz x0, sh_do_exit
+    adr x0, cmd_reboot
+    mov x1, #6
+    bl tok_eq
+    cbnz x0, sh_do_reboot
+    adr x0, cmd_poweroff
+    mov x1, #8
+    bl tok_eq
+    cbnz x0, sh_do_poweroff
     b sh_do_unknown
 
 // tok_eq(x0 = cmd string, x1 = cmd length) -> x0 = 1 if token1 matches.
@@ -214,6 +225,57 @@ sh_do_exit:
     mov x8, #0                   // SYS_EXIT: init reaps + advances
     svc #0
     b .
+sh_do_reboot:
+    adr x0, msg_reboot_req
+    bl u_print
+    adr x1, msg_ipc_reboot
+    mov x2, #11                  // strlen("AINA_REBOOT")
+    bl sh_ipc_send_req
+    cmp x0, #0
+    b.lt sh_reboot_ipc_fail
+    // Sent: exit so init (blocked in SYS_WAIT) reaps us and polls its
+    // mailbox before respawning anything. See init_poll_ipc in init.S.
+    mov x0, #0
+    mov x8, #0                   // SYS_EXIT
+    svc #0
+    b .
+sh_reboot_ipc_fail:
+    adr x0, msg_ipc_fail
+    bl u_print
+    b sh_prompt
+sh_do_poweroff:
+    adr x0, msg_poweroff_req
+    bl u_print
+    adr x1, msg_ipc_poweroff
+    mov x2, #13                  // strlen("AINA_POWEROFF")
+    bl sh_ipc_send_req
+    cmp x0, #0
+    b.lt sh_poweroff_ipc_fail
+    mov x0, #0
+    mov x8, #0                   // SYS_EXIT: init polls mailbox, then acts
+    svc #0
+    b .
+sh_poweroff_ipc_fail:
+    adr x0, msg_ipc_fail
+    bl u_print
+    b sh_prompt
+
+// sh_ipc_send_req(x1 = magic, x2 = len) -> x0 = SYS_IPC_SEND result.
+// Sends to PID 1 (init). Preserves x21-x28 (x19/x20 locals only).
+sh_ipc_send_req:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x1
+    mov x20, x2
+    mov x0, #1                   // dst pid 1 (init)
+    mov x1, x19
+    mov x2, x20
+    mov x8, #12                  // SYS_IPC_SEND
+    svc #0
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
 sh_do_unknown:
     adr x0, msg_unknown1
     bl u_print
@@ -320,7 +382,7 @@ msg_crlf:
 msg_backspace:
     .asciz "\010 \010"
 msg_help:
-    .asciz "commands: help echo uptime pid exit\r\n"
+    .asciz "commands: help echo uptime pid exit reboot poweroff\r\n"
 msg_uptime1:
     .asciz "uptime: "
 msg_uptime2:
@@ -329,6 +391,16 @@ msg_pid1:
     .asciz "pid="
 msg_unknown1:
     .asciz "unknown command: "
+msg_reboot_req:
+    .asciz "reboot: asking PID 1 to restart the system\r\n"
+msg_poweroff_req:
+    .asciz "poweroff: asking PID 1 to shut down\r\n"
+msg_ipc_fail:
+    .asciz "IPC request to PID 1 failed\r\n"
+msg_ipc_reboot:
+    .asciz "AINA_REBOOT"
+msg_ipc_poweroff:
+    .asciz "AINA_POWEROFF"
 cmd_help:
     .asciz "help"
 cmd_echo:
@@ -339,6 +411,10 @@ cmd_pid:
     .asciz "pid"
 cmd_exit:
     .asciz "exit"
+cmd_reboot:
+    .asciz "reboot"
+cmd_poweroff:
+    .asciz "poweroff"
 
 .section .bss
 .balign 8
