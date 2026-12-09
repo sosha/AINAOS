@@ -776,13 +776,14 @@ lookup_scan:
     b.hs lookup_next_block
 
     ldr x27, [x25, x26]              // inode number
-    cbz x27, lookup_next_block       // empty entry = end
-
     // name_len at offset + 8
     add x28, x25, x26
     add x28, x28, #8
     ldrb w28, [x28]
-    cbz w28, lookup_next_block       // name_len=0 = end
+    cbz w28, lookup_next_block       // name_len=0: end of entries in block
+    cbz x27, lookup_next_entry       // tombstone (unlink/rename removed the
+                                     // entry): skip it by name_len instead
+                                     // of ending the scan (#53 mkdir/rename)
 
     cmp w28, w21
     b.ne lookup_next_entry
@@ -2948,31 +2949,10 @@ afs_rename:
     bl afs_remove_dir_entry
     cbnz x0, rename_remove_fail
 
-    // If directories are different, we're done (hard link created)
-    cmp x19, x22
-    beq rename_same_dir
-
-    // For cross-directory rename, we've created a new link
-    // The old entry removal above decremented nothing (we didn't call unlink)
-    // So we need to increment link count on the inode
-    sub sp, sp, #AINAFS_INODE_SIZE
-    mov x26, sp
-    mov x0, x25
-    mov x1, x26
-    bl afs_read_inode
-    cbnz x0, rename_link_fail
-
-    ldr w27, [x26, #0x14]            // links
-    add w27, w27, #1
-    str w27, [x26, #0x14]
-
-    mov x0, x25
-    mov x1, x26
-    bl afs_write_inode
-    cbnz x0, rename_link_fail
-
-    add sp, sp, #AINAFS_INODE_SIZE
-
+    // Cross-directory or same-directory: the entry moved, so the link
+    // count is unchanged (afs_add_dir_entry/afs_remove_dir_entry do not
+    // adjust it). The previous code incremented links on cross-directory
+    // renames, leaking a reference that a later unlink could never free.
 rename_same_dir:
     // For same directory, it's just a rename - update parent inode
     mov x0, x19
@@ -3007,10 +2987,6 @@ rename_add_fail:
     mov x0, #EIO
     b rename_done
 rename_remove_fail:
-    mov x0, #EIO
-    b rename_done
-rename_link_fail:
-    add sp, sp, #AINAFS_INODE_SIZE
     mov x0, #EIO
     b rename_done
 rename_parent_fail:
