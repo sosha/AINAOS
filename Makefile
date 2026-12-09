@@ -37,6 +37,9 @@ SCHED_SYMTAB := $(BUILD)/symtab.$(PLATFORM).scheddemo.S
 POLL_ELF     := $(BUILD)/ainaos.$(PLATFORM).polled.elf
 POLL_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).polled.nosym.elf
 POLL_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).polled.S
+KSHELL_ELF     := $(BUILD)/ainaos.$(PLATFORM).kshell.elf
+KSHELL_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).kshell.nosym.elf
+KSHELL_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).kshell.S
 IRQ_ELF      := $(BUILD)/ainaos.$(PLATFORM).irqself.elf
 IRQ_NOSYM    := $(BUILD)/ainaos.$(PLATFORM).irqself.nosym.elf
 IRQ_SYMTAB   := $(BUILD)/symtab.$(PLATFORM).irqself.S
@@ -68,6 +71,12 @@ INITAPP_ELF   := $(BUILD)/init.elf
 INIT_AINA     := $(BUILD)/init.aina
 SH_ELF        := $(BUILD)/sh.elf
 SH_AINA       := $(BUILD)/sh.aina
+# Default-boot init variant (#53): same init app built with
+# -DINIT_LOOP_DEFAULT (fallback table is just {sh}, table wraps forever
+# instead of PASS+exit). Embedded by the default TARGET only; the
+# acceptance images (initelf/initfself) keep the exit-after-PASS variant.
+INITDAPP_ELF  := $(BUILD)/initd.elf
+INITD_AINA    := $(BUILD)/initd.aina
 # Kernel acceptance image (#53): -DINIT_SELFTEST boots init as PID 1.
 INIT_ELF      := $(BUILD)/ainaos.$(PLATFORM).init.elf
 INIT_NOSYM    := $(BUILD)/ainaos.$(PLATFORM).init.nosym.elf
@@ -122,7 +131,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795 -DPLATFORM_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself timer-soak log
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll kernshell irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself timer-soak log
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -134,18 +143,23 @@ all: check
 
 build: $(TARGET)
 
-$(TARGET): $(PAYLOAD_SRCS) $(LDS) $(SYMTAB)
+# Default boot (#53): PID 1 init + EL0 shell service. The default TARGET
+# is built with -DINIT_SELFTEST -DINIT_LOOP_DEFAULT so boot/start.S boots
+# the embedded loop-forever init (initd.aina) as task 1 instead of the EL1
+# kernel shell. The kernel shell remains available via `make kernshell`
+# (and the polled variant via `make shellpoll`).
+$(TARGET): $(PAYLOAD_SRCS) $(LDS) $(SYMTAB) $(INITD_AINA)
 	@mkdir -p $(BUILD)
-	$(CC) $(AARCH64_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SYMTAB)
 	$(OBJCOPY) -O binary $@ $(FLAT)
 	@echo "built $@ and $(FLAT)"
 
 # Two-pass link for the fault symbol table: link once without it, read the
 # text addresses with nm, then link the same sources plus the table. The table
 # lives in .rodata after .text, so text addresses do not move between passes.
-$(NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(NOSYM): $(PAYLOAD_SRCS) $(LDS) $(INITD_AINA)
 	@mkdir -p $(BUILD)
-	$(CC) $(AARCH64_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(SYMTAB): $(NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(NOSYM) --out $@
@@ -215,6 +229,22 @@ $(POLL_ELF): $(PAYLOAD_SRCS) $(LDS) $(POLL_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DSHELL_POLLED -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(POLL_SYMTAB)
 
 shellpoll: $(POLL_ELF)
+
+# Kernel-shell boot image (#53): the pre-init-switch default — EL1 kernel
+# shell as task 1 (interrupt-driven RX). The kernel-shell acceptance tests
+# (test_shell/test_gui/test_llm/test_gpt/test_fb/test_expdb/test_storage)
+# build this target explicitly now that the default boot is init+EL0 sh.
+$(KSHELL_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(KSHELL_SYMTAB): $(KSHELL_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(KSHELL_NOSYM) --out $@
+
+$(KSHELL_ELF): $(PAYLOAD_SRCS) $(LDS) $(KSHELL_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(KSHELL_SYMTAB)
+
+kernshell: $(KSHELL_ELF)
 
 # Unknown/spurious IRQ self-test image (issue #22).
 $(IRQ_NOSYM): $(PAYLOAD_SRCS) $(LDS)
@@ -378,6 +408,15 @@ $(INITAPP_ELF): user/init/init.S user/init/init_blob.S user/init/sh_blob.S user/
 $(INIT_AINA): $(INITAPP_ELF) $(MKAINABIN)
 	$(PYTHON) $(MKAINABIN) --elf $(INITAPP_ELF) --out $@
 
+# Default-boot init variant (#53): -DINIT_LOOP_DEFAULT (fallback {sh},
+# wrap/respawn forever, never PASS+exit). Used only by the default TARGET.
+$(INITDAPP_ELF): user/init/init.S user/init/init_blob.S user/init/sh_blob.S user/flat.ld $(SVC_AINA) $(SH_AINA)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DINIT_USER_BUILD -DINIT_LOOP_DEFAULT -T user/flat.ld -o $@ user/init/init.S user/init/init_blob.S user/init/sh_blob.S
+
+$(INITD_AINA): $(INITDAPP_ELF) $(MKAINABIN)
+	$(PYTHON) $(MKAINABIN) --elf $(INITDAPP_ELF) --out $@
+
 # Kernel acceptance image (#53): same payload plus the embedded init image
 # (user/init/init_image.S) and -DINIT_SELFTEST, which boots init as PID 1.
 # tests/unit/test_init53.sh drives it.
@@ -498,6 +537,7 @@ help:
 	@echo "  make coreelf    build the timer/scheduler self-test image (#23/#24)"
 	@echo "  make scheddemo  build the T1/T2 scheduler demo image (#24)"
 	@echo "  make shellpoll  build the polled-RX shell image (MT6795 fallback)"
+	@echo "  make kernshell  build the EL1 kernel-shell boot image (#53 pre-switch default)"
 	@echo "  make irqself    build the unknown/spurious IRQ self-test image (#22)"
 	@echo "  make smpelf     build the SMP secondary bring-up image (#25)"
 	@echo "  make el0elf     build the EL0/syscall acceptance image (#51)"

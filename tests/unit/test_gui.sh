@@ -10,7 +10,7 @@ cd "$root"
 echo "== test_gui =="
 fail=0
 
-make --no-print-directory PLATFORM=qemu build >/dev/null
+make --no-print-directory PLATFORM=qemu kernshell >/dev/null
 
 # ---- 1. Verify EL2 entry drop (#113) under -M virt,virtualization=on ----
 el2_log=$(mktemp)
@@ -18,7 +18,7 @@ el2_fifo=$(mktemp -u)
 mkfifo "$el2_fifo"
 exec 4<>"$el2_fifo"
 qemu-system-aarch64 -M virt,virtualization=on -cpu cortex-a53 -m 512M \
-    -nographic -nic none -kernel build/ainaos.qemu.elf \
+    -nographic -nic none -kernel build/ainaos.qemu.kshell.elf \
     <"$el2_fifo" >"$el2_log" 2>&1 &
 el2_pid=$!
 
@@ -51,7 +51,7 @@ mkfifo "$fifo"
 trap 'exec 3>&- 2>/dev/null || true; rm -f "$log" "$fifo"' EXIT
 
 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
-    -nographic -nic none -kernel build/ainaos.qemu.elf \
+    -nographic -nic none -kernel build/ainaos.qemu.kshell.elf \
     <"$fifo" >"$log" 2>&1 &
 qpid=$!
 exec 3>"$fifo"

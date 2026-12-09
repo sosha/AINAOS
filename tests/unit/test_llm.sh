@@ -73,7 +73,7 @@ fi
 
 if [ "$fail" -eq 0 ]; then
     # Part 2: External weights via AINA-FS -> SHM (+1MB) + Top-K sampling + Live Harness UI
-    make --no-print-directory PLATFORM=qemu build >/dev/null
+    make --no-print-directory PLATFORM=qemu kernshell >/dev/null
     tmp_dir=$(mktemp -d)
     raw_q8="$tmp_dir/model.q8"
     fs_img="$tmp_dir/weights.ainafs"
@@ -89,7 +89,7 @@ if [ "$fail" -eq 0 ]; then
     exec 3<>"$sh_fifo"
     qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
         -device "loader,file=$ext_q8,addr=0x58100000" \
-        -nographic -nic none -kernel build/ainaos.qemu.elf \
+        -nographic -nic none -kernel build/ainaos.qemu.kshell.elf \
         <"$sh_fifo" >"$sh_log" 2>&1 &
     spid=$!
 

@@ -1,9 +1,10 @@
 #!/bin/bash
 # Unit test: boot reaches the interactive prompt within 5 seconds (issue #27).
 #
-# Runs the default image with no input, polls the serial log for the "AINAOS> "
-# prompt, and reports the measured boot-to-prompt time. The same binary and
-# kernel sources serve both platforms; this checks the QEMU build only.
+# Runs the default image (PID 1 init + EL0 shell service, #53) with no
+# input, polls the serial log for the "sh> " prompt, and reports the
+# measured boot-to-prompt time. The same binary and kernel sources serve
+# both platforms; this checks the QEMU build only.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -24,7 +25,7 @@ qpid=$!
 
 found=0
 for _ in $(seq 1 100); do
-    if grep -qF "AINAOS> " "$log" 2>/dev/null; then
+    if grep -qF "sh> " "$log" 2>/dev/null; then
         found=1
         break
     fi
@@ -38,7 +39,7 @@ wait "$qpid" 2>/dev/null || true
 elapsed_ms=$(( (end - start) / 1000000 ))
 
 if [ "$found" -ne 1 ]; then
-    echo "  MISSING: AINAOS> prompt within 5 s"
+    echo "  MISSING: sh> prompt within 5 s"
     echo "--- serial log ---"
     sed 's/\r$//' "$log" 2>/dev/null || true
     echo "RESULT: FAIL"
@@ -54,7 +55,7 @@ if [ "$elapsed_ms" -ge 5000 ]; then
 fi
 
 # The shell must be interactive: its banner precedes the prompt.
-if grep -qF "AINAOS shell v0.1" "$log"; then
+if grep -qF "sh: EL0 shell ready" "$log"; then
     echo "  ok: shell banner"
 else
     echo "  MISSING: shell banner"

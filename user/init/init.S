@@ -22,10 +22,9 @@
 // with the compiled-in svc-a..d sequence as the fallback when the file is
 // unavailable or has no service lines. A table entry named "sh" execs the
 // embedded EL0 shell (user/sh/sh.S); other names exec the svc image.
-// Switching the default boot from the EL1 kernel shell ([P6-03] second
-// slice) to this init is the next slice now that the EL0 shell exists.
-// Shutdown/reboot requests from services arrive over IPC in that
-// slice; the kernel half is SYS_KILL/SYS_WAIT here.
+// Default-boot builds define INIT_LOOP_DEFAULT: the fallback table is
+// then just {sh} and supervision wraps/respawns forever instead of
+// draining to PASS+exit (PID 1 must never exit on the default boot).
 //
 // Supervisor state lives in helper-safe registers across syscalls (the
 // kernel preserves x21-x28; u_print/u_putdec only touch x19/x20):
@@ -131,7 +130,11 @@ conf_unavail:
     adr x0, msg_conf_unavail
     bl u_print
     adr x21, default_table       // compiled-in fallback table
+#ifdef INIT_LOOP_DEFAULT
+    mov x22, #1                  // loop variant fallback table is just {sh}
+#else
     mov x22, #4
+#endif
     b conf_start_svc
 conf_parse:
     // Parse lines of form `service <name>`; '#' comments and blank
@@ -256,7 +259,11 @@ conf_fallback:
     adr x0, msg_conf_empty
     bl u_print
     adr x21, default_table
+#ifdef INIT_LOOP_DEFAULT
+    mov x22, #1                  // loop variant fallback table is just {sh}
+#else
     mov x22, #4
+#endif
 conf_have_table:
     adr x0, msg_conf_services1   // "INIT: init.conf services="
     bl u_print
@@ -370,10 +377,17 @@ init_drain:
     b init_drain
 
 init_pass:
+#ifdef INIT_LOOP_DEFAULT
+    // Default-boot variant: PID 1 never exits. Orphans are drained above;
+    // wrap to the first table entry and keep supervising forever.
+    mov x26, #0
+    b conf_start_svc
+#else
     adr x0, msg_init_pass
     bl u_print
     mov x0, #0
     b u_exit
+#endif
 
 init_exec_fail:
     adr x0, msg_init_spawn_fail
@@ -598,10 +612,17 @@ argv0_svc_c:
     .asciz "svc-c"
 argv0_svc_d:
     .asciz "svc-d"
+argv0_sh:
+    .asciz "sh"
+#ifdef INIT_LOOP_DEFAULT
+default_table:
+    .quad argv0_sh
+#else
 default_table:
     .quad argv0_svc_a
     .quad argv0_svc_b
     .quad argv0_svc_c
     .quad argv0_svc_d
+#endif
 
 #endif

@@ -112,7 +112,7 @@ print("  built good19/good128/badarr/badhdr images")
 PY
 
 # --- Boot QEMU with the images in RAM --------------------------------------
-make --no-print-directory PLATFORM=qemu build >/dev/null
+make --no-print-directory PLATFORM=qemu kernshell >/dev/null
 
 log="$tmp/gpt_qemu.log"
 fifo="$tmp/gpt_qemu.fifo"
@@ -123,7 +123,7 @@ qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
     -device "loader,file=$tmp/good128.bin,addr=0x46100000" \
     -device "loader,file=$tmp/badarr.bin,addr=0x46200000" \
     -device "loader,file=$tmp/badhdr.bin,addr=0x46300000" \
-    -nographic -nic none -kernel build/ainaos.qemu.elf \
+    -nographic -nic none -kernel build/ainaos.qemu.kshell.elf \
     <"$fifo" >"$log" 2>&1 &
 qpid=$!
 
