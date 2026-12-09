@@ -13,6 +13,17 @@ panic:
     adr x0, msg_panic
     bl uart_puts
 
+    // Best-effort persistent record (#108). expdb_log_str returns
+    // -ENODEV without touching storage unless expdb_init already
+    // succeeded (e.g. a panic before platform_init on MT6795, or any
+    // QEMU boot), and its reentrancy guard returns -EBUSY if the
+    // fault happened inside the MMC write itself. The result is
+    // deliberately ignored: UART + LED below remain the fallback.
+    mov x0, #0                       // EXPDB_LVL_PANIC
+    adr x1, msg_panic_comp
+    adr x2, msg_panic_rec
+    bl expdb_log_str
+
     // Toggle LED heartbeat for visible debug output
     bl led_init
     bl led_heartbeat
@@ -24,3 +35,7 @@ panic:
 .section .rodata
 msg_panic:
     .asciz "AINAOS PANIC\r\n"
+msg_panic_comp:
+    .asciz "panic"
+msg_panic_rec:
+    .asciz "AINAOS PANIC"
