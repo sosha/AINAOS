@@ -5,9 +5,10 @@ path — create, write/read with direct + single/double/triple-indirect
 allocation, unlink (tree free), rename — is complete and covered by the
 QEMU RAM-stub self-test (`tests/unit/test_ainafs_write.sh`, cases 0–10).
 SYS_AINA_MOUNT (19, #53) mounts the "cache" partition from EL0 init, and
-SYS_AINA_OPEN/READ/WRITE/CLOSE/LSEEK/FSTAT/UNLINK (20–26, #53) give EL0
-processes file fds (init reads and parses `/init.conf`; verified by
-`tests/unit/test_ainafs_syscall.sh`).
+SYS_AINA_OPEN/READ/WRITE/CLOSE/LSEEK/FSTAT/UNLINK/MKDIR/RENAME (20–26, 29–30, #53)
+give EL0 processes file fds and directory operations (init reads and parses
+`/init.conf`; verified by `tests/unit/test_ainafs_syscall.sh` — svc-d exercises
+`mkdir` and `rename` end-to-end).
 On-device eMMC mount/write/reboot-persistence proof on MT6795 hardware is
 still pending. See [Integration status](#integration-status-and-limitations).
 
@@ -126,9 +127,14 @@ timestamps `0` (no RTC hookup yet), and `flags` derived from the mode.
 | 12 | name_len | name (not NUL-terminated) |
 
 Entries are 4-byte aligned: next entry at `offset + 12 + name_len`
-rounded up to 4. Scans stop at an entry with `inode == 0` or
-`name_len == 0`. `afs_remove_dir_entry` clears the inode field in place
-(no compaction). Directory-entry operations (`afs_lookup`,
+rounded up to 4. `afs_lookup` scans stop at an entry with `name_len == 0`
+(end of entries in the block) but *skip* tombstones — entries whose inode
+field was cleared by `afs_remove_dir_entry` while `name_len > 0` remains —
+so entries appended after a removed one stay findable (this is what makes
+runtime `rename` work: the new entry lands after the tombstone).
+`afs_add_dir_entry` reuses the first `inode == 0` slot (tombstone or
+never-used) it finds. `afs_remove_dir_entry` clears the inode field in
+place (no compaction). Directory-entry operations (`afs_lookup`,
 `afs_add_dir_entry`, `afs_remove_dir_entry`) scan/create only within the
 directory's 12 direct blocks (48 KiB); indirect growth of directories is
 not implemented.
@@ -173,7 +179,7 @@ result is `0` on success or a negative errno (`x0 < 0`).
 | `afs_alloc_inode()` | — | inode ≥ 3 or `-ENOSPC` | First slot with `mode == 0` (scan from 3) |
 | `afs_alloc_block()` | — | FS block or `-ENOSPC` | First free bitmap bit; marks it used |
 | `afs_free_block(fsblk)` | `x0`=FS block | `0` or `<0` | Clear bitmap bit |
-| `afs_lookup(dir, name, len)` | `x0`=dir inum, `x1`=name, `x2`=len | inode or `-ENOENT`/`-ENOTDIR` | Directory lookup (direct blocks only) |
+| `afs_lookup(dir, name, len)` | `x0`=dir inum, `x1`=name, `x2`=len | inode or `-ENOENT`/`-ENOTDIR` | Directory lookup (direct blocks only); skips tombstone entries (inode 0, name_len > 0) left by unlink/rename |
 | `afs_create(dir, name, len, mode)` | `x0`–`x3` | new inode or `-EEXIST`; name must be 1–255 bytes, mode IFREG/IFDIR | Allocate inode, initialize it, add directory entry |
 | `afs_add_dir_entry(parent, name, len, child)` | `x0`–`x3` | `0` or `<0` | Append entry; allocates a new direct block if the directory is full; persists parent inode |
 | `afs_remove_dir_entry(parent, name, len)` | `x0`–`x2` | `0` or `-ENOENT` | Clear the entry's inode field in place |
@@ -183,7 +189,7 @@ result is `0` on success or a negative errno (`x0 < 0`).
 | `afs_get_or_alloc_block(inum, logical)` | `x0`, `x1` | FS block or `<0` | Like above, but allocates data + indirect-tree blocks as needed |
 | `afs_unlink(dir, name, len)` | `x0`–`x2` | `0` or `<0` | Remove entry, decrement links; at 0 links frees the whole block tree and clears the inode |
 | `afs_free_inode_blocks(inum)` | `x0`=inode | `0` (best-effort) | Free direct + ind1 + ind2 + ind3 trees (uses `g_afs_ind_scratch`) |
-| `afs_rename(old_dir, old_name, old_len, new_dir, new_name, new_len)` | `x0`–`x5` | `0` or `-EEXIST`/`-ENOENT`/`<0` | Add new entry, remove old; cross-directory bumps link count |
+| `afs_rename(old_dir, old_name, old_len, new_dir, new_name, new_len)` | `x0`–`x5` | `0` or `-EEXIST`/`-ENOENT`/`<0` | Add new entry, remove old; link count unchanged for same- and cross-directory moves (add/remove do not adjust links) |
 | `afs_crc32(seed, data, len)` | `x0`=seed, `x1`=data, `x2`=len | updated CRC | CRC-32/ISO-HDLC (poly `0xEDB88320`, reflected); seed `0xFFFFFFFF`, caller final-XORs |
 | `memcpy(dst, src, len)` / `memcmp(a, b, len)` / `memzero(dst, len)` | `x0`–`x2` | dst / 0-if-equal / dst | Local string helpers exported by this file |
 
@@ -243,7 +249,10 @@ is created and metadata blocks are marked used in the bitmap.
   `SYS_AINA_FSTAT` / `SYS_AINA_UNLINK` (20–26) provide owner-checked fds
   with per-fd positions, root-relative path walking, `O_CREAT` (final
   component), `O_TRUNC`, seek, fstat (inode/size/mode/flags) and unlink
-  (directories rejected with `-EISDIR`). PID 1 (`user/init`, #53) mounts
+  (directories rejected with `-EISDIR`); `SYS_AINA_MKDIR` (29) creates a
+  directory (with `.`/`..` entries) and `SYS_AINA_RENAME` (30) moves files
+  and directories without overwriting an existing destination (`-EEXIST`;
+  moving a directory into itself is `-EINVAL`). PID 1 (`user/init`, #53) mounts
   at startup, reads `/init.conf` and parses its `service <name>` lines
   into the service table (compiled-in fallback when unavailable/empty);
   service `svc-d` proves the write/fstat/lseek/unlink path end-to-end.
@@ -311,6 +320,9 @@ on-device success is claimed yet.
 - [x] FS open/read/write/close/lseek/fstat/unlink syscalls (20–26): init
       mounts, reads and parses `/init.conf` into its service table;
       svc-d write/readback/fstat/seek/unlink probe (`make initfself`, #53)
+- [x] `SYS_AINA_MKDIR` (29) / `SYS_AINA_RENAME` (30) + 8 KiB `/init.conf`
+      read cap: runtime-created directories carry `.`/`..`, rename uses
+      tombstone-skipping lookup (#53)
 - [ ] Boot-time GPT partition detection → `afs_mount` (cache/userdata) in
       production boot path (currently only via syscall)
 - [ ] `mkdir`/`rename` syscalls; load distinct service binaries by path

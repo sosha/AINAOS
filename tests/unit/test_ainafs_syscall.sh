@@ -17,8 +17,12 @@
 #   supervision sequence (file order) -> INIT: PASS
 # svc-d additionally proves SYS_AINA_WRITE + O_CREAT/O_TRUNC (create and
 # truncate /fs-write-test.txt, write a marker, reopen, read back, compare),
-# SYS_AINA_FSTAT (25), SYS_AINA_LSEEK (24, SEEK_END/CUR + tail read) and
-# SYS_AINA_UNLINK (26, reopen then fails -ENOENT).
+# SYS_AINA_FSTAT (25), SYS_AINA_LSEEK (24, SEEK_END/CUR + tail read),
+# SYS_AINA_UNLINK (26, reopen then fails -ENOENT), SYS_AINA_MKDIR (29,
+# second mkdir must fail -EEXIST) and SYS_AINA_RENAME (30, old path gone,
+# new path readable). The /init.conf below also pads past the old
+# 1023-byte read cap (40 comment lines before the service lines) to prove
+# the raised 8 KiB cap.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -36,8 +40,16 @@ trap 'rm -rf "$tmp"' EXIT
 # 2048 FS blocks (8 MiB) to match the FSRAM boot mount (16384 sectors).
 # The marker rides on a comment line; service lines use worker-* names in
 # d,a,b,c order (behaviour is selected by the name's last char, so the
-# usual a/b/c/d acceptance sequence still runs — file-driven).
-printf '# AINAFS-SYSCALL-MARKER\nservice worker-d\nservice worker-a\nservice worker-b\nservice worker-c\nsvc=supervised-marker\n' > "$tmp/init.conf.host"
+# usual a/b/c/d acceptance sequence still runs — file-driven). The 40
+# padding comment lines push the service lines past byte 1023 (the old
+# /init.conf read cap), proving the raised 8 KiB cap.
+{
+    printf '# AINAFS-SYSCALL-MARKER\n'
+    for i in $(seq 1 40); do
+        printf '# padding padding padding padding padding padding %02d\n' "$i"
+    done
+    printf 'service worker-d\nservice worker-a\nservice worker-b\nservice worker-c\nsvc=supervised-marker\n'
+} > "$tmp/init.conf.host"
 python3 tools/ainafs.py mkfs --blocks 2048 --inodes 512 "$tmp/fs.img" >/dev/null
 python3 tools/ainafs.py write "$tmp/fs.img" "$tmp/init.conf.host" /init.conf >/dev/null
 if python3 tools/ainafs.py cat "$tmp/fs.img" /init.conf 2>/dev/null | grep -qF "AINAFS-SYSCALL-MARKER"; then
@@ -73,6 +85,8 @@ expect "svc-d SYS_AINA_WRITE/O_CREAT/TRUNC + readback" "SVC: fs write+readback o
 expect "svc-d SYS_AINA_FSTAT size/inode check" "SVC: fs fstat ok"
 expect "svc-d SYS_AINA_LSEEK SEEK_END/CUR + tail read" "SVC: fs lseek ok"
 expect "svc-d SYS_AINA_UNLINK + reopen -ENOENT" "SVC: fs unlink ok"
+expect "svc-d SYS_AINA_MKDIR (+ -EEXIST on retry)" "SVC: fs mkdir ok"
+expect "svc-d SYS_AINA_RENAME + old-path gone + readback" "SVC: fs rename ok"
 expect "supervision still completes after FS read" "INIT: PASS supervision complete"
 
 # Ordering: mount ok -> conf open -> marker -> conf done -> parsed count

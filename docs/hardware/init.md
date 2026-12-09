@@ -4,9 +4,9 @@ Issue #53 [P6-03]. The first user process owns startup and service
 supervision: it boots at EL0 as task 1, spawns services, restarts them when
 they exit, crash or are killed, and reaps orphans adopted from dead parents.
 Implementation: `user/init/init.S` (EL0 flat program), kernel support in
-`kernel/sched/sched.S` and syscalls 15–28 in `kernel/syscall.S`. Acceptance:
+`kernel/sched/sched.S` and syscalls 15–30 in `kernel/syscall.S`. Acceptance:
 `make initelf` + `tests/unit/test_init53.sh` under QEMU; the AINA-FS
-open/read/write/close/lseek/fstat/unlink surface (20–26) and `/init.conf`
+open/read/write/close/lseek/fstat/unlink/mkdir/rename surface (20–26, 29–30) and `/init.conf`
 parsing into the service table are accepted by `make initfself` +
 `tests/unit/test_ainafs_syscall.sh` (RAM-stub FS image mounted at boot).
 The EL0 shell (`user/sh/sh.S`) is accepted by
@@ -50,7 +50,7 @@ task `EXITED` with status 137 via `task_exit` (so reparenting happens too).
 Slot lifetime is unchanged otherwise: an exited task stays visible in
 `tasks` until it is reaped or `sched_alloc_slot` reclaims the slot (#112).
 
-## Syscalls 15–28
+## Syscalls 15–30
 
 | # | Name | Arguments | Result |
 |---|---|---|---|
@@ -68,6 +68,8 @@ Slot lifetime is unchanged otherwise: an exited task stays visible in
 | 26 | `aina_unlink` | `x0` = path (same copying/resolution rules as `aina_open`) | 0; `-ENOENT`/`-ENOTDIR`/`-EISDIR` (directories are rejected here; `afs_unlink` itself does not check) |
 | 27 | `reboot` | — | never returns on success (PSCI `SYSTEM_RESET`); `-EPERM` unless PID 1, `-EIO` if the firmware refuses the call |
 | 28 | `poweroff` | — | never returns on success (PSCI `SYSTEM_OFF`); `-EPERM` unless PID 1, `-EIO` if the firmware refuses the call |
+| 29 | `aina_mkdir` | `x0` = path (same copying/resolution rules); `x1` = mode permission bits (0 → 0755; `S_IFDIR` forced) | 0; `-EEXIST`/`-ENOENT`/`-ENOTDIR`/`-ENODEV`/`-EFAULT`/`-EINVAL`. Creates `.`/`..` entries in the new directory |
+| 30 | `aina_rename` | `x0` = oldpath, `x1` = newpath (both resolved like `aina_open`) | 0; `-EEXIST` if the destination exists (no replace semantics), `-ENOENT`, `-EINVAL` (moving a directory into itself), `-ENODEV`/`-EFAULT` |
 
 `wait` blocks with the same yield loop as `read`: it re-checks after every
 `task_yield` (a child exiting, or its slot being reclaimed, is picked up on
@@ -77,7 +79,7 @@ runs on the caller's TTBR0, so user VAs are readable at EL1 and the loader
 copies them into the child's slab. The child's kernel stack is
 auto-allocated (`task_create_user` with top = 0).
 
-The AINA-FS file syscalls (20–26) keep a 16-slot fd table (fds ≥ 3,
+The AINA-FS file syscalls (20–26, 29–30) keep a 16-slot fd table (fds ≥ 3,
 owner-pid checked, per-fd position). `aina_open` copies
 the path to a kernel buffer (byte-wise validation, ≤256 bytes), walks
 components from the root inode with `afs_lookup` (`.` skipped; missing
@@ -86,11 +88,20 @@ final component created under `O_CREAT`; directories rejected with
 `afs_read_file`/`afs_write_file` at the fd position and advance it;
 `aina_lseek` repositions it (`SEEK_END` reads the inode size), `aina_fstat`
 reports inode/size/mode/flags, and `aina_unlink` resolves the parent path
-and calls `afs_unlink`.
+and calls `afs_unlink`. `aina_mkdir` (29) resolves the parent the same way
+(`fs_resolve_parent` helper) and calls `afs_create` with `S_IFDIR`, then
+adds `.`/`..` entries to the new directory; `aina_rename` (30) resolves
+both parents, verifies the old entry exists, rejects moving a directory
+into itself (`-EINVAL`), and calls `afs_rename` (destination must not
+exist: `-EEXIST`, no POSIX replace; `..` entries inside a renamed
+directory keep pointing at the old parent — same limitation as the host
+tool). Directory scans skip unlink/rename tombstones (`afs_lookup` treats
+`name_len > 0` with inode 0 as a deleted entry, not end-of-entries), which
+rename relies on to find entries appended after a removed one.
 Because AINA-FS helpers nest 4 KiB block buffers on the caller's kernel
 stack, per-task kernel stacks are 32 KiB (stride 32768 in
 `kernel/sched/sched.S`, all explicit stack-top sites updated). Builds
-without `ainafs.S` linked (plain QEMU) return `-ENODEV` from 19–26.
+without `ainafs.S` linked (plain QEMU) return `-ENODEV` from 19–26 and 29–30.
 
 ## The init program
 
@@ -105,7 +116,10 @@ embeds the grandchild `gc.aina` from `user/init/gc.S`):
    prints `INIT: AINA-FS mounted (cache partition)` on success or
    `INIT: AINA-FS mount failed` on error (QEMU builds return `-ENODEV`).
 4. Read `/init.conf` via `SYS_AINA_OPEN`/`READ`/`CLOSE` (20/21/23) into a
-   stack buffer (1023-byte cap), log `INIT: /init.conf:` + contents +
+   stack buffer (8 KiB cap: 8191 bytes read, raised from 1023 in this
+   slice — `tests/unit/test_ainafs_syscall.sh` pads its `/init.conf`
+   past byte 1023 to prove the larger cap), log `INIT: /init.conf:` +
+   contents +
    `INIT: /init.conf done`, then parse `service <name>` lines (max 16;
    `#` comments, blank and unknown lines ignored; names NUL-terminated in
    place) into the service table and log `INIT: init.conf services=N`.
@@ -120,8 +134,10 @@ embeds the grandchild `gc.aina` from `user/init/gc.S`):
 6. `svc-b` faults on a kernel address → kernel kills it (139) → restart (#2).
 7. `svc-c` spawns `gc`, sleeps 5 s → init `SYS_KILL`s it (137) → restart (#3).
 8. `svc-d` runs the FS probe (`O_CREAT|O_TRUNC` write + readback compare +
-   `fstat` + `lseek` tail-read + `unlink`/reopen-`-ENOENT` via syscalls
-   20–26; silent exit(0) where no FS is linked), exits 0 → restart count 4 →
+   `fstat` + `lseek` tail-read + `unlink`/reopen-`-ENOENT` + `mkdir`
+   (+`-EEXIST` on retry), a file created inside the new directory, then
+   `rename` of that file (old path gone, new path reads back) via syscalls
+   20–26, 29–30; silent exit(0) where no FS is linked), exits 0 → restart count 4 →
    init drains adopted orphans with `wait(-1)` until `-ECHILD`, prints both
    `INIT: reaped orphan ...` lines, then `INIT: PASS supervision complete`
    and exits 0.
@@ -158,8 +174,8 @@ absent file stays silent so existing tables behave exactly as before
 when `/bin/<name>` is absent. Accepted by `tests/unit/test_execpath.sh`,
 which stores the `sh` flat image at `/bin/custom`: the non-`sh` name runs
 the shell from the FS (banner + commands), then `sh` runs from the
-embedded image (`/bin/sh` absent). Raising the 1023-byte `/init.conf`
-read cap for large configs remains future work.
+embedded image (`/bin/sh` absent). The `/init.conf` read cap is 8 KiB
+(8191 bytes; raised from 1023 — larger configs are future work).
 
 ## Limits / next steps
 

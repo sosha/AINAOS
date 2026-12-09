@@ -11,9 +11,11 @@
 //   d: FS write probe, then exit(0)        -> init drains orphans, PASS
 //      (opens/creates+truncates /fs-write-test.txt via SYS_AINA_* 20-26,
 //      writes a marker, reads it back and compares, fstats it, seeks and
-//      re-reads the tail, unlinks it and verifies reopen gives -ENOENT;
-//      where no AINA-FS is linked the open fails -ENODEV and mode d stays
-//      a plain exit(0))
+//      re-reads the tail, unlinks it and verifies reopen gives -ENOENT,
+//      then mkdirs /fs-test-dir (29; second mkdir -EEXIST), creates a file
+//      inside it and renames it (30) with readback verification; where no
+//      AINA-FS is linked the open fails -ENODEV and mode d stays a plain
+//      exit(0))
 //
 // The embedded gc image comes from svc_blob.S (.incbin build/gc.aina).
 
@@ -211,6 +213,85 @@ svc_fs_lseek_ok:
     b.ge svc_fs_fail
     adr x0, msg_svc_fs_unlink_ok
     bl u_print
+    // MKDIR (29): create /fs-test-dir; a second mkdir must give -EEXIST.
+    adr x0, path_fs_dir
+    mov x1, #0x1ED                   // 0755
+    mov x8, #29                      // SYS_AINA_MKDIR
+    svc #0
+    cmp x0, #0
+    b.ne svc_fs_fail
+    adr x0, path_fs_dir
+    mov x1, #0x1ED
+    mov x8, #29
+    svc #0
+    cmp x0, #-17                     // -EEXIST
+    b.ne svc_fs_fail
+    adr x0, msg_svc_fs_mkdir_ok
+    bl u_print
+    // Create a file inside the new directory and write the payload.
+    adr x0, path_fs_inner
+    mov x1, #0x42                    // O_RDWR | O_CREAT
+    mov x8, #20                      // SYS_AINA_OPEN
+    svc #0
+    cmp x0, #0
+    b.lt svc_fs_fail
+    mov x22, x0
+    mov x0, x22
+    adr x1, data_fs_payload
+    mov x2, x24
+    mov x8, #22                      // SYS_AINA_WRITE
+    svc #0
+    cmp x0, x24
+    b.ne svc_fs_fail
+    mov x0, x22
+    mov x8, #23                      // SYS_AINA_CLOSE
+    svc #0
+    // RENAME (30): inner -> renamed within the new directory.
+    adr x0, path_fs_inner
+    adr x1, path_fs_renamed
+    mov x8, #30                      // SYS_AINA_RENAME
+    svc #0
+    cmp x0, #0
+    b.ne svc_fs_fail
+    // The old path must be gone now.
+    adr x0, path_fs_inner
+    mov x1, #0                       // O_RDONLY
+    mov x8, #20
+    svc #0
+    cmp x0, #0
+    b.ge svc_fs_fail
+    // The new path must read back the payload.
+    adr x0, path_fs_renamed
+    mov x1, #0
+    mov x8, #20
+    svc #0
+    cmp x0, #0
+    b.lt svc_fs_fail
+    mov x22, x0
+    mov x0, x22
+    mov x1, x23
+    mov x2, #63
+    mov x8, #21                      // SYS_AINA_READ
+    svc #0
+    cmp x0, x24
+    b.ne svc_fs_fail
+    mov x10, #0
+svc_fs_ren_cmp:
+    cmp x10, x24
+    b.hs svc_fs_rename_ok
+    ldrb w11, [x23, x10]
+    adr x12, data_fs_payload
+    ldrb w12, [x12, x10]
+    cmp w11, w12
+    b.ne svc_fs_fail
+    add x10, x10, #1
+    b svc_fs_ren_cmp
+svc_fs_rename_ok:
+    adr x0, msg_svc_fs_rename_ok
+    bl u_print
+    mov x0, x22
+    mov x8, #23                      // SYS_AINA_CLOSE
+    svc #0
     add sp, sp, #64
     b svc_exit0
 svc_fs_fail:
@@ -358,10 +439,20 @@ msg_svc_fs_lseek_ok:
     .asciz "SVC: fs lseek ok\r\n"
 msg_svc_fs_unlink_ok:
     .asciz "SVC: fs unlink ok\r\n"
+msg_svc_fs_mkdir_ok:
+    .asciz "SVC: fs mkdir ok\r\n"
+msg_svc_fs_rename_ok:
+    .asciz "SVC: fs rename ok\r\n"
 msg_svc_fs_fail:
     .asciz "SVC: fs write FAILED\r\n"
 path_fs_test:
     .asciz "/fs-write-test.txt"
+path_fs_dir:
+    .asciz "/fs-test-dir"
+path_fs_inner:
+    .asciz "/fs-test-dir/inner"
+path_fs_renamed:
+    .asciz "/fs-test-dir/renamed"
 data_fs_payload:
     .asciz "AINA-WRITE-MARKER\n"
 argv0_gc:

@@ -42,6 +42,8 @@
 //  26: aina_unlink(x0 = path) -> 0 / -errno                                         (#53)
 //  27: reboot   () -> -EPERM unless PID 1; PSCI SYSTEM_RESET, -EIO if refused    (#53)
 //  28: poweroff () -> -EPERM unless PID 1; PSCI SYSTEM_OFF, -EIO if refused      (#53)
+//  29: aina_mkdir(x0 = path, x1 = mode) -> 0 / -errno                          (#53)
+//  30: aina_rename(x0 = oldpath, x1 = newpath) -> 0 / -errno                  (#53)
 
 // System call numbers (must match PLAN.md §3.6 and docs/hardware/el0.md)
 .equ SYS_EXIT,       0
@@ -73,6 +75,8 @@
 .equ SYS_AINA_UNLINK, 26
 .equ SYS_REBOOT,     27
 .equ SYS_POWEROFF,   28
+.equ SYS_AINA_MKDIR, 29
+.equ SYS_AINA_RENAME, 30
 
 .equ EPERM,   -1
 .equ ENOENT,  -2
@@ -201,6 +205,10 @@ syscall_dispatch:
     b.eq sys_reboot
     cmp x8, #SYS_POWEROFF
     b.eq sys_poweroff
+    cmp x8, #SYS_AINA_MKDIR
+    b.eq sys_aina_mkdir
+    cmp x8, #SYS_AINA_RENAME
+    b.eq sys_aina_rename
 
     mov x0, #ENOSYS
     b sys_return
@@ -1367,6 +1375,312 @@ fs_unlink_enoent:
     mov x0, #ENOENT
 fs_unlink_out:
     add sp, sp, #528
+    b sys_return
+#else
+    mov x0, #ENODEV
+    b sys_return
+#endif
+
+// ---- AINA-FS path helpers for mkdir/rename (#53) --------------------------
+// fs_copy_path(x0 = user ptr, x1 = kernel buf(256)) -> x0 = 0 / -EFAULT /
+// -EINVAL (path >= 256 bytes incl. NUL room), x1 = length (excl. NUL).
+// Byte-at-a-time validated copy, same rules as aina_open's inline copy.
+// The loop counter lives in x21 (callee-saved): user_range_ok clobbers
+// x9-x13. Preserves x19-x21.
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+fs_copy_path:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, xzr, [sp, #-16]!
+    mov x19, x0                      // user ptr
+    mov x20, x1                      // kernel buf
+    mov x21, #0                      // i
+fcp_loop:
+    cmp x21, #256
+    b.hs fcp_toolong
+    mov x0, x19
+    add x0, x0, x21
+    mov x1, #1
+    bl user_range_ok                 // clobbers x9-x13 only
+    cbnz x0, fcp_ret                 // -EFAULT
+    ldrb w10, [x19, x21]
+    cbz w10, fcp_done
+    strb w10, [x20, x21]
+    add x21, x21, #1
+    b fcp_loop
+fcp_done:
+    strb wzr, [x20, x21]
+    mov x1, x21                      // length
+    mov x0, #0
+    b fcp_ret
+fcp_toolong:
+    mov x0, #EINVAL
+fcp_ret:
+    ldp x21, xzr, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// fs_resolve_parent(x0 = buf, x1 = len, x2 = root inode) ->
+//   x0 = parent dir inode of the final component, x1 = final component
+//   start offset, x2 = final component length; or x0 = -ENOENT (path has
+//   no final component) / -errno from afs_lookup. Empty components and
+//   "." are skipped; a trailing '/' still makes the last named component
+//   final. ".." is resolved as a stored name (works where the directory
+//   carries a ".." entry, e.g. host-created or mkdir-created dirs).
+//   Preserves x19-x24.
+fs_resolve_parent:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    mov x19, x0                      // buf
+    mov x20, x1                      // len
+    mov x21, x2                      // current dir
+    mov x22, #0                      // cursor
+frp_loop:
+    cmp x22, x20
+    b.hs frp_enoent                  // no final component (root dir)
+    ldrb w9, [x19, x22]
+    cmp w9, #0x2F                    // '/'
+    b.ne frp_comp
+    add x22, x22, #1
+    b frp_loop
+frp_comp:
+    mov x23, x22                     // component start
+    mov x9, x23
+frp_scan:
+    cmp x9, x20
+    b.hs frp_scanned
+    ldrb w10, [x19, x9]
+    cmp w10, #0x2F
+    b.eq frp_scanned
+    add x9, x9, #1
+    b frp_scan
+frp_scanned:
+    sub x10, x9, x23                 // component length
+    cmp x10, #1
+    b.ne frp_peek_init
+    ldrb w10, [x19, x23]
+    cmp w10, #0x2E                   // '.'
+    b.ne frp_peek_init
+    mov x22, x9                      // "." component: skip
+    b frp_loop
+frp_peek_init:
+    mov x24, x9                      // component end
+    mov x10, x9
+frp_peek:
+    cmp x10, x20
+    b.hs frp_final
+    ldrb w11, [x19, x10]
+    cmp w11, #0x2F
+    b.ne frp_intermediate
+    add x10, x10, #1
+    b frp_peek
+frp_intermediate:
+    mov x0, x21                      // current dir
+    add x1, x19, x23
+    sub x2, x24, x23
+    bl afs_lookup
+    cmp x0, #0
+    b.lt frp_ret                     // propagate -ENOENT/-ENOTDIR/-EIO
+    mov x21, x0
+    mov x22, x24                     // cursor past this component
+    b frp_loop
+frp_final:
+    mov x0, x21                      // parent dir inode
+    mov x1, x23                      // final component start
+    sub x2, x24, x23                 // final component length
+    b frp_ret
+frp_enoent:
+    mov x0, #ENOENT
+frp_ret:
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+#endif
+
+// aina_mkdir(path=x0, mode=x1) -> 0 / -errno (#53)
+// Mode permission bits come from x1 (0 -> 0755); S_IFDIR is forced.
+// afs_create does the exists/parent checks (-EEXIST/-ENOTDIR); on success
+// "." and ".." entries are added to the new directory (mirrors the host
+// tool) so traversal and ".." resolution work.
+sys_aina_mkdir:
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+    mov x19, x0                      // user path ptr
+    and x9, x1, #0xFFF               // permission bits
+    cmp x9, #0
+    b.ne fs_mkdir_mode_ok
+    mov x9, #0x1ED                   // default 0755
+fs_mkdir_mode_ok:
+    orr x9, x9, #0x4000              // IFDIR
+    sub sp, sp, #288                 // buf(256) + parent(8) + mode(8) + dot strs
+    mov x20, sp                      // buf
+    str x9, [x20, #264]              // mode
+    mov w9, #0x2E                    // '.'
+    strb w9, [x20, #272]
+    strb wzr, [x20, #273]
+    strb w9, [x20, #274]
+    strb w9, [x20, #275]
+    strb wzr, [x20, #276]
+    adrp x9, g_fs_mounted
+    add x9, x9, :lo12:g_fs_mounted
+    ldr x9, [x9]
+    cbnz x9, fs_mkdir_mounted
+    mov x0, #ENODEV
+    b fs_mkdir_out
+fs_mkdir_mounted:
+    mov x0, x19
+    mov x1, x20
+    bl fs_copy_path                  // x0 = 0/-err, x1 = len
+    cbnz x0, fs_mkdir_out
+    cbz x1, fs_mkdir_enoent
+    adrp x9, g_fs_root_inode
+    add x9, x9, :lo12:g_fs_root_inode
+    ldr x9, [x9]
+    cbnz x9, 1f
+    mov x9, #2                       // root inode fallback (as in unlink)
+1:
+    mov x2, x9
+    mov x0, x20
+    bl fs_resolve_parent             // x0 = parent / -err, x1 = start, x2 = len
+    cmp x0, #0
+    b.lt fs_mkdir_out
+    str x0, [x20, #256]              // parent dir
+    add x1, x20, x1                  // final component name (x2 = length)
+    ldr x3, [x20, #264]              // mode
+    bl afs_create                    // x0 = new inode / -errno (-EEXIST ...)
+    cmp x0, #0
+    b.lt fs_mkdir_out
+    mov x24, x0                      // new directory inode
+    // "." -> the new directory itself
+    mov x0, x24
+    add x1, x20, #272
+    mov x2, #1
+    mov x3, x24
+    bl afs_add_dir_entry
+    cbnz x0, fs_mkdir_out
+    // ".." -> parent directory
+    mov x0, x24
+    add x1, x20, #274
+    mov x2, #2
+    ldr x3, [x20, #256]
+    bl afs_add_dir_entry
+    b fs_mkdir_out                   // propagate 0 / -errno
+fs_mkdir_enoent:
+    mov x0, #ENOENT
+fs_mkdir_out:
+    add sp, sp, #288
+    b sys_return
+#else
+    mov x0, #ENODEV
+    b sys_return
+#endif
+
+// aina_rename(oldpath=x0, newpath=x1) -> 0 / -errno (#53)
+// Resolves both parents, verifies the old entry exists, rejects moving a
+// directory into itself (-EINVAL), then afs_rename (which refuses an
+// existing destination with -EEXIST: no replace semantics in this slice).
+// NOTE: ".." entries inside a renamed directory keep pointing at the old
+// parent (same limitation as the host tool); deeper ancestor moves are
+// not rejected (traversal still terminates: paths are finite strings).
+sys_aina_rename:
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+    mov x19, x0                      // old user ptr (copy phase)
+    mov x22, x1                      // new user ptr (survives all callees)
+    sub sp, sp, #832                 // oldbuf(256) newbuf(256) slots(64) scratch(256)
+    mov x20, sp                      // frame base
+    adrp x9, g_fs_mounted
+    add x9, x9, :lo12:g_fs_mounted
+    ldr x9, [x9]
+    cbnz x9, fs_ren_mounted
+    mov x0, #ENODEV
+    b fs_rename_out
+fs_ren_mounted:
+    mov x0, x19
+    mov x1, x20
+    bl fs_copy_path                  // old path
+    cbnz x0, fs_rename_out
+    cbz x1, fs_rename_enoent
+    adrp x9, g_fs_root_inode
+    add x9, x9, :lo12:g_fs_root_inode
+    ldr x9, [x9]
+    cbnz x9, 1f
+    mov x9, #2
+1:
+    mov x2, x9
+    mov x0, x20
+    bl fs_resolve_parent             // x0 = old parent, x1 = start, x2 = len
+    cmp x0, #0
+    b.lt fs_rename_out
+    str x0, [x20, #512]              // old_parent
+    str x1, [x20, #528]              // old_start
+    str x2, [x20, #536]              // old component length
+    // Look up the old child (existence + data for the dir-into-itself guard)
+    ldr x0, [x20, #512]
+    ldr x9, [x20, #528]
+    add x1, x20, x9
+    ldr x2, [x20, #536]
+    bl afs_lookup
+    cmp x0, #0
+    b.lt fs_rename_out               // -ENOENT etc.
+    str x0, [x20, #544]              // child inode
+    add x1, x20, #576                // inode scratch
+    bl afs_read_inode
+    cbnz x0, fs_rename_out
+    ldrh w9, [x20, #604]             // scratch + 0x1C (flags)
+    cmp w9, #1                       // IFLAG_DIR
+    cset x9, eq
+    str x9, [x20, #552]              // is_dir
+    // Copy + resolve the new path
+    mov x0, x22
+    add x1, x20, #256
+    bl fs_copy_path
+    cbnz x0, fs_rename_out
+    cbz x1, fs_rename_enoent
+    adrp x9, g_fs_root_inode
+    add x9, x9, :lo12:g_fs_root_inode
+    ldr x9, [x9]
+    cbnz x9, 1f
+    mov x9, #2
+1:
+    mov x2, x9
+    add x0, x20, #256
+    bl fs_resolve_parent             // x0 = new parent, x1 = start, x2 = len
+    cmp x0, #0
+    b.lt fs_rename_out
+    str x0, [x20, #520]              // new_parent
+    str x1, [x20, #560]              // new_start
+    str x2, [x20, #568]              // new component length
+    // Reject moving a directory into itself (direct child only).
+    ldr x9, [x20, #552]
+    cbz x9, fs_rename_do
+    ldr x10, [x20, #544]             // child inode
+    ldr x11, [x20, #520]             // new parent
+    cmp x10, x11
+    b.ne fs_rename_do
+    mov x0, #EINVAL
+    b fs_rename_out
+fs_rename_do:
+    ldr x0, [x20, #512]              // old_dir
+    ldr x9, [x20, #528]
+    add x1, x20, x9                  // old_name
+    ldr x2, [x20, #536]              // old_len
+    ldr x3, [x20, #520]              // new_dir
+    ldr x9, [x20, #560]
+    add x4, x20, #256
+    add x4, x4, x9                   // new_name
+    ldr x5, [x20, #568]              // new_len
+    bl afs_rename                    // 0 / -ENOENT / -EEXIST / -EIO
+    b fs_rename_out
+fs_rename_enoent:
+    mov x0, #ENOENT
+fs_rename_out:
+    add sp, sp, #832
     b sys_return
 #else
     mov x0, #ENODEV

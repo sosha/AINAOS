@@ -172,11 +172,14 @@ negative errno (not a separate status register).
 | 26 | `aina_unlink` | `x0` = path | 0, or `-ENOENT`/`-ENOTDIR`/`-EISDIR`/`-ENODEV` (#53) |
 | 27 | `reboot` | — | does not return on success (PSCI `SYSTEM_RESET`); `-EPERM` unless PID 1, `-EIO` if firmware refuses (#53) |
 | 28 | `poweroff` | — | does not return on success (PSCI `SYSTEM_OFF`); `-EPERM` unless PID 1, `-EIO` if firmware refuses (#53) |
+| 29 | `aina_mkdir` | `x0` = path, `x1` = mode (permission bits; 0 → 0755) | 0, or `-EEXIST`/`-ENOENT`/`-ENOTDIR`/`-ENODEV` (#53) |
+| 30 | `aina_rename` | `x0` = oldpath, `x1` = newpath | 0, or `-EEXIST` (destination exists: no replace) / `-ENOENT` / `-EINVAL` (dir into itself) / `-ENODEV` (#53) |
 
 Error numbers currently used: `EPERM = -1`, `ESRCH = -3`, `EBADF = -9`,
 `ECHILD = -10`, `EAGAIN = -11`, `EFAULT = -14`, `ENODEV = -19`, `EINVAL = -22`,
-`ENOSYS = -38`. The AINA-FS syscalls (19–26) additionally use `ENOENT = -2`,
-`EIO = -5`, `EISDIR = -21`, `ENOTDIR = -20` and `EMFILE = -24`.
+`ENOSYS = -38`. The AINA-FS syscalls (19–26, 29–30) additionally use `ENOENT = -2`,
+`EIO = -5`, `EEXIST = -17`, `ENOTDIR = -20`,
+`EISDIR = -21` and `EMFILE = -24`.
 `write` to fd 1 or 2 goes to the UART and keeps the legacy NUL-terminated stop
 so the shell's string helpers behave as before.
 
@@ -237,5 +240,5 @@ exception or kernel panic.
 - `boot/vectors.S` — slots 8/9
 - `user/el0test.S` — the acceptance program
 - `docs/hardware/flat-bin.md` — the flat executable format and loader (#52)
-- `docs/hardware/init.md` — init as PID 1, supervision syscalls 15–28 (#53)
+- `docs/hardware/init.md` — init as PID 1, supervision syscalls 15–30 (#53)
 - `PLAN.md` §3.5 (memory map), §3.6 (syscall ABI)

@@ -87,7 +87,7 @@ _start:
     bl u_print
 7:
     // AINA-FS config: read /init.conf via SYS_AINA_OPEN/READ/CLOSE
-    // (20/21/23, #53) into a stack buffer (1024 B file + 16-entry table),
+    // (20/21/23, #53) into a stack buffer (8 KiB file + 16-entry table),
     // log it raw, then parse `service <name>` lines into the table.
     // On QEMU builds (no ainafs.S) open returns -ENODEV and the
     // compiled-in default table is used, exactly as before.
@@ -102,11 +102,12 @@ _start:
     mov x19, x0                  // fd
     adr x0, msg_conf_begin
     bl u_print
-    sub sp, sp, #1152
-    mov x20, sp                  // buf (table at buf+1024)
+    mov x9, #8320
+    sub sp, sp, x9                 // 8192-byte file buffer + 128-byte table
+    mov x20, sp                  // buf (table at buf+8192)
     mov x21, #0                  // total bytes read
 conf_read_loop:
-    mov x9, #1023
+    mov x9, #8191
     sub x9, x9, x21              // remaining capacity
     cmp x9, #0
     b.le conf_read_done          // buffer full: parse what we have
@@ -150,7 +151,7 @@ conf_parse:
     // lines are skipped, unknown lines are ignored. Names are
     // NUL-terminated in place. x20 = buf, x21 = len, x23 = table,
     // x22 = count, x10 = cursor. Pure loop: only x9-x16 temps used.
-    add x23, x20, #1024          // table base (stack, past the buffer)
+    add x23, x20, #8192          // table base (stack, past the buffer)
     mov x22, #0                  // count
     mov x10, #0                  // cursor
 parse_skip_ws:
