@@ -153,7 +153,30 @@ Diagnostics).
   shows only the live assistant action or "Ask me anything".
 - Entry/exit: `screen start` / `screen diagnostics` shell aliases,
   status-strip long-press (`ui_status_long_press`), keypad NEXT/PREV/
-  SELECT/LONG on screen 5. Boot default remains Diagnostics.
+  SELECT/LONG on screen 5. (Boot default superseded by Lumen HOME, §3.5.)
+
+---
+
+### 3.5 LUMEN HOME — boot-default user screen (Phase 3, screen 6)
+
+Screen 6 (`gui/logic/home_screen.S` + `gui/logic/tab_bar.S`) is the
+boot-default HOME screen, superseding §3.4 as the user surface (screen 5
+START remains reachable via `screen start`). Black canvas, translucent
+Lumen tab bar (`Home|Apps|People|Settings`, accent `#00A0DC` underline,
+static clock + battery), rounded gradient Metro tiles (radius 8,
+`#00A0DC`→`#008AC0`, AA labels/icons; Calendar "22" and Quotes are the
+live tiles), and a bottom nav bar (Back / Windows / Search). Tile taps
+show a pressed state (20% darken) and return hit ids 30+; tab taps 25–28;
+nav taps 50–52. Only the Home tab renders tiles in v0.1 — the others show
+a "Coming soon" empty state. Geometry derives from `fb_info`
+(`g_fb_width`/`g_fb_height`): tile width `(W-96)/3` per spec; row heights
+fit 7 row-units to the available height so all 15 tiles are on-screen at
+1440×2560. Entry/exit: `screen home`, Windows nav, Back nav or keypad
+LONG or shell `harness` → Diagnostics (screen 0, unchanged). Renderer
+primitives: `fb_draw_rounded_rect`, `fb_draw_gradient`,
+`fb_draw_gradient_rounded`, `fb_draw_text_aa`, `fb_blend`/`fb_blend_fill`
+(`gui/bridge/fb_hw_bridge.S`, `gui/bridge/fb_font_hal.S`). ✅ QEMU-verified
+by `tests/unit/test_lumen_home.sh`.
 
 ---
 
@@ -161,7 +184,8 @@ Diagnostics).
 
 Screens are selected by `g_ui_screen` (`0=HOME`/Diagnostics, `1=LOCK`,
 `2=HARNESS`, `3=CONSOLE`, `4=DEMO` — the `#56` toolkit example,
-`docs/toolkit.md` — `5=START` HOME, `#138`),
+`docs/toolkit.md` — `5=START` HOME, `#138` — `6=LUMEN` HOME boot default,
+Phase 3),
 driven from the shell (`screen home|start|diagnostics|lock|harness|console|demo`,
 `drawer core|capture|tools|system`) and by tile taps. All geometry is
 1440×2560-derived; touch mapping (`ui_hit_test`) uses the same tile
