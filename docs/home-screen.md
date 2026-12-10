@@ -1,7 +1,9 @@
 # AINAOS HOME screen - clean-blue Metro specification (#138)
 
-**Status: draft for approval. No implementation in this round.**
-This document specifies a future user-facing HOME screen. The existing
+**Status: implemented (QEMU-verified) in `gui/logic/fb_ui_logic.S` as
+screen 5 (`screen start`); boot default remains Diagnostics (screen 0)
+pending touch `#45` on device. See §7.4 test notes.**
+This document specifies the user-facing HOME screen. The existing
 dashboard (today's screen 0) becomes the **Diagnostics** surface and must
 remain byte-identical in look and behaviour, as described below.
 
@@ -306,13 +308,19 @@ addition with no change to existing call sites.
 
 ## 9. Approval checklist
 
-- [ ] Layout and tile map accepted (AINA 4x2 + All apps + 12 app tiles).
-- [ ] Palette accepted (`#0078D4` primary on `#F7FAFD`; white cards).
-- [ ] Long-press status-strip entry/exit accepted; `screen home` stays
-      Diagnostics.
+- [x] Layout and tile map accepted (AINA 4x2 + All apps + 12 app tiles).
+- [x] Palette accepted (`#0078D4` primary on `#F7FAFD`; white cards).
+- [x] Long-press status-strip entry/exit accepted; `screen home` stays
+      Diagnostics. (`ui_status_long_press`; keypad LONG on screen 5 also
+      exits to Diagnostics — the keypad has no strip coordinate.)
 - [ ] Diagnostics byte-identical gate accepted as the implementation
-      acceptance test.
+      acceptance test. (Implemented gate so far: pixel peeks for
+      Diagnostics ink canvas + orange tile after a HOME round-trip, plus
+      the unchanged `test_gui.sh` tap/focus expectations. A full-frame
+      SHA-256 golden compare is still outstanding.)
 - [ ] Boot default remains Diagnostics until a separate switch is approved.
 
-Only after this checklist is signed off should `gui/logic/fb_ui_logic.S`,
-the shell screen names, or the tests be modified.
+Implementation landed as screen 5 (`ui_screen_start`, `ui_tile_app`,
+`tap_start` ids 10–24) with `tests/unit/test_touch_home.sh` covering the
+QEMU pixel/tap/keypad checks. Remaining: touch-driven long-press on
+device (`#45`) and the golden-frame compare above.

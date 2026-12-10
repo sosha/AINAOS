@@ -137,11 +137,32 @@ chrome and no hero. ✅ QEMU-verified by `tests/unit/test_fb.sh` +
 
 ---
 
+### 3.4 START — clean-blue HOME screen (`#138`, under `#125`)
+
+Screen 5 is the user-facing HOME screen (`screen start`); screen 0 keeps
+its name `home` in the shell for compatibility and is now the
+**Diagnostics** surface, rendering unchanged from §3.3. Full spec:
+`docs/home-screen.md`. ✅ QEMU-verified by `tests/unit/test_touch_home.sh`
+(canvas/tile pixel peeks, tap ids 10–24, keypad focus, LONG return to
+Diagnostics).
+
+- Cool-white canvas (`#F7FAFD`), blue live tiles (`#0078D4`: AINA 4×2,
+  Phone, Messages, People), white cards with hairline borders for the
+  remaining apps, blue-deep focus outline. Same grid metrics as §3.3.
+- No debug content: no console/telemetry/build string; the AINA tile
+  shows only the live assistant action or "Ask me anything".
+- Entry/exit: `screen start` / `screen diagnostics` shell aliases,
+  status-strip long-press (`ui_status_long_press`), keypad NEXT/PREV/
+  SELECT/LONG on screen 5. Boot default remains Diagnostics.
+
+---
+
 ## 4. Screen Layout
 
-Screens are selected by `g_ui_screen` (`0=HOME`, `1=LOCK`, `2=HARNESS`,
-`3=CONSOLE`, `4=DEMO` — the `#56` toolkit example, `docs/toolkit.md`),
-driven from the shell (`screen home|lock|harness|console|demo`,
+Screens are selected by `g_ui_screen` (`0=HOME`/Diagnostics, `1=LOCK`,
+`2=HARNESS`, `3=CONSOLE`, `4=DEMO` — the `#56` toolkit example,
+`docs/toolkit.md` — `5=START` HOME, `#138`),
+driven from the shell (`screen home|start|diagnostics|lock|harness|console|demo`,
 `drawer core|capture|tools|system`) and by tile taps. All geometry is
 1440×2560-derived; touch mapping (`ui_hit_test`) uses the same tile
 constants, so colour-only changes cannot break input.

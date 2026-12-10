@@ -1,6 +1,6 @@
-﻿@ USB0 MUSB fake-MMIO / read-only probe helper (#58 Phase 1 spike)
-@ Provides musb_probe_selftest to read DEVCTL/POWER from 0x11200000
-@ via guarded accessor without shell integration.
+﻿// USB0 MUSB fake-MMIO / read-only probe helper (#58 Phase 1 spike)
+// Provides musb_probe_selftest to read DEVCTL/POWER from 0x11200000
+// via guarded accessor without shell integration.
 
 .global musb_probe_selftest
 .text

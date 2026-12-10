@@ -197,6 +197,84 @@ kpd_dispatch_event:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
 
+    // HOME/START (screen 5, #138) keypad path: NEXT/PREV cycle the HOME
+    // tile focus (g_home_focus 0..13), SELECT taps the focused tile,
+    // LONG goes to Diagnostics. Screens 0..4 keep the path below intact.
+    adrp x9, g_ui_screen
+    add x9, x9, :lo12:g_ui_screen
+    ldr w10, [x9]
+    cmp w10, #5
+    b.ne evt_std
+    cmp x0, #KPD_EVT_NEXT
+    b.eq home_next
+    cmp x0, #KPD_EVT_PREV
+    b.eq home_prev
+    cmp x0, #KPD_EVT_SELECT
+    b.eq home_sel
+    cmp x0, #KPD_EVT_LONG
+    b.eq home_long
+    b evt_done
+
+home_next:
+    adrp x9, g_home_focus
+    add x9, x9, :lo12:g_home_focus
+    ldr w0, [x9]
+    add w0, w0, #1
+    cmp w0, #14
+    b.lo home_n_store
+    mov w0, #0
+home_n_store:
+    str w0, [x9]
+    bl home_focus_show
+    mov x0, #KPD_EVT_NEXT
+    b evt_done
+
+home_prev:
+    adrp x9, g_home_focus
+    add x9, x9, :lo12:g_home_focus
+    ldr w0, [x9]
+    cbz w0, home_p_wrap
+    sub w0, w0, #1
+    b home_n_store
+home_p_wrap:
+    mov w0, #13
+    b home_n_store
+
+home_focus_show:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    adrp x9, g_home_focus_set
+    add x9, x9, :lo12:g_home_focus_set
+    mov w10, #1
+    str w10, [x9]
+    bl fb_ui_render
+    ldp x29, x30, [sp], #16
+    ret
+
+home_sel:
+    adrp x9, g_home_focus
+    add x9, x9, :lo12:g_home_focus
+    ldr w10, [x9]
+    adr x11, ui_home_boxes
+    lsl x10, x10, #4
+    add x11, x11, x10
+    ldr w0, [x11, #0]
+    ldr w12, [x11, #8]
+    add w0, w0, w12, lsr #1          // tile centre x
+    ldr w1, [x11, #4]
+    ldr w12, [x11, #12]
+    add w1, w1, w12, lsr #1          // tile centre y
+    bl ui_tap
+    mov x0, #KPD_EVT_SELECT
+    b evt_done
+
+home_long:
+    mov w0, #0                       // LONG on HOME -> Diagnostics (#138)
+    bl ui_set_screen
+    mov x0, #KPD_EVT_LONG
+    b evt_done
+
+evt_std:
     cmp x0, #KPD_EVT_NEXT
     b.eq evt_next
     cmp x0, #KPD_EVT_PREV
