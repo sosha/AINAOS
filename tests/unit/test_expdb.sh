@@ -129,9 +129,12 @@ kill "$qpid" 2>/dev/null || true
 wait "$qpid" 2>/dev/null || true
 
 # --- In-guest assertions ------------------------------------------------------
-grep -qF "expdb: valid=1 base=173312 seq=2 slot=1 records=0 written=1 werr=0 dropped=0" "$log" \
+# Boot now logs two stage records unconditionally (boot/start.S #108):
+# on bare QEMU the stub base is unset so both drop (dropped=2) before
+# the shell sets a real base. That counter survives expdb_init.
+grep -qF "expdb: valid=1 base=173312 seq=2 slot=1 records=0 written=1 werr=0 dropped=2" "$log" \
     && ok "first expdb command: init ok at expdb+8MiB (lba 173312), seq=1 logged" \
-    || bad "first expdb status line mismatch (want valid=1 base=173312 seq=2 slot=1 records=0 written=1)"
+    || bad "first expdb status line mismatch (want valid=1 base=173312 seq=2 slot=1 records=0 written=1 werr=0 dropped=2)"
 grep -qF "expdb: valid=1 base=173312 seq=3 slot=2 records=1 written=1" "$log" \
     && ok "second expdb command: re-scan resumed at seq=2 (persistence), logged seq=2" \
     || bad "second expdb status line mismatch (want seq=3 slot=2 records=1)"

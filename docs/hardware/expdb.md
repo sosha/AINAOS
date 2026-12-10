@@ -100,17 +100,35 @@ MT6795 — same pattern as `gpt`):
 ```
 expdb [base]       init ring, append INFO "expdb shell command"
                    (comp=shell), print:
-                   expdb: valid=1 base=173312 seq=2 slot=1 records=0 written=1 werr=0 dropped=0
+                   expdb: valid=1 base=173312 seq=2 slot=1 records=0 written=1 werr=0 dropped=2
 expdbdump [base]   re-init, print EXPDBREC slot=<d> seq=<d> hex=<1024 hex> per valid record,
                    then expdbdump: records=<d>
 ```
 
-Boot integration: on MT6795, `boot/start.S` calls `expdb_init`
-right after `platform_init` and logs INFO/boot
-`"AINAOS boot: platform_init done"`. `boot/panic.S` attempts a
-PANIC/panic record after the UART banner (no-op until init
-succeeded). Stages before storage init (MMU, GIC, timer) are
-UART-only — there is nowhere persistent to put them yet.
+(`dropped=2` above is the bare-QEMU count: the two boot-stage
+records dropped before the shell set a stub base. On MT6795 with a
+successful boot init it is 0.)
+
+EL0 access (#108): `SYS_EXPDB_LOG` (34) —
+`expdb_log(level=x0, comp=x1, msg=x2)`. Both strings are validated
+byte-wise (`user_range_ok`, caps comp=32/msg=448) before
+`expdb_log_str` dereferences them; the level is clamped to 0..4
+(unknown → INFO). Returns 0 or −errno (`-EFAULT` bad pointer,
+`-ENODEV` ring not initialised). The EL0 shell exposes it as
+`log <text>` (INFO, comp `sh`); bare `log` prints usage.
+
+Boot integration: `boot/start.S` calls `expdb_init`
+unconditionally right after `platform_init` (best-effort on every
+platform) and logs INFO/boot `"AINAOS boot: platform_init done"`,
+then INFO/sched `"AINAOS boot: scheduler initialised"` after
+`sched_init`. On bare QEMU the MMC stub base is unset, the GPT
+probe fails fast, and both records just bump `g_expdb_dropped`
+(UART stays the log channel); in the `expdbelf` test image
+(`-DEXPDB_BOOT_SELFTEST`) the stub base is pre-set so both records
+land in the ring. `boot/panic.S` attempts a PANIC/panic record
+after the UART banner (no-op until init succeeded). Stages before
+storage init (MMU, GIC, timer) are UART-only — there is nowhere
+persistent to put them yet.
 
 ## Host decoder (`tools/expdb_decode.py`)
 
@@ -146,7 +164,7 @@ from the host):
   payloads into a binary file at `slot×512` offsets — this is
   what `tests/unit/test_expdb.sh` does under QEMU.
 
-## Testing (`tests/unit/test_expdb.sh`, part of `make test`)
+## Testing (`tests/unit/test_expdb.sh` + `test_expdb_phase2.sh`, part of `make test`)
 
 QEMU virt has no eMMC, so the test boots with a sparse RAM disk
 image (real 19-entry GPT, `expdb` at LBA 156928) served by
@@ -160,6 +178,22 @@ a flipped message byte is caught by CRC (`--strict` exits 3);
 synthetic wrapped seqs (4097, 4098, 4100) sort correctly with
 gap 4099 reported, other-blocks skipped and a truncated tail
 counted; an empty dump exits 2.
+
+`test_expdb_phase2.sh` covers the other two producers in one boot
+(`make expdbelf`): the stub base is pre-set
+(`-DEXPDB_BOOT_SELFTEST`, no `afs_mount` — with `ainafs.S` absent,
+init's `SYS_AINA_MOUNT` returns `-ENODEV` and the `{sh}` fallback
+spawns), so the unconditional boot path writes seq 1 (boot) and
+seq 2 (sched) with no shell involved; EL0 `log
+phase2-marker-text` appends seq 3 via `SYS_EXPDB_LOG`. The ring
+is read back out of guest RAM with a QEMU monitor `memsave`
+(physical `0x4b4a0000`, 2 MiB) and decoded: all three records
+clean under `--strict`, and a flipped byte in seq 3 is caught by
+CRC while seq 1/2 stay valid. (An earlier draft used the
+FSRAM/INIFS image and hit a real hazard: with `ainafs.S` linked,
+init's mount follows the GPT `cache` partition to a superblock
+read past the RAM-backed stub image and panics — the ENODEV
+short-circuit build avoids it.)
 
 ## On-device verification (pending a flash)
 

@@ -270,6 +270,10 @@ sh_arg_done:
     mov x1, #4
     bl tok_eq
     cbnz x0, sh_do_grep
+    adr x0, cmd_log
+    mov x1, #3
+    bl tok_eq
+    cbnz x0, sh_do_log
     b sh_do_unknown
 
 // tok_eq(x0 = cmd string, x1 = cmd length) -> x0 = 1 if token1 matches.
@@ -2243,6 +2247,36 @@ sh_grep_usage:
     bl u_print
     b sh_prompt
 
+// log <text> (#108): append an INFO record (component "sh") to the
+// persistent expdb ring via SYS_EXPDB_LOG (34). Best-effort: without
+// an expdb partition the kernel returns -ENODEV and we report it.
+sh_do_log:
+    cmp x23, x21
+    b.hs sh_log_usage
+    add x25, x24, x23                // text (NUL-terminated at EOL)
+    mov x0, #3                       // INFO
+    adr x1, str_sh_comp2
+    mov x2, x25
+    mov x8, #34                      // SYS_EXPDB_LOG
+    svc #0
+    cmp x0, #0
+    b.lt sh_log_fail
+    adr x0, msg_log1
+    bl u_print
+    adr x0, msg_ok_tail
+    bl u_print
+    b sh_prompt
+sh_log_fail:
+    mov x2, x0
+    adr x1, str_empty
+    adr x0, msg_logerr
+    bl sh_err_report
+    b sh_prompt
+sh_log_usage:
+    adr x0, msg_log_usage
+    bl u_print
+    b sh_prompt
+
 // sh_ipc_send_req(x1 = magic, x2 = len) -> x0 = SYS_IPC_SEND result.
 // Sends to PID 1 (init). Preserves x21-x28 (x19/x20 locals only).
 sh_ipc_send_req:
@@ -2478,7 +2512,7 @@ msg_crlf:
 msg_backspace:
     .asciz "\010 \010"
 msg_help:
-    .asciz "commands: help echo uptime pid exit reboot poweroff mount ls cat stat rm mkdir write cp mv clock kill df ps edit calc wc grep | < > >>\r\n"
+    .asciz "commands: help echo uptime pid exit reboot poweroff mount ls cat stat rm mkdir write cp mv clock kill df ps edit calc wc grep log | < > >>\r\n"
 msg_uptime1:
     .asciz "uptime: "
 msg_uptime2:
@@ -2545,6 +2579,8 @@ cmd_wc:
     .asciz "wc"
 cmd_grep:
     .asciz "grep"
+cmd_log:
+    .asciz "log"
 str_root:
     .asciz "/"
 msg_mount_ok:
@@ -2675,6 +2711,14 @@ msg_grep_usage:
     .asciz "grep: usage: grep <pattern> (reads stdin)\r\n"
 str_shpipe:
     .asciz "/.shpipe"
+str_sh_comp2:
+    .asciz "sh"
+msg_log1:
+    .asciz "log: "
+msg_logerr:
+    .asciz "log"
+msg_log_usage:
+    .asciz "log: usage: log <text> (to expdb ring)\r\n"
 
 .section .bss
 .balign 8

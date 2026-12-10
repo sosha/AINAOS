@@ -260,6 +260,20 @@ bl timer_init
     // Result ignored: init logs the outcome via SYS_AINA_MOUNT/open.
 #endif
 
+#ifdef EXPDB_BOOT_SELFTEST
+    // expdb boot-log acceptance (#108, make expdbelf): point the QEMU
+    // MMC stub at the harness-loaded GPT disk (0x46000000) so the boot
+    // expdb_init below finds the expdb partition and logs the boot
+    // stages. Deliberately NO afs_mount here (unlike FSRAM_SELFTEST):
+    // ainafs.S is not linked in this image, so init's SYS_AINA_MOUNT
+    // returns -ENODEV cleanly instead of reading a cache-partition
+    // superblock past the end of the RAM-backed stub image.
+    adrp x0, g_mmc_stub_base
+    add x0, x0, :lo12:g_mmc_stub_base
+    movz x1, #0x4600, lsl #16        // 0x46000000
+    str x1, [x0]
+#endif
+
 // Try to load stage-2 from cache partition.
 
 // If it returns, load failed → fall through to built-in payload
@@ -269,19 +283,16 @@ bl timer_init
 // no-MMIO stub preserving the fb_set_mode fake-FB path).
 bl platform_init
 
-#ifdef UART_MT6795
 // Persistent expdb log (#108): locate the ring via GPT and scan it so
 // logging resumes where the last boot stopped, then record this boot
-// stage. Best-effort: on failure expdb_log_str just bumps the dropped
-// counter and UART remains the log channel. QEMU boots skip this (no
-// eMMC); the shell `expdb` command covers the RAM-stub path there.
+// stage. Best-effort on every platform: without a GPT/expdb partition
+// (plain QEMU boots) expdb_init fails fast and expdb_log_str just
+// bumps the dropped counter — UART remains the log channel.
 bl expdb_init
 mov x0, #3                         // EXPDB_LVL_INFO
 adr x1, msg_expdb_boot_comp
 adr x2, msg_expdb_boot
 bl expdb_log_str
-#endif
-
 // ---- LED heartbeat bring-up (Phase 1 "Hello silicon") ----
 // Initialize LED GPIO for visible heartbeat debug output beyond UART.
 bl led_init
@@ -290,6 +301,10 @@ bl led_heartbeat
 // ---- Scheduler bring-up (issue #24) ----
 // Initialize the scheduler (main/idle = task 0).
 bl sched_init
+mov x0, #3                         // EXPDB_LVL_INFO (#108 boot stages)
+adr x1, msg_expdb_sched_comp
+adr x2, msg_expdb_sched
+bl expdb_log_str
 
 #ifdef SMP_BRINGUP
     // SMP bring-up image (issue #25): start the secondaries via PSCI CPU_ON,
@@ -493,6 +508,10 @@ msg_expdb_boot_comp:
 .asciz "boot"
 msg_expdb_boot:
 .asciz "AINAOS boot: platform_init done"
+msg_expdb_sched_comp:
+.asciz "sched"
+msg_expdb_sched:
+.asciz "AINAOS boot: scheduler initialised"
 
 .section .bss
 .align 12

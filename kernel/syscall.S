@@ -80,6 +80,7 @@
 .equ SYS_AINA_READDIR, 31
 .equ SYS_AINA_STATFS,  32
 .equ SYS_TASK_LIST,    33
+.equ SYS_EXPDB_LOG,    34
 
 .equ EPERM,   -1
 .equ ENOENT,  -2
@@ -218,8 +219,74 @@ syscall_dispatch:
     b.eq sys_aina_statfs
     cmp x8, #SYS_TASK_LIST
     b.eq sys_task_list
+    cmp x8, #SYS_EXPDB_LOG
+    b.eq sys_expdb_log
 
     mov x0, #ENOSYS
+    b sys_return
+
+// sys_cstr_ok(x0 = user ptr, x1 = max scan length) -> x0 = 0 if a NUL
+// terminator exists within maxlen validated bytes (or maxlen mapped
+// bytes with no NUL — expdb truncates), else -EFAULT. Byte-wise
+// user_range_ok so a string straddling the user-window end fails
+// cleanly instead of faulting the kernel on a direct load (#52 idiom).
+sys_cstr_ok:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    mov x19, x0                      // ptr
+    mov x20, x1                      // maxlen
+    mov x21, #0                      // i (callee-saved: user_range_ok clobbers x9-x13)
+1:
+    cmp x21, x20
+    b.hs 2f                        // cap reached, all mapped: ok
+    mov x0, x19
+    add x0, x0, x21
+    mov x1, #1
+    bl user_range_ok
+    cbnz x0, 3f                    // preserve -EFAULT in x19 below
+    ldrb w10, [x19, x21]
+    cbz w10, 2f                    // NUL found within mapped bytes
+    add x21, x21, #1
+    b 1b
+2:
+    mov x0, #0
+    b 4f
+3:
+    mov x19, x0                    // -EFAULT from user_range_ok
+    mov x0, x19
+4:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// expdb_log(level=x0, comp=x1, msg=x2) -> 0 / -errno (#108)
+// Best-effort persistent structured log for EL0 callers. Both strings
+// are validated byte-wise up to the record field caps (comp 32, msg
+// 448) before expdb_log_str dereferences them; the level is clamped
+// to the known range 0..4 (decoder level names).
+sys_expdb_log:
+    mov x19, x0                      // level
+    mov x20, x1                      // comp ptr
+    mov x21, x2                      // msg ptr
+    cmp x19, #4
+    b.ls 1f
+    mov x19, #3                      // unknown level -> INFO
+1:
+    mov x0, x20
+    mov x1, #32                    // EXPDB_COMP_MAX
+    bl sys_cstr_ok
+    cbnz x0, sys_return            // -EFAULT
+    mov x0, x21
+    mov x1, #448                   // EXPDB_MSG_MAX
+    bl sys_cstr_ok
+    cbnz x0, sys_return            // -EFAULT
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl expdb_log_str               // 0 ok / -ENODEV if ring not init
     b sys_return
 
 // exit(x0 = exit code) — mark the current task EXITED and yield away.

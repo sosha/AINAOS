@@ -87,6 +87,17 @@ INIT_SYMTAB   := $(BUILD)/symtab.$(PLATFORM).init.S
 INIFS_ELF     := $(BUILD)/ainaos.qemu.initfs.elf
 INIFS_NOSYM   := $(BUILD)/ainaos.qemu.initfs.nosym.elf
 INIFS_SYMTAB  := $(BUILD)/symtab.qemu.initfs.S
+# expdb boot-log acceptance (#108): default QEMU payload (ainafs.S
+# excluded, loop-default init blob so the {sh} fallback spawns) built
+# with -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -DEXPDB_BOOT_SELFTEST. The
+# last define makes start.S point the MMC stub at the harness GPT
+# disk before the unconditional boot expdb_init, so boot-stage records
+# land in the ring; with ainafs.S absent, init's SYS_AINA_MOUNT fails
+# cleanly with -ENODEV (no wild GPT-cache superblock read past the
+# RAM-backed image). tests/unit/test_expdb_phase2.sh drives it.
+EXPDB_ELF     := $(BUILD)/ainaos.qemu.expdb.elf
+EXPDB_NOSYM   := $(BUILD)/ainaos.qemu.expdb.nosym.elf
+EXPDB_SYMTAB  := $(BUILD)/symtab.qemu.expdb.S
 # MMC fault-injection image (#103): QEMU build that links the real
 # hal/mmc_hal.S with -DMMC_SELFTEST (fake MMIO, scripted CRC/timeout/R1
 # errors) instead of the RAM stub. PLATFORM=qemu only.
@@ -134,7 +145,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795 -DPLATFORM_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll kernshell irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself timer-soak log
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll kernshell irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf timer-soak log
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -450,6 +461,23 @@ $(INIFS_ELF): $(AFS_SRCS) $(LDS) $(INIFS_SYMTAB) $(INIT_AINA)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DFSRAM_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS) $(INIFS_SYMTAB)
 
 initfself: $(INIFS_ELF)
+
+# expdb boot-log acceptance (#108): default payload + loop-default
+# init blob with -DEXPDB_BOOT_SELFTEST (stub base set pre-expdb_init,
+# no afs_mount; ainafs.S absent so mount ENODEVs cleanly). The harness
+# GPT disk at 0x46000000 yields boot seq1/2, init falls back to {sh},
+# and the EL0 `log` command appends seq3 via SYS_EXPDB_LOG.
+$(EXPDB_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(INITD_AINA)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -DEXPDB_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(EXPDB_SYMTAB): $(EXPDB_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(EXPDB_NOSYM) --out $@
+
+$(EXPDB_ELF): $(PAYLOAD_SRCS) $(LDS) $(EXPDB_SYMTAB) $(INITD_AINA)
+	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -DEXPDB_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(EXPDB_SYMTAB)
+
+expdbelf: $(EXPDB_ELF)
 
 timer-soak: $(SOAK_ELF)
 	bash tests/soak/timer_soak.sh $(SOAK_ELF)

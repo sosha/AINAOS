@@ -194,7 +194,7 @@ if [ "$banners" -ge 2 ]; then
 else
     bad "expected >= 2 shell banners (respawn), saw $banners"
 fi
-check "commands: help echo uptime pid exit reboot poweroff mount ls cat stat rm mkdir write cp mv clock kill df ps edit calc wc grep | < > >>" "help lists the EL0 commands"
+check "commands: help echo uptime pid exit reboot poweroff mount ls cat stat rm mkdir write cp mv clock kill df ps edit calc wc grep log | < > >>" "help lists the EL0 commands"
 check "mount: aina-fs mounted at /" "mount probes the init-owned FS mount (#35)"
 check_line "service sh" "cat /init.conf prints the FS file (#35)"
 check_re 'stat: /init.conf inode=[0-9]+ size=22 file' "stat reports inode+size of /init.conf (#35)"
