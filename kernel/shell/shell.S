@@ -618,6 +618,12 @@ shell_execute:
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_harness
+    bl str_eq
+    cbnz w0, do_harness_cmd
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
     adr x1, cmd_mmc
     bl str_eq
     cbnz w0, do_mmc
@@ -1042,13 +1048,21 @@ tap_bad:
     bl uart_puts
     b exec_done
 
+// harness — jump straight to the Diagnostics dashboard (screen 0, Phase 3)
+do_harness_cmd:
+    mov w0, #0
+    bl ui_set_screen
+    adr x0, msg_harness_ok
+    bl uart_puts
+    b exec_done
+
 do_screen:
     mov x0, x19
     bl skip_ws
     mov x20, x0
     adr x1, arg_home
     bl str_eq
-    mov w21, #0
+    mov w21, #6                      // Phase 3: home = Lumen HOME (diagnostics = 0)
     cbnz w0, 1f
     mov x0, x20
     adr x1, arg_lock
@@ -1774,7 +1788,8 @@ msg_help:
            "  llm bench [n]     benchmark tok/s, n tokens (default 32)\r\n" \
            "  cap [id]          list or invoke capability registry\r\n" \
            "  tap <x> <y>       simulate touch hit-test on UI\r\n" \
-           "  screen <mode>     home(=diagnostics) | start | lock | harness | console | demo\r\n" \
+           "  screen <mode>     home | start | diagnostics | lock | harness | console | demo\r\n" \
+           "  harness           jump to Diagnostics dashboard (screen 0)\r\n" \
            "  drawer <tab>      core | capture | tools | system\r\n" \
            "  focus <0..11>     move WP7 tile focus ring\r\n" \
            "  kpd [m [ms]]      MT6795 keypad status or debounced test\r\n" \
@@ -1812,6 +1827,7 @@ cmd_drawer:   .asciz "drawer"
 cmd_focus:    .asciz "focus"
 cmd_kpd:      .asciz "kpd"
 cmd_touch:    .asciz "touch"
+cmd_harness:  .asciz "harness"
 cmd_i2c:      .asciz "i2c"
 cmd_mmc:      .asciz "mmc"
 cmd_gpt:      .asciz "gpt"
@@ -1871,6 +1887,7 @@ msg_drawer_ok: .asciz "drawer: "
 msg_focus_ok:  .asciz "focus: updated\r\n"
 msg_kpd_evt:   .asciz "kpd: evt="
 msg_tp_xy:     .asciz "touch: xy="
+msg_harness_ok:.asciz "harness: diagnostics\r\n"
 msg_tp_none:   .asciz "touch: none\r\n"
 msg_i2c_usage: .asciz "usage: i2c scan [<bus 0-4>]\r\n"
 msg_comma:     .asciz ","

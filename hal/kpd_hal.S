@@ -203,6 +203,8 @@ kpd_dispatch_event:
     adrp x9, g_ui_screen
     add x9, x9, :lo12:g_ui_screen
     ldr w10, [x9]
+    cmp w10, #6
+    b.eq lumen_evt
     cmp w10, #5
     b.ne evt_std
     cmp x0, #KPD_EVT_NEXT
@@ -270,6 +272,65 @@ home_sel:
 
 home_long:
     mov w0, #0                       // LONG on HOME -> Diagnostics (#138)
+    bl ui_set_screen
+    mov x0, #KPD_EVT_LONG
+    b evt_done
+
+// Lumen HOME (screen 6, Phase 3): NEXT/PREV cycle tile focus 0..14,
+// SELECT taps the focused tile, LONG goes to Diagnostics.
+lumen_evt:
+    cmp x0, #KPD_EVT_NEXT
+    b.eq lumen_next
+    cmp x0, #KPD_EVT_PREV
+    b.eq lumen_prev
+    cmp x0, #KPD_EVT_SELECT
+    b.eq lumen_sel
+    cmp x0, #KPD_EVT_LONG
+    b.eq lumen_long
+    b evt_done
+lumen_next:
+    adrp x9, g_lumen_focus
+    add x9, x9, :lo12:g_lumen_focus
+    ldr w0, [x9]
+    add w0, w0, #1
+    cmp w0, #15
+    b.lo lumen_n_store
+    mov w0, #0
+lumen_n_store:
+    str w0, [x9]
+    adrp x9, g_lumen_focus_set
+    add x9, x9, :lo12:g_lumen_focus_set
+    mov w10, #1
+    str w10, [x9]
+    bl fb_ui_render
+    mov x0, #KPD_EVT_NEXT
+    b evt_done
+lumen_prev:
+    adrp x9, g_lumen_focus
+    add x9, x9, :lo12:g_lumen_focus
+    ldr w0, [x9]
+    cbz w0, lumen_p_wrap
+    sub w0, w0, #1
+    b lumen_n_store
+lumen_p_wrap:
+    mov w0, #14
+    b lumen_n_store
+lumen_sel:
+    adrp x9, g_lumen_focus
+    add x9, x9, :lo12:g_lumen_focus
+    ldr w0, [x9]
+    bl home_tile_box
+    mov x9, x2
+    lsr x9, x9, #1
+    add x0, x0, x9
+    mov x9, x3
+    lsr x9, x9, #1
+    add x1, x1, x9
+    bl ui_tap
+    mov x0, #KPD_EVT_SELECT
+    b evt_done
+lumen_long:
+    mov w0, #0
     bl ui_set_screen
     mov x0, #KPD_EVT_LONG
     b evt_done

@@ -56,7 +56,9 @@ g_con_col:
     .zero 4
 .global g_ui_screen
 g_ui_screen:
-    .zero 4                          // 0=HOME, 1=LOCK, 2=HARNESS, 3=CONSOLE, 4=DEMO (#56)
+    .zero 4                          // 0=HOME/diagnostics, 1=LOCK, 2=HARNESS, 3=CONSOLE, 4=DEMO (#56), 5=START, 6=LUMEN HOME (Phase 3)
+g_lumen_boot_set:
+    .zero 4                          // 1 once boot default (screen 6) applied
 .global g_ui_drawer
 g_ui_drawer:
     .zero 4                          // 0=CORE, 1=CAPTURE, 2=TOOLS, 3=SYSTEM
@@ -678,6 +680,8 @@ icon_snap:
 
 // gui_fb_draw_icon(x0=x, x1=y, x2=icon_id, w3=col) — 2px monochrome geometric icons
 // Preserves x19-x30.
+.global gui_fb_draw_icon
+.type gui_fb_draw_icon, @function
 gui_fb_draw_icon:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
@@ -1151,6 +1155,18 @@ fb_ui_render:
     mov x0, x26
     bl gui_fb_set_base
 
+    // Boot default: Lumen HOME (screen 6) on the first render only (Phase 3).
+    adrp x10, g_lumen_boot_set
+    add x10, x10, :lo12:g_lumen_boot_set
+    ldr w11, [x10]
+    cbnz w11, 1f
+    mov w11, #1
+    str w11, [x10]
+    adrp x10, g_ui_screen
+    add x10, x10, :lo12:g_ui_screen
+    mov w11, #6
+    str w11, [x10]
+1:
     adrp x10, g_ui_screen
     add x10, x10, :lo12:g_ui_screen
     ldr w10, [x10]
@@ -1164,6 +1180,8 @@ fb_ui_render:
     b.eq ui_screen_demo
     cmp w10, #5
     b.eq ui_screen_start
+    cmp w10, #6
+    b.eq ui_screen_home_tramp
 
     // Screen 0: HOME (Metro Panorama + Accordion Drawers)
     LOAD_U32 w0, COL_INK
@@ -2511,6 +2529,12 @@ hs_aina_done:
 hs_blit:
     b ui_blit_backbuf
 
+// Screen 6: Lumen HOME (gui/logic/home_screen.S, Phase 3). Trampoline so the
+// renderer's saved x25 (front) / x26 (back) survive into ui_blit_backbuf.
+ui_screen_home_tramp:
+    bl home_render_lumen
+    b ui_blit_backbuf
+
 // ---- Public UI State & Touch/Hit-Test Controls (#56, #117) -------------
 .global ui_set_screen
 .type ui_set_screen, @function
@@ -2576,6 +2600,8 @@ ui_tap:
     ldr w10, [x9]
     cmp w10, #5
     b.eq tap_start
+    cmp w10, #6
+    b.eq tap_lumen
     cbz w10, tap_home
 
     // On Lock or Harness screen, tapping unlocks / returns Home
@@ -2777,6 +2803,13 @@ tap_set_drawer:
     csel w10, wzr, w0, eq
     str w10, [x9]
     ret
+
+// Screen 6 tap trampoline: coords are in x19/x20 (ui_tap frame).
+tap_lumen:
+    mov x0, x19
+    mov x1, x20
+    bl home_tap
+    b tap_done
 
 // ---- Screen 5 (START/HOME) hit-test (#138) ------------------------------
 // Same grid formula as tap_grid. Tile index 0..13 (0=AINA, 1=All apps,
