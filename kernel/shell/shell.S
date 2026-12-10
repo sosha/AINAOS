@@ -822,12 +822,19 @@ do_panic:
     brk #0                           // synchronous exception -> fault dump
     b exec_done
 
+// PSCI conduit mirrors smp.S/syscall.S: SMC to EL3 on MT6795 (stock
+// DTB method = "smc"), HVC under QEMU (SMC is UNDEFINED without EL3).
+// On success the call never returns; refusal prints the fail line.
 do_reboot:
     adr x0, msg_reboot
     bl uart_puts
     movz x0, #0x0009
     movk x0, #0x8400, lsl #16        // PSCI SYSTEM_RESET
+#ifdef UART_MT6795
+    smc #0
+#else
     hvc #0
+#endif
     adr x0, msg_reboot_fail
     bl uart_puts
     b exec_done
@@ -837,7 +844,11 @@ do_poweroff:
     bl uart_puts
     movz x0, #0x0008
     movk x0, #0x8400, lsl #16        // PSCI SYSTEM_OFF
+#ifdef UART_MT6795
+    smc #0
+#else
     hvc #0
+#endif
     adr x0, msg_poweroff_fail
     bl uart_puts
     b exec_done

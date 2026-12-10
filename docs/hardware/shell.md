@@ -66,7 +66,14 @@ The last 8 commands are kept in a ring; the up/down arrows recall them, and
   verification (#111) — if INTID 123 does not fire on silicon, force
   `make shellpoll` behaviour on hardware until the routing is rechecked.
 - `reboot`/`poweroff` rely on a PSCI implementation; a bare LK payload may
-  ignore them (the shell prints "failed").
+  ignore them (the shell prints "failed"). The conduit is selected at
+  build time like everywhere else (SMC on MT6795 — stock DTB
+  `method = "smc"`; HVC under QEMU): `kernel/shell/shell.S`
+  do_reboot/do_poweroff, `kernel/syscall.S` SYS_REBOOT/SYS_POWEROFF,
+  `kernel/smp/smp.S` CPU_ON (#48). No PMIC/TOPRGU fallback yet — there
+  is no register map in-tree for it; tracked under #48/#137. QEMU
+  coverage: `tests/unit/test_el1reboot.sh` (EL1 shell) and
+  `test_initreboot.sh` (EL0 → IPC → PID 1 → syscall).
 - IRQs do not preempt the shell; a long-running command is not interruptible.
 
 ## EL0 shell (`user/sh`, #53)
