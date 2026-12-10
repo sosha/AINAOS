@@ -20,6 +20,7 @@ checksums/logits for verifying AArch64 NEON output (issue #67, #68).
 import argparse
 import math
 import os
+import random
 import struct
 import sys
 
@@ -354,12 +355,116 @@ def verify_ref(model):
         )
 
 
+# ---------------------------------------------------------------------------
+# Scale presets (#67): larger deterministic models for kernel bring-up.
+# (dim, ffn, layers, heads, vocab, max_seq). Param counts are int8 weights.
+# 'demo' is the calibrated DIM=32 model the kernel .equ layout targets today;
+# larger presets exercise the generator + Python reference at scale and the
+# blob header the runtime now reads. Running them on-device additionally
+# needs runtime LYR_*/ST_* layout in llm_forward_step (next tranche).
+# ---------------------------------------------------------------------------
+SCALES = {
+    "demo":   (32, 64, 2, 4, 128, 48),
+    "small":  (64, 128, 4, 4, 128, 48),
+    "medium": (128, 256, 6, 8, 128, 48),
+    "large":  (256, 512, 8, 8, 128, 48),
+}
+
+
+def param_count(dim, ffn, layers, vocab):
+    """Count int8 weight params (+ ignore rms/scale vectors, negligible)."""
+    per_layer = 4 * dim * dim + 3 * ffn * dim
+    return layers * per_layer + 2 * vocab * dim
+
+
+def build_scaled_model(dim, ffn, layers, heads, vocab):
+    """Deterministic (seeded) random transformer at arbitrary dims.
+
+    Same dict shape as build_calibrated_model(); weights are small-gauss
+    so the reference forward pass stays finite. NOT calibrated for the
+    demo prompts (argmax tokens are not meaningful) — this validates the
+    math pipeline + blob emission at scale.
+    """
+    rng = random.Random(0xA11A67)
+
+    def rand_mat(rows, cols, sigma=0.05):
+        m = [[rng.gauss(0.0, sigma) for _ in range(cols)] for _ in range(rows)]
+        return zip(*(quantize_q8_row(r) for r in m))
+
+    def rand_vec(n, lo=0.8, hi=1.2):
+        return [rng.uniform(lo, hi) for _ in range(n)]
+
+    tok_q, tok_s = rand_mat(vocab, dim, sigma=0.1)
+    out_layers = []
+    for _ in range(layers):
+        out_layers.append({
+            "rms_att": rand_vec(dim),
+            "wq": tuple(list(x) for x in rand_mat(dim, dim)),
+            "wk": tuple(list(x) for x in rand_mat(dim, dim)),
+            "wv": tuple(list(x) for x in rand_mat(dim, dim)),
+            "wo": tuple(list(x) for x in rand_mat(dim, dim)),
+            "rms_ffn": rand_vec(dim),
+            "w1": tuple(list(x) for x in rand_mat(ffn, dim)),
+            "w2": tuple(list(x) for x in rand_mat(dim, ffn)),
+            "w3": tuple(list(x) for x in rand_mat(ffn, dim)),
+        })
+    wcls_q, wcls_s = rand_mat(vocab, dim, sigma=0.05)
+    return {
+        "tok_q": list(tok_q),
+        "tok_s": list(tok_s),
+        "layers": out_layers,
+        "rms_out": rand_vec(dim),
+        "wcls_q": list(wcls_q),
+        "wcls_s": list(wcls_s),
+    }
+
+
+def set_scale_dims(dim, ffn, layers, heads, vocab, max_seq):
+    """Point the module-level dims (used by forward_step/emit_*) at a scale."""
+    global DIM, FFN_DIM, N_LAYERS, N_HEADS, HEAD_DIM, VOCAB, MAX_SEQ
+    DIM, FFN_DIM, N_LAYERS, N_HEADS = dim, ffn, layers, heads
+    HEAD_DIM = dim // heads
+    VOCAB, MAX_SEQ = vocab, max_seq
+
+
+def verify_scale(model, dim, ffn, layers, heads, vocab, max_seq):
+    """Run the reference forward pass on a scaled model; assert finite logits."""
+    kv_k = [[[0.0] * dim for _ in range(max_seq)] for _ in range(layers)]
+    kv_v = [[[0.0] * dim for _ in range(max_seq)] for _ in range(layers)]
+    prompt = "status\n"
+    logits = None
+    for pos, ch in enumerate(prompt):
+        logits = forward_step(model, kv_k, kv_v, ord(ch), pos)
+    assert len(logits) == vocab, f"logits len {len(logits)} != vocab {vocab}"
+    assert all(math.isfinite(v) for v in logits), "non-finite logit"
+    top = max(range(vocab), key=lambda i: logits[i])
+    n_params = param_count(dim, ffn, layers, vocab)
+    print(f"scale-ok params={n_params} dim={dim} ffn={ffn} layers={layers} "
+          f"heads={heads} vocab={vocab} max_seq={max_seq} "
+          f"top_tok={top} ({chr(top)!r}) max_logit={logits[top]:.4f}")
+    return n_params
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--out", default="user/llm_weights.S")
     p.add_argument("--bin", help="Write raw external AINA-FS weight blob")
-    p.add_argument("--verify", action="store_true")
+    p.add_argument("--verify", action="store_true",
+                   help="Python reference forward pass (demo model)")
+    p.add_argument("--scale", choices=sorted(SCALES),
+                   help="Build a scaled model preset instead of the demo model")
     args = p.parse_args()
+
+    if args.scale and args.scale != "demo":
+        dim, ffn, layers, heads, vocab, max_seq = SCALES[args.scale]
+        set_scale_dims(dim, ffn, layers, heads, vocab, max_seq)
+        model = build_scaled_model(dim, ffn, layers, heads, vocab)
+        verify_scale(model, dim, ffn, layers, heads, vocab, max_seq)
+        if args.bin:
+            emit_bin(model, args.bin)
+        else:
+            emit_asm(model, args.out)
+        return
 
     model = build_calibrated_model()
     if args.verify:

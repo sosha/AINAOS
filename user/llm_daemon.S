@@ -105,22 +105,26 @@ daemon_loop:
     svc #0
     mov x21, x0                      // x21 = t0 (ns)
 
-    // Use external SHM weights at x20+1MB if valid header ("AINA" + matching dims), else embedded
+    // Use external SHM weights at x20+1MB if the header says "AINA" (0x41494E41),
+    // else embedded weights. Dims are read from the header at runtime (no more
+    // hard-coded 32/2/128 checks) so scaled models can load via the SHM path.
     add x22, x20, #SHM_EXT_OFF
-    ldr w9,  [x22, #0x18]
+    ldr w9,  [x22, #0x18]            // magic @ 0x18
     movz w10, #0x4E41
     movk w10, #0x4149, lsl #16       // "AINA"
     cmp w9, w10
     b.ne use_emb_weights
-    ldr w9, [x22, #0x00]             // dim == 32
-    cmp w9, #32
-    b.ne use_emb_weights
-    ldr w9, [x22, #0x08]             // layers == 2
-    cmp w9, #2
-    b.ne use_emb_weights
-    ldr w9, [x22, #0x10]             // vocab == 128
-    cmp w9, #128
-    b.ne use_emb_weights
+    // sanity: DIM/FFN/LAYERS/HEADS/VOCAB/MAX_SEQ all non-zero (header is built by gen_tiny_llm.py)
+    ldr w9,  [x22, #0x00]            // DIM
+    cbz w9, use_emb_weights
+    ldr w9,  [x22, #0x04]            // FFN
+    cbz w9, use_emb_weights
+    ldr w9,  [x22, #0x08]            // LAYERS
+    cbz w9, use_emb_weights
+    ldr w9,  [x22, #0x0C]            // HEADS
+    cbz w9, use_emb_weights
+    ldr w9,  [x22, #0x10]            // VOCAB
+    cbz w9, use_emb_weights
     mov w9, #1
     str w9, [x20, #SHM_SRC]
     b weights_selected
@@ -167,7 +171,7 @@ feed_eos:
     ldr w2, [x20, #SHM_TOPK]
     add x3, x20, #SHM_RNG
     mov x0, x24
-    mov x1, #128
+    ldr w1, [x22, #0x10]             // VOCAB from selected weights header
     bl llm_sample_topk
     mov w26, w0                      // w26 = top_tok
     str w26, [x20, #SHM_LAST_TOK]

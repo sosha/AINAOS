@@ -376,36 +376,66 @@ llm_forward_step:
     mov x19, x0                      // model_hdr
     mov x20, x1                      // state_buf
     and x21, x2, #0x7f               // token_id
-    mov x22, x3                      // pos (0..LLM_MAX_SEQ-1)
+    mov x22, x3                      // pos (0..MAX_SEQ-1)
+
+    // ---- Runtime model dims: spill blob header fields to a stack frame ----
+    // [sp,#0]=DIM [sp,#8]=FFN [sp,#16]=LAYERS [sp,#24]=HEADS [sp,#32]=VOCAB
+    // [sp,#40]=MAX_SEQ. (Replaces the compile-time LLM_* immediates for all
+    // compute geometry; blob tensor offsets LYR_*/ST_* remain .equ for now.)
+    sub sp, sp, #64
+    ldrsw x9, [x19]
+    str x9, [sp]
+    ldrsw x9, [x19, #4]
+    str x9, [sp, #8]
+    ldrsw x9, [x19, #8]
+    str x9, [sp, #16]
+    ldrsw x9, [x19, #12]
+    str x9, [sp, #24]
+    ldrsw x9, [x19, #16]
+    str x9, [sp, #32]
+    ldrsw x9, [x19, #20]
+    str x9, [sp, #40]
 
     // 1. Dequantize token embedding into state.x[0..DIM-1]
     movz x9, #MOD_TOK_Q
     add x9, x19, x9
-    lsl x10, x21, #5                 // token * 32
+    ldr x10, [sp]                    // DIM
+    mul x10, x21, x10                // token * DIM (byte offset)
     add x9, x9, x10
-    movz x10, #MOD_TOK_S
+    // MOD_TOK_S = 32 + VOCAB*DIM (runtime)
+    ldr x10, [sp, #32]               // VOCAB
+    ldr x14, [sp]                    // DIM
+    mul x10, x10, x14                // VOCAB*DIM
+    add x10, x10, #32                // MOD_TOK_S
     add x10, x19, x10
     ldr s0, [x10, x21, lsl #2]       // tok_scale
     add x11, x20, #ST_X
     mov x12, #0
+    ldr x14, [sp]                    // DIM bound
 1:
     ldrsb w13, [x9, x12]
     scvtf s1, w13
     fmul s1, s1, s0
     str s1, [x11, x12, lsl #2]
     add x12, x12, #1
-    cmp x12, #LLM_DIM
+    cmp x12, x14
     b.lo 1b
 
-    // 2. Transformer layers loop (x23 = layer_idx 0..LLM_LAYERS-1)
+    // 2. Transformer layers loop (x23 = layer_idx 0..LAYERS-1)
     mov x23, #0
 layer_loop:
-    cmp x23, #LLM_LAYERS
+    ldr x9, [sp, #16]                // LAYERS
+    cmp x23, x9
     b.hs layers_done
 
     mov x9, #LYR_SIZE
     mul x9, x23, x9
-    movz x10, #MOD_L0_BASE
+    // MOD_L0_BASE = 32 + VOCAB*(DIM+4) (runtime)
+    ldr x10, [sp, #32]               // VOCAB
+    ldr x11, [sp]                    // DIM
+    add x11, x11, #4
+    mul x10, x10, x11
+    add x10, x10, #32
     add x10, x9, x10
     add x24, x19, x10                // x24 = layer weights base
 
@@ -413,13 +443,13 @@ layer_loop:
     add x0, x20, #ST_XB
     add x1, x20, #ST_X
     add x2, x24, #LYR_RMS_ATT
-    mov x3, #LLM_DIM
+    ldr x3, [sp]
     bl llm_rmsnorm
 
     // Quantize xb -> xq (s8 = x_scale)
     add x0, x20, #ST_XQ
     add x1, x20, #ST_XB
-    mov x2, #LLM_DIM
+    ldr x2, [sp]
     bl llm_quantize_q8
     fmov s8, s0
 
@@ -429,15 +459,17 @@ layer_loop:
     add x2, x24, #LYR_WQ_S
     add x3, x20, #ST_XQ
     fmov s0, s8
-    mov x4, #LLM_DIM
-    mov x5, #LLM_DIM
+    ldr x4, [sp]
+    ldr x5, [sp]
     bl llm_gemv_q8
 
     // KV cache destination for (layer, pos): slot = (layer * MAX_SEQ + pos) * (DIM*4)
-    mov x9, #LLM_MAX_SEQ
-    mul x9, x23, x9
-    add x9, x9, x22
-    lsl x25, x9, #7                  // byte offset (* 128)
+    ldr x9, [sp, #40]                // MAX_SEQ
+    mul x9, x23, x9                  // layer * MAX_SEQ
+    add x9, x9, x22                  // + pos
+    ldr x10, [sp]                    // DIM
+    mul x25, x9, x10                 // slot * DIM
+    lsl x25, x25, #2                 // slot * DIM * 4 (byte offset)
 
     // K -> kv_k[layer, pos]
     movz x9, #ST_KV_K
@@ -447,8 +479,8 @@ layer_loop:
     add x2, x24, #LYR_WK_S
     add x3, x20, #ST_XQ
     fmov s0, s8
-    mov x4, #LLM_DIM
-    mov x5, #LLM_DIM
+    ldr x4, [sp]
+    ldr x5, [sp]
     bl llm_gemv_q8
 
     // V -> kv_v[layer, pos]
@@ -459,24 +491,43 @@ layer_loop:
     add x2, x24, #LYR_WV_S
     add x3, x20, #ST_XQ
     fmov s0, s8
-    mov x4, #LLM_DIM
-    mov x5, #LLM_DIM
+    ldr x4, [sp]
+    ldr x5, [sp]
     bl llm_gemv_q8
 
-    // Multi-head causal attention (x26 = head 0..LLM_HEADS-1)
+    // Multi-head causal attention (x26 = head 0..HEADS-1)
+    // HEAD_DIM = DIM / HEADS; attn_scale = 1/sqrt(HEAD_DIM)
+    ldr x9, [sp]                     // DIM
+    ldr x10, [sp, #24]               // HEADS
+    udiv x9, x9, x10                 // x9 = HEAD_DIM
+    cmp x9, #16
+    b.eq 10f
     movz w9, #0x04F3
     movk w9, #0x3EB5, lsl #16        // 1/sqrt(8) = 0.35355339f
+    b 11f
+10:
+    movz w9, #0x0000
+    movk w9, #0x3E80, lsl #16        // 1/sqrt(16) = 0.25f
+11:
     fmov s9, w9                      // s9 = attn_scale
 
-    mov x9, #LLM_MAX_SEQ
-    mul x9, x23, x9
-    lsl x25, x9, #7                  // base byte offset of layer KV in st.kv_k/v
+    ldr x9, [sp, #40]                // MAX_SEQ
+    mul x9, x23, x9                  // layer * MAX_SEQ
+    ldr x10, [sp]                    // DIM
+    mul x25, x9, x10                 // layer*MAX_SEQ*DIM
+    lsl x25, x25, #2                 // base byte offset of layer KV in st.kv_k/v
 
     mov x26, #0
 head_loop:
-    cmp x26, #LLM_HEADS
+    ldr x9, [sp, #24]                // HEADS
+    cmp x26, x9
     b.hs heads_done
-    lsl x27, x26, #5                 // head_byte_off = head * 8 * 4 = head * 32
+    // head_byte_off = head * HEAD_DIM * 4
+    ldr x9, [sp]                     // DIM
+    ldr x10, [sp, #24]               // HEADS
+    udiv x9, x9, x10                 // HEAD_DIM
+    mul x27, x26, x9
+    lsl x27, x27, #2                 // head * HEAD_DIM * 4 (byte offset)
 
     // Compute scores[0..pos]
     mov x28, #0                      // t = 0..pos
@@ -489,7 +540,11 @@ score_t_loop:
     movz x10, #ST_KV_K
     add x10, x20, x10
     add x10, x10, x25
-    add x10, x10, x28, lsl #7
+    // t offset = t * (DIM*4) bytes (runtime)
+    ldr x11, [sp]                    // DIM
+    mul x11, x28, x11
+    lsl x11, x11, #2
+    add x10, x10, x11
     add x10, x10, x27                // kh[t]
 
     eor v0.16b, v0.16b, v0.16b
@@ -528,7 +583,11 @@ agg_t_loop:
     movz x10, #ST_KV_V
     add x10, x20, x10
     add x10, x10, x25
-    add x10, x10, x28, lsl #7
+    // t offset = t * (DIM*4) bytes (runtime)
+    ldr x11, [sp]                    // DIM
+    mul x11, x28, x11
+    lsl x11, x11, #2
+    add x10, x10, x11
     add x10, x10, x27
     ld1 {v3.4s, v4.4s}, [x10]
     fmla v0.4s, v3.4s, v2.4s
@@ -545,7 +604,7 @@ heads_done:
     // Output proj: xb2 = Wo @ quant(att), x += xb2
     add x0, x20, #ST_XQ
     add x1, x20, #ST_ATT
-    mov x2, #LLM_DIM
+    ldr x2, [sp]
     bl llm_quantize_q8
     fmov s8, s0
 
@@ -555,13 +614,13 @@ heads_done:
     add x2, x24, x9
     add x3, x20, #ST_XQ
     fmov s0, s8
-    mov x4, #LLM_DIM
-    mov x5, #LLM_DIM
+    ldr x4, [sp]
+    ldr x5, [sp]
     bl llm_gemv_q8
 
     add x9, x20, #ST_X
     add x10, x20, #ST_XB2
-    mov x11, #LLM_DIM
+    ldr x11, [sp]
 2:
     ld1 {v0.4s}, [x9]
     ld1 {v1.4s}, [x10], #16
@@ -575,12 +634,12 @@ heads_done:
     add x1, x20, #ST_X
     movz x9, #LYR_RMS_FFN
     add x2, x24, x9
-    mov x3, #LLM_DIM
+    ldr x3, [sp]
     bl llm_rmsnorm
 
     add x0, x20, #ST_XQ
     add x1, x20, #ST_XB
-    mov x2, #LLM_DIM
+    ldr x2, [sp]
     bl llm_quantize_q8
     fmov s8, s0
 
@@ -591,8 +650,8 @@ heads_done:
     add x2, x24, x9
     add x3, x20, #ST_XQ
     fmov s0, s8
-    mov x4, #LLM_FFN
-    mov x5, #LLM_DIM
+    ldr x4, [sp, #8]
+    ldr x5, [sp]
     bl llm_gemv_q8
 
     add x0, x20, #ST_HB2
@@ -602,19 +661,19 @@ heads_done:
     add x2, x24, x9
     add x3, x20, #ST_XQ
     fmov s0, s8
-    mov x4, #LLM_FFN
-    mov x5, #LLM_DIM
+    ldr x4, [sp, #8]
+    ldr x5, [sp]
     bl llm_gemv_q8
 
     add x0, x20, #ST_HB
     add x1, x20, #ST_HB2
-    mov x2, #LLM_FFN
+    ldr x2, [sp, #8]
     bl llm_silu_mul
 
     // Down proj: xb2 = W2(quant(hb)), x += xb2
     add x0, x20, #ST_XQ
     add x1, x20, #ST_HB
-    mov x2, #LLM_FFN
+    ldr x2, [sp, #8]
     bl llm_quantize_q8
     fmov s8, s0
 
@@ -625,13 +684,13 @@ heads_done:
     add x2, x24, x9
     add x3, x20, #ST_XQ
     fmov s0, s8
-    mov x4, #LLM_DIM
-    mov x5, #LLM_FFN
+    ldr x4, [sp]
+    ldr x5, [sp, #8]
     bl llm_gemv_q8
 
     add x9, x20, #ST_X
     add x10, x20, #ST_XB2
-    mov x11, #LLM_DIM
+    ldr x11, [sp]
 3:
     ld1 {v0.4s}, [x9]
     ld1 {v1.4s}, [x10], #16
@@ -647,30 +706,55 @@ layers_done:
     // Final RMSNorm + wcls logits
     add x0, x20, #ST_X
     add x1, x20, #ST_X
-    movz x9, #MOD_RMS_OUT
-    add x2, x19, x9
-    mov x3, #LLM_DIM
+    // MOD_RMS_OUT = MOD_L0_BASE + LAYERS*LYR_SIZE (runtime; LYR_SIZE still .equ)
+    ldr x9, [sp, #32]                // VOCAB
+    ldr x10, [sp]                    // DIM
+    add x10, x10, #4
+    mul x9, x9, x10                  // VOCAB*(DIM+4)
+    add x9, x9, #32                  // MOD_L0_BASE
+    ldr x10, [sp, #16]               // LAYERS
+    mov x11, #LYR_SIZE
+    mul x10, x10, x11                // LAYERS*LYR_SIZE
+    add x9, x9, x10                  // MOD_RMS_OUT
+    add x2, x19, x9                  // &rms_out
+    ldr x3, [sp]                     // DIM
     bl llm_rmsnorm
 
     add x0, x20, #ST_XQ
     add x1, x20, #ST_X
-    mov x2, #LLM_DIM
+    ldr x2, [sp]                     // DIM
     bl llm_quantize_q8
     fmov s8, s0
 
     add x0, x20, #ST_LOGITS
-    movz x9, #MOD_WCLS_Q
-    add x1, x19, x9
-    movz x9, #MOD_WCLS_S
-    add x2, x19, x9
+    // MOD_WCLS_Q = MOD_RMS_OUT + DIM*4; MOD_WCLS_S = MOD_WCLS_Q + VOCAB*DIM
+    ldr x9, [sp, #32]                // VOCAB
+    ldr x10, [sp]                    // DIM
+    ldr x11, [sp]                    // DIM
+    add x11, x11, #4
+    mul x9, x9, x11                  // VOCAB*(DIM+4)
+    add x9, x9, #32                  // MOD_L0_BASE
+    ldr x11, [sp, #16]               // LAYERS
+    mov x12, #LYR_SIZE
+    mul x11, x11, x12                // LAYERS*LYR_SIZE
+    add x9, x9, x11                  // MOD_RMS_OUT
+    lsl x10, x10, #2                 // DIM*4
+    add x9, x9, x10                  // MOD_WCLS_Q
+    add x1, x19, x9                  // &wcls_q
+    ldr x10, [sp, #32]               // VOCAB
+    ldr x11, [sp]                    // DIM
+    mul x10, x10, x11                // VOCAB*DIM
+    add x9, x9, x10                  // MOD_WCLS_S
+    add x2, x19, x9                  // &wcls_s
     add x3, x20, #ST_XQ
     fmov s0, s8
-    mov x4, #LLM_VOCAB
-    mov x5, #LLM_DIM
+    ldr x4, [sp, #32]                // VOCAB (rows)
+    ldr x5, [sp]                     // DIM (cols)
     bl llm_gemv_q8
 
     add x0, x20, #ST_LOGITS
 
+    add sp, sp, #64                  // drop dims spill
     ldp d8, d9, [sp], #16
     ldp x27, x28, [sp], #16
     ldp x25, x26, [sp], #16
