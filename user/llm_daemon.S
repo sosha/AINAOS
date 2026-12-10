@@ -54,9 +54,10 @@ llm_daemon_entry:
     b.lt daemon_exit_err
     mov x19, x0                      // x19 = state_buf VA
 
-    // 2. Map shared IPC/Harness SHM (4 MB at 0x4030000000)
+    // 2. Map shared IPC/Harness SHM (8 MB at 0x4030000000; window allows
+    //    16 MB — 8 MB fits the large preset blob at +1 MB, #67)
     mov x0, #1
-    movz x1, #0x0040, lsl #16
+    movz x1, #0x0080, lsl #16
     mov x8, #SYS_SHM_MAP
     svc #0
     cmp x0, #0

@@ -20,45 +20,34 @@
 .equ LLM_VOCAB,    128
 .equ LLM_MAX_SEQ,  48
 
-// state_buf layout (total 0x7000 = 28 KB inside USER_BIG_VA)
-.equ ST_X,         0x0000
-.equ ST_XB,        0x0100
-.equ ST_XB2,       0x0200
-.equ ST_Q,         0x0300
-.equ ST_ATT,       0x0400
-.equ ST_HB,        0x0500
-.equ ST_HB2,       0x0600
-.equ ST_XQ,        0x0700
-.equ ST_SCORES,    0x0800
-.equ ST_LOGITS,    0x0900
-.equ ST_KV_K,      0x1000            // 2 * 48 * 32 * 4 = 12,288 (0x3000)
-.equ ST_KV_V,      0x4000            // 2 * 48 * 32 * 4 = 12,288 (0x3000)
+// state_buf layout (fixed generous strides; state_buf is a 4 MB slab in the
+// daemon, SYS_SHM_MAP slot 0). Slots are sized for the largest preset
+// (DIM=256, FFN=512, LAYERS=8, MAX_SEQ=48, VOCAB=128): each DIM-float slot
+// holds 256 floats, FFN slots 512 floats, KV slots LAYERS*MAX_SEQ*DIM*4 bytes.
+// Total footprint 0xC3400 (~784 KiB) << 4 MB. KV internal strides
+// (slot*DIM*4) are computed at runtime; only the slot bases are fixed.
+.equ ST_X,         0x0000            // DIM floats   (slot 0x400)
+.equ ST_XB,        0x0400            // DIM floats
+.equ ST_XB2,       0x0800            // DIM floats
+.equ ST_Q,         0x0C00            // DIM floats
+.equ ST_ATT,       0x1000            // DIM floats (HEADS*HEAD_DIM)
+.equ ST_HB,        0x1400            // FFN floats   (slot 0x800)
+.equ ST_HB2,       0x1C00            // FFN floats
+.equ ST_XQ,        0x2400            // DIM int8     (slot 0x400)
+.equ ST_SCORES,    0x2800            // MAX_SEQ floats (slot 0x400)
+.equ ST_LOGITS,    0x2C00            // VOCAB floats (slot 0x800)
+.equ ST_KV_K,      0x3400            // LAYERS*MAX_SEQ*DIM floats (slot 0x60000)
+.equ ST_KV_V,      0x63400           // LAYERS*MAX_SEQ*DIM floats (slot 0x60000)
 
-// Byte offsets from llm_model_blob (exact match to tools/gen_tiny_llm.py)
+// Byte offsets from llm_model_blob (exact match to tools/gen_tiny_llm.py).
+// MOD_TOK_S/MOD_L0_BASE/MOD_RMS_OUT/MOD_WCLS_* and all per-layer LYR_*
+// offsets are now computed at runtime in llm_forward_step (spilled to the
+// stack frame); only the fixed header size, token-table base and the
+// zero-offset rms_att remain compile-time. (The DIM=32 values were:
+// TOK_S=4128, L0_BASE=4640, LYR_SIZE=11648.)
 .equ MOD_HDR_SIZE,    32
 .equ MOD_TOK_Q,       32
-.equ MOD_TOK_S,       (MOD_TOK_Q + LLM_VOCAB * LLM_DIM)             // 4128
-.equ MOD_L0_BASE,     (MOD_TOK_S + LLM_VOCAB * 4)                   // 4640
 .equ LYR_RMS_ATT,     0
-.equ LYR_WQ_Q,        128
-.equ LYR_WQ_S,        1152
-.equ LYR_WK_Q,        1280
-.equ LYR_WK_S,        2304
-.equ LYR_WV_Q,        2432
-.equ LYR_WV_S,        3456
-.equ LYR_WO_Q,        3584
-.equ LYR_WO_S,        4608
-.equ LYR_RMS_FFN,     4736
-.equ LYR_W1_Q,        4864
-.equ LYR_W1_S,        6912
-.equ LYR_W2_Q,        7168
-.equ LYR_W2_S,        9216
-.equ LYR_W3_Q,        9344
-.equ LYR_W3_S,        11392
-.equ LYR_SIZE,        11648
-.equ MOD_RMS_OUT,     (MOD_L0_BASE + LLM_LAYERS * LYR_SIZE)         // 27936
-.equ MOD_WCLS_Q,      (MOD_RMS_OUT + LLM_DIM * 4)                   // 28064
-.equ MOD_WCLS_S,      (MOD_WCLS_Q + LLM_VOCAB * LLM_DIM)            // 32160
 
 .section .llm.code, "ax"
 .align 4
@@ -381,8 +370,10 @@ llm_forward_step:
     // ---- Runtime model dims: spill blob header fields to a stack frame ----
     // [sp,#0]=DIM [sp,#8]=FFN [sp,#16]=LAYERS [sp,#24]=HEADS [sp,#32]=VOCAB
     // [sp,#40]=MAX_SEQ. (Replaces the compile-time LLM_* immediates for all
-    // compute geometry; blob tensor offsets LYR_*/ST_* remain .equ for now.)
-    sub sp, sp, #64
+    // compute geometry.) Per-layer tensor offsets LYR_* are computed below.
+    // [sp,#48..#168] = per-layer tensor offsets (WQ_Q..LYR_SIZE, 16 slots);
+    // [sp,#176] = HEAD_DIM. Frame is 192 bytes (16-byte aligned).
+    sub sp, sp, #192
     ldrsw x9, [x19]
     str x9, [sp]
     ldrsw x9, [x19, #4]
@@ -395,6 +386,55 @@ llm_forward_step:
     str x9, [sp, #32]
     ldrsw x9, [x19, #20]
     str x9, [sp, #40]
+    // HEAD_DIM = DIM / HEADS
+    ldr x9, [sp]
+    ldr x10, [sp, #24]
+    udiv x9, x9, x10
+    str x9, [sp, #176]
+    // Per-layer tensor offsets (cumulative; blob layout in gen_tiny_llm.py
+    // emit_bin: rms_att, wq, wk, wv, wo, rms_ffn, w1, w2, w3). D4/F4/DD/FD
+    // kept in x11/x14/x12/x13; running offset accumulated in x15.
+    ldr x11, [sp]
+    lsl x11, x11, #2                 // x11 = D4 = DIM*4
+    ldr x12, [sp]
+    mul x12, x12, x12                // x12 = DD = DIM*DIM (low 64b; DIM<=4096)
+    ldr x13, [sp, #8]
+    ldr x14, [sp]
+    mul x13, x13, x14                // x13 = FD = FFN*DIM
+    ldr x14, [sp, #8]
+    lsl x14, x14, #2                 // x14 = F4 = FFN*4
+    mov x15, x11                     // acc = D4 (past rms_att)
+    str x15, [sp, #48]               // WQ_Q
+    add x15, x15, x12
+    str x15, [sp, #56]               // WQ_S
+    add x15, x15, x11
+    str x15, [sp, #64]               // WK_Q
+    add x15, x15, x12
+    str x15, [sp, #72]               // WK_S
+    add x15, x15, x11
+    str x15, [sp, #80]               // WV_Q
+    add x15, x15, x12
+    str x15, [sp, #88]               // WV_S
+    add x15, x15, x11
+    str x15, [sp, #96]               // WO_Q
+    add x15, x15, x12
+    str x15, [sp, #104]              // WO_S
+    add x15, x15, x11
+    str x15, [sp, #112]              // RMS_FFN
+    add x15, x15, x11
+    str x15, [sp, #120]              // W1_Q
+    add x15, x15, x13
+    str x15, [sp, #128]              // W1_S
+    add x15, x15, x14
+    str x15, [sp, #136]              // W2_Q
+    add x15, x15, x13
+    str x15, [sp, #144]              // W2_S
+    add x15, x15, x11
+    str x15, [sp, #152]              // W3_Q
+    add x15, x15, x13
+    str x15, [sp, #160]              // W3_S
+    add x15, x15, x14
+    str x15, [sp, #168]              // LYR_SIZE
 
     // 1. Dequantize token embedding into state.x[0..DIM-1]
     movz x9, #MOD_TOK_Q
@@ -428,7 +468,7 @@ layer_loop:
     cmp x23, x9
     b.hs layers_done
 
-    mov x9, #LYR_SIZE
+    ldr x9, [sp, #168]               // LYR_SIZE (runtime)
     mul x9, x23, x9
     // MOD_L0_BASE = 32 + VOCAB*(DIM+4) (runtime)
     ldr x10, [sp, #32]               // VOCAB
@@ -447,7 +487,8 @@ layer_loop:
     bl llm_rmsnorm
 
     // Quantize xb -> xq (s8 = x_scale)
-    add x0, x20, #ST_XQ
+    movz x16, #ST_XQ
+    add x0, x20, x16
     add x1, x20, #ST_XB
     ldr x2, [sp]
     bl llm_quantize_q8
@@ -455,9 +496,12 @@ layer_loop:
 
     // Q = Wq @ xq
     add x0, x20, #ST_Q
-    add x1, x24, #LYR_WQ_Q
-    add x2, x24, #LYR_WQ_S
-    add x3, x20, #ST_XQ
+    ldr x9, [sp, #48]                // LYR_WQ_Q (runtime)
+    add x1, x24, x9
+    ldr x9, [sp, #56]                // LYR_WQ_S (runtime)
+    add x2, x24, x9
+    movz x16, #ST_XQ
+    add x3, x20, x16
     fmov s0, s8
     ldr x4, [sp]
     ldr x5, [sp]
@@ -475,21 +519,28 @@ layer_loop:
     movz x9, #ST_KV_K
     add x9, x20, x9
     add x0, x9, x25
-    add x1, x24, #LYR_WK_Q
-    add x2, x24, #LYR_WK_S
-    add x3, x20, #ST_XQ
+    ldr x9, [sp, #64]                // LYR_WK_Q (runtime)
+    add x1, x24, x9
+    ldr x9, [sp, #72]                // LYR_WK_S (runtime)
+    add x2, x24, x9
+    movz x16, #ST_XQ
+    add x3, x20, x16
     fmov s0, s8
     ldr x4, [sp]
     ldr x5, [sp]
     bl llm_gemv_q8
 
     // V -> kv_v[layer, pos]
-    movz x9, #ST_KV_V
+    movz x9, #0x3400
+    movk x9, #0x6, lsl #16          // ST_KV_V = 0x63400
     add x9, x20, x9
     add x0, x9, x25
-    add x1, x24, #LYR_WV_Q
-    add x2, x24, #LYR_WV_S
-    add x3, x20, #ST_XQ
+    ldr x9, [sp, #80]                // LYR_WV_Q (runtime)
+    add x1, x24, x9
+    ldr x9, [sp, #88]                // LYR_WV_S (runtime)
+    add x2, x24, x9
+    movz x16, #ST_XQ
+    add x3, x20, x16
     fmov s0, s8
     ldr x4, [sp]
     ldr x5, [sp]
@@ -502,12 +553,18 @@ layer_loop:
     udiv x9, x9, x10                 // x9 = HEAD_DIM
     cmp x9, #16
     b.eq 10f
+    cmp x9, #32
+    b.eq 12f
     movz w9, #0x04F3
     movk w9, #0x3EB5, lsl #16        // 1/sqrt(8) = 0.35355339f
     b 11f
 10:
     movz w9, #0x0000
     movk w9, #0x3E80, lsl #16        // 1/sqrt(16) = 0.25f
+    b 11f
+12:
+    movz w9, #0x04F3
+    movk w9, #0x3E35, lsl #16        // 1/sqrt(32) = 0.17677670f
 11:
     fmov s9, w9                      // s9 = attn_scale
 
@@ -548,39 +605,56 @@ score_t_loop:
     add x10, x10, x27                // kh[t]
 
     eor v0.16b, v0.16b, v0.16b
-    ld1 {v1.4s, v2.4s}, [x9]         // 8 floats (HEAD_DIM=8)
-    ld1 {v3.4s, v4.4s}, [x10]
+    // Dot product over HEAD_DIM floats, 4-wide chunks (HEAD_DIM % 4 == 0)
+    ldr x11, [sp, #176]              // HEAD_DIM
+    lsl x11, x11, #2                 // HEAD_DIM*4 (bytes)
+score_chunk:
+    ld1 {v1.4s}, [x9], #16
+    ld1 {v3.4s}, [x10], #16
     fmla v0.4s, v1.4s, v3.4s
-    fmla v0.4s, v2.4s, v4.4s
+    subs x11, x11, #16
+    b.hi score_chunk
     faddp v0.4s, v0.4s, v0.4s
     faddp s0, v0.2s
     fmul s0, s0, s9
 
-    add x11, x20, #ST_SCORES
+    movz x16, #ST_SCORES
+    add x11, x20, x16
     str s0, [x11, x28, lsl #2]
     add x28, x28, #1
     b score_t_loop
 score_t_done:
 
     // Softmax scores[0..pos]
-    add x0, x20, #ST_SCORES
+    movz x16, #ST_SCORES
+    add x0, x20, x16
     add x1, x22, #1
     bl llm_softmax
 
-    // Zero att[head] (8 floats) then accumulate weighted vh[t]
-    add x9, x20, #ST_ATT
-    add x9, x9, x27
+    // Zero att[head] (HEAD_DIM floats), then accumulate weighted vh[t] in
+    // memory, 4 floats per chunk over HEAD_DIM (HEAD_DIM % 4 == 0).
+    movz x16, #ST_ATT
+    add x9, x20, x16
+    add x9, x9, x27                  // x9 = &att[head]
     eor v0.16b, v0.16b, v0.16b
-    eor v1.16b, v1.16b, v1.16b
+    ldr x11, [sp, #176]              // HEAD_DIM
+    lsl x11, x11, #2                 // HEAD_DIM*4 (bytes)
+agg_zero:
+    st1 {v0.4s}, [x9], #16
+    subs x11, x11, #16
+    b.hi agg_zero
+
     mov x28, #0
 agg_t_loop:
     cmp x28, x22
-    b.hi agg_t_done
-    add x11, x20, #ST_SCORES
+    b.hi agg_done
+    movz x16, #ST_SCORES
+    add x11, x20, x16
     ldr s2, [x11, x28, lsl #2]
     dup v2.4s, v2.s[0]
 
-    movz x10, #ST_KV_V
+    movz x10, #0x3400
+    movk x10, #0x6, lsl #16         // ST_KV_V = 0x63400
     add x10, x20, x10
     add x10, x10, x25
     // t offset = t * (DIM*4) bytes (runtime)
@@ -588,31 +662,45 @@ agg_t_loop:
     mul x11, x28, x11
     lsl x11, x11, #2
     add x10, x10, x11
-    add x10, x10, x27
-    ld1 {v3.4s, v4.4s}, [x10]
-    fmla v0.4s, v3.4s, v2.4s
-    fmla v1.4s, v4.4s, v2.4s
+    add x10, x10, x27                // vh[t]
+
+    movz x16, #ST_ATT
+    add x9, x20, x16
+    add x9, x9, x27                  // &att[head]
+    ldr x11, [sp, #176]              // HEAD_DIM
+    lsl x11, x11, #2                 // HEAD_DIM*4 (bytes)
+agg_chunk:
+    ld1 {v3.4s}, [x10], #16
+    ld1 {v4.4s}, [x9], #16
+    fmla v4.4s, v3.4s, v2.4s
+    sub x9, x9, #16
+    st1 {v4.4s}, [x9], #16
+    subs x11, x11, #16
+    b.hi agg_chunk
     add x28, x28, #1
     b agg_t_loop
-agg_t_done:
-    st1 {v0.4s, v1.4s}, [x9]
+agg_done:
 
     add x26, x26, #1
     b head_loop
 heads_done:
 
     // Output proj: xb2 = Wo @ quant(att), x += xb2
-    add x0, x20, #ST_XQ
-    add x1, x20, #ST_ATT
+    movz x16, #ST_XQ
+    add x0, x20, x16
+    movz x16, #ST_ATT
+    add x1, x20, x16
     ldr x2, [sp]
     bl llm_quantize_q8
     fmov s8, s0
 
     add x0, x20, #ST_XB2
-    add x1, x24, #LYR_WO_Q
-    movz x9, #LYR_WO_S
+    ldr x9, [sp, #96]                // LYR_WO_Q (runtime)
+    add x1, x24, x9
+    ldr x9, [sp, #104]               // LYR_WO_S (runtime)
     add x2, x24, x9
-    add x3, x20, #ST_XQ
+    movz x16, #ST_XQ
+    add x3, x20, x16
     fmov s0, s8
     ldr x4, [sp]
     ldr x5, [sp]
@@ -632,57 +720,67 @@ heads_done:
     // FFN RMSNorm + SwiGLU: hb = W1(xb), hb2 = W3(xb), hb = silu(hb) * hb2
     add x0, x20, #ST_XB
     add x1, x20, #ST_X
-    movz x9, #LYR_RMS_FFN
+    ldr x9, [sp, #112]               // LYR_RMS_FFN (runtime)
     add x2, x24, x9
     ldr x3, [sp]
     bl llm_rmsnorm
 
-    add x0, x20, #ST_XQ
+    movz x16, #ST_XQ
+    add x0, x20, x16
     add x1, x20, #ST_XB
     ldr x2, [sp]
     bl llm_quantize_q8
     fmov s8, s0
 
-    add x0, x20, #ST_HB
-    movz x9, #LYR_W1_Q
+    movz x16, #ST_HB
+    add x0, x20, x16
+    ldr x9, [sp, #120]               // LYR_W1_Q (runtime)
     add x1, x24, x9
-    movz x9, #LYR_W1_S
+    ldr x9, [sp, #128]               // LYR_W1_S (runtime)
     add x2, x24, x9
-    add x3, x20, #ST_XQ
+    movz x16, #ST_XQ
+    add x3, x20, x16
     fmov s0, s8
     ldr x4, [sp, #8]
     ldr x5, [sp]
     bl llm_gemv_q8
 
-    add x0, x20, #ST_HB2
-    movz x9, #LYR_W3_Q
+    movz x16, #ST_HB2
+    add x0, x20, x16
+    ldr x9, [sp, #152]               // LYR_W3_Q (runtime)
     add x1, x24, x9
-    movz x9, #LYR_W3_S
+    ldr x9, [sp, #160]               // LYR_W3_S (runtime)
     add x2, x24, x9
-    add x3, x20, #ST_XQ
+    movz x16, #ST_XQ
+    add x3, x20, x16
     fmov s0, s8
     ldr x4, [sp, #8]
     ldr x5, [sp]
     bl llm_gemv_q8
 
-    add x0, x20, #ST_HB
-    add x1, x20, #ST_HB2
+    movz x16, #ST_HB
+    add x0, x20, x16
+    movz x16, #ST_HB2
+    add x1, x20, x16
     ldr x2, [sp, #8]
     bl llm_silu_mul
 
     // Down proj: xb2 = W2(quant(hb)), x += xb2
-    add x0, x20, #ST_XQ
-    add x1, x20, #ST_HB
+    movz x16, #ST_XQ
+    add x0, x20, x16
+    movz x16, #ST_HB
+    add x1, x20, x16
     ldr x2, [sp, #8]
     bl llm_quantize_q8
     fmov s8, s0
 
     add x0, x20, #ST_XB2
-    movz x9, #LYR_W2_Q
+    ldr x9, [sp, #136]               // LYR_W2_Q (runtime)
     add x1, x24, x9
-    movz x9, #LYR_W2_S
+    ldr x9, [sp, #144]               // LYR_W2_S (runtime)
     add x2, x24, x9
-    add x3, x20, #ST_XQ
+    movz x16, #ST_XQ
+    add x3, x20, x16
     fmov s0, s8
     ldr x4, [sp]
     ldr x5, [sp, #8]
@@ -713,20 +811,22 @@ layers_done:
     mul x9, x9, x10                  // VOCAB*(DIM+4)
     add x9, x9, #32                  // MOD_L0_BASE
     ldr x10, [sp, #16]               // LAYERS
-    mov x11, #LYR_SIZE
+    ldr x11, [sp, #168]              // LYR_SIZE (runtime)
     mul x10, x10, x11                // LAYERS*LYR_SIZE
     add x9, x9, x10                  // MOD_RMS_OUT
     add x2, x19, x9                  // &rms_out
     ldr x3, [sp]                     // DIM
     bl llm_rmsnorm
 
-    add x0, x20, #ST_XQ
+    movz x16, #ST_XQ
+    add x0, x20, x16
     add x1, x20, #ST_X
     ldr x2, [sp]                     // DIM
     bl llm_quantize_q8
     fmov s8, s0
 
-    add x0, x20, #ST_LOGITS
+    movz x16, #ST_LOGITS
+    add x0, x20, x16
     // MOD_WCLS_Q = MOD_RMS_OUT + DIM*4; MOD_WCLS_S = MOD_WCLS_Q + VOCAB*DIM
     ldr x9, [sp, #32]                // VOCAB
     ldr x10, [sp]                    // DIM
@@ -735,7 +835,7 @@ layers_done:
     mul x9, x9, x11                  // VOCAB*(DIM+4)
     add x9, x9, #32                  // MOD_L0_BASE
     ldr x11, [sp, #16]               // LAYERS
-    mov x12, #LYR_SIZE
+    ldr x12, [sp, #168]              // LYR_SIZE (runtime)
     mul x11, x11, x12                // LAYERS*LYR_SIZE
     add x9, x9, x11                  // MOD_RMS_OUT
     lsl x10, x10, #2                 // DIM*4
@@ -746,15 +846,17 @@ layers_done:
     mul x10, x10, x11                // VOCAB*DIM
     add x9, x9, x10                  // MOD_WCLS_S
     add x2, x19, x9                  // &wcls_s
-    add x3, x20, #ST_XQ
+    movz x16, #ST_XQ
+    add x3, x20, x16
     fmov s0, s8
     ldr x4, [sp, #32]                // VOCAB (rows)
     ldr x5, [sp]                     // DIM (cols)
     bl llm_gemv_q8
 
-    add x0, x20, #ST_LOGITS
+    movz x16, #ST_LOGITS
+    add x0, x20, x16
 
-    add sp, sp, #64                  // drop dims spill
+    add sp, sp, #192                 // drop dims/offsets spill
     ldp d8, d9, [sp], #16
     ldp x27, x28, [sp], #16
     ldp x25, x26, [sp], #16
