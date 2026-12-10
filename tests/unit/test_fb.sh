@@ -13,6 +13,15 @@ cd "$root"
 echo "== test_fb =="
 fail=0
 
+# Phase 2 geometry: the fake FB mode set by `ui 48000000` is 1440x2560,
+# so peek offsets are computed as y*stride + x*4 with stride = width*4
+# (5760) instead of hard-coded absolute addresses.
+FB_BASE=0x48000000
+FB_WIDTH=1440
+FB_HEIGHT=2560
+FB_STRIDE=$((FB_WIDTH * 4))
+peek_at() { printf 'peek 0x%x' $((FB_BASE + $2 * FB_STRIDE + $1 * 4)); }
+
 make --no-print-directory PLATFORM=qemu kernshell >/dev/null
 
 qemu() {
@@ -69,18 +78,18 @@ send "$log" 3 "ui"                    || true
 send "$log" 3 "ui xyz"                || true
 send "$log" 3 "echo fb-console-probe" || true
 send "$log" 3 "ui 48000000"           || true
-# Verify background ink (#141414 -> 0xFF141414), harness paper (#F3F0E8 -> 0xFFE8F0F3),
-# Orange CORE tile (0xFF2B6AFF), Sky IRQ tile (0xFFFFD47F), Lilac MMU tile (0xFFFFB8C8),
-# Lime eMMC tile (0xFF5EFFDF), and Console Orange header (0xFF2B6AFF).
-send "$log" 3 "peek 0x48000000"       || true
-send "$log" 3 "peek 0x4816db90"       || true
-send "$log" 3 "peek 0x48233040"       || true
-send "$log" 3 "peek 0x48233b30"       || true
-send "$log" 3 "peek 0x4841f2d0"       || true
-send "$log" 3 "peek 0x4841fdc0"       || true
-send "$log" 3 "peek 0x485fd510"       || true
-send "$log" 3 "peek 0x48656e38"       || true
-send "$log" 3 "peek 0x48c86bd0"       || true
+# Verify background ink (#141414 -> 0xFF141414), Harness tile orange (#FF6A2B),
+# Core tile orange, the flat #1E1E1E telemetry tiles (IRQ/Memory/eMMC), the
+# console tile + its PAPER header glyph, and the dark Settings tile (#125).
+send "$log" 3 "$(peek_at 0 0)"       || true
+send "$log" 3 "$(peek_at 20 120)"       || true
+send "$log" 3 "$(peek_at 1000 150)"       || true
+send "$log" 3 "$(peek_at 20 1120)"       || true
+send "$log" 3 "$(peek_at 500 1120)"       || true
+send "$log" 3 "$(peek_at 1000 1120)"       || true
+send "$log" 3 "$(peek_at 900 1990)"       || true
+send "$log" 3 "$(peek_at 34 1570)"       || true
+send "$log" 3 "$(peek_at 500 2280)"       || true
 
 exec 3>&-
 kill "$qpid" 2>/dev/null || true
@@ -100,14 +109,14 @@ expect "ui: fb=0x0000000000000000"       "ui reports null fb before setup"
 expect "bad hex"                         "ui rejects malformed address"
 expect "ui: fb=0x0000000048000000"       "ui rendered Slab-Metro dashboard at 0x48000000"
 expect "peek 0x0000000048000000 = 0xFF141414FF141414" "background ink (#141414)"
-expect "peek 0x000000004816DB90 = 0xFFE8F0F3FFE8F0F3" "harness bar paper (#F3F0E8)"
-expect "peek 0x0000000048233040 = 0xFF2B6AFFFF2B6AFF" "orange CORE tile (#FF6A2B)"
-expect "peek 0x0000000048233B30 = 0xFFFFD47FFFFFD47F" "sky IRQ tile (#7FD4FF)"
-expect "peek 0x000000004841F2D0 = 0xFFFFB8C8FFFFB8C8" "lilac MMU tile (#C8B8FF)"
-expect "peek 0x000000004841FDC0 = 0xFF5EFFDFFF5EFFDF" "lime eMMC tile (#DFFF5E)"
-expect "peek 0x00000000485FD510 = 0xFF2B6AFFFF2B6AFF" "console orange header"
-expect "peek 0x0000000048656E38 = 0xFFE8F0F3FFE8F0F3" "console captured font glyph pixel"
-expect "peek 0x0000000048C86BD0 = 0xFFFFB8C8FFFFB8C8" "bottom Lumen CAPTURE tab (#C8B8FF)"
+expect "peek 0x00000000480A8C50 = 0xFF2B6AFFFF2B6AFF" "orange Harness tile (#FF6A2B)"
+expect "peek 0x00000000480D3EA0 = 0xFF2B6AFFFF2B6AFF" "orange Core tile (#FF6A2B)"
+expect "peek 0x0000000048627050 = 0xFF1E1E1EFF1E1E1E" "dark IRQ tile (#1E1E1E)"
+expect "peek 0x00000000486277D0 = 0xFF1E1E1EFF1E1E1E" "dark Memory tile (#1E1E1E)"
+expect "peek 0x0000000048627FA0 = 0xFF1E1E1EFF1E1E1E" "dark eMMC tile (#1E1E1E)"
+expect "peek 0x0000000048AEF510 = 0xFF1E1E1EFF1E1E1E" "dark Console tile (#1E1E1E)"
+expect "peek 0x000000004889FD88 = 0xFFE8F0F3FFE8F0F3" "console PAPER header glyph pixel"
+expect "peek 0x0000000048C86BD0 = 0xFF1E1E1EFF1E1E1E" "dark Settings tile (#1E1E1E)"
 
 if [ "$fail" -eq 0 ]; then
     echo "RESULT: PASS (Slab-Metro tiles, harness bar, console buffer, RGBA8888 verified)"

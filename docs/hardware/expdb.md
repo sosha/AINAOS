@@ -150,7 +150,7 @@ from the host):
 
 QEMU virt has no eMMC, so the test boots with a sparse RAM disk
 image (real 19-entry GPT, `expdb` at LBA 156928) served by
-`drivers/mmc_stub_qemu.S` (which gained `mmc_write_block` for
+`hal/mmc_stub_qemu.S` (which gained `mmc_write_block` for
 this). It asserts: first `expdb` logs seq 1 at ring base LBA
 173312; a second `expdb` re-scan resumes at seq 2 (the same code
 path a reboot takes — persistence is a property of the on-disk

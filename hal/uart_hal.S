@@ -1,4 +1,4 @@
-// drivers/uart.S - AArch64 polled UART driver.
+// hal/uart_hal.S - AArch64 polled UART driver.
 // Supports two layouts, selected at uart_set_base() time:
 //   - QEMU virt PL011:     base 0x09000000,  is_pl011 = 1
 //   - MT6795 real hardware: UART3 0x11005000 / UART0 0x11002000, is_pl011 = 0

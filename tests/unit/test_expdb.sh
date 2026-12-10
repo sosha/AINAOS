@@ -2,7 +2,7 @@
 # Unit test: persistent expdb log (#108).
 #
 # QEMU virt has no eMMC, so kernel/expdb.S runs against a RAM-resident
-# disk image served by drivers/mmc_stub_qemu.S: a GPT with the real
+# disk image served by hal/mmc_stub_qemu.S: a GPT with the real
 # 19-entry device table (expdb at first_lba=156928, size 20480 blocks)
 # backed by a sparse file large enough to contain the ring at
 # expdb + 8 MiB (4096 records x 512 B).

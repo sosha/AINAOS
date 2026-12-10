@@ -1,6 +1,6 @@
-// drivers/mmc_stub_qemu.S — QEMU-only stand-in for the MSDC0 eMMC driver.
+// hal/mmc_stub_qemu.S — QEMU-only stand-in for the MSDC0 eMMC driver.
 //
-// QEMU virt has no eMMC, so drivers/mmc_mtk.S is excluded from QEMU builds.
+// QEMU virt has no eMMC, so hal/mmc_hal.S is excluded from QEMU builds.
 // This stub lets kernel/gpt.S run under QEMU against a GPT disk image
 // loaded into RAM with QEMU's `-device loader,file=...,addr=...` option
 // (the same trick tests/unit/test_storage.sh uses for Stage-2 blobs).
@@ -24,7 +24,7 @@ g_mmc_stub_base:
     .zero 8
 
 // The stub functions are excluded from MMC_SELFTEST builds: the
-// fault-injection image links the real drivers/mmc_mtk.S (fake MMIO)
+// fault-injection image links the real hal/mmc_hal.S (fake MMIO)
 // instead. The BSS symbol above stays defined because kernel/shell/
 // shell.S references it in every non-MT6795 build.
 #ifndef MMC_SELFTEST

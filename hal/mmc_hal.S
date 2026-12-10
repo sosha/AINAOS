@@ -1,4 +1,4 @@
-// drivers/mmc_mtk.S — eMMC (MSDC0) driver for MT6795.
+// hal/mmc_hal.S — eMMC (MSDC0) driver for MT6795.
 //
 // Register map (MSDC0 base = 0x11230000, 64 KiB; per stock DTB
 // reg=<0x11230000 0x10000>). Source: MT6795 vendor kernel

@@ -126,5 +126,5 @@ selected task's table differs from the current one.
 - `kernel/sched/sched.S` — implementation
 - `kernel/el0.S`, `kernel/syscall.S`, `user/el0test.S` — EL0 path and test
 - `kernel/irq/irq.S` — `sched_wake` call site
-- `drivers/timer.S` — `timer_uptime_ns`, tick
+- `hal/timer_hal.S` — `timer_uptime_ns`, tick
 - `PLAN.md` §3.6, §4 Phase 2 task 5

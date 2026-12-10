@@ -6,7 +6,9 @@ briefly at power-on (LK does not linger on it), then AINAOS boots.
 
 ## Partition format (reverse-engineered from the stock backup)
 
-`logo` is 8 MiB (`mmcblk0p13` on BLU Pure XL). Stock backup:
+`logo` is 8 MiB (`mmcblk0p11` on BLU Pure XL — 8192 KiB in
+`docs/hardware/stock-runtime/partitions.txt`; `mmcblk0p13` is the 10240 KiB
+`expdb`, not the logo). Stock backup:
 `backups/stock-20261130/logo.img`, sha256
 `dbef688215262b8448376b75e92bff59d62f5a22712cb4f96b5a9d1401d9e03f`
 (see `backups/stock-20261130/MANIFEST.sha256`).
@@ -18,8 +20,12 @@ briefly at power-on (LK does not linger on it), then AINAOS boots.
 | 880 | Image 0 zlib stream (86040 bytes on stock), decompresses to 1440x2560 RGBA8888 (14,745,600 bytes) — the normal-boot splash (stock: white BLU wordmark) |
 | +86408 … | Images 1..89, same zlib/RGBA format, concatenated; rest of partition zero |
 
-Pixel order is R,G,B,A in memory, matching the framebuffer tokens used
-by `drivers/fb_ui.S` (RGBA8888 little-endian `0xAABBGGRR`).
+Pixel order in the partition streams is **BGRA8888** (little-endian
+`0xAARRGGBB`, i.e. red and blue swapped relative to the framebuffer). This
+is not the same as the dashboard framebuffer, which is RGBA8888
+(little-endian `0xAABBGGRR`). `tools/make_logo.py` renders in RGBA, then
+`to_logo_bgra()` swaps R/B immediately before zlib compression, so the
+on-screen colours come out as designed (orange stays orange, not blue).
 
 ## Replacement technique (slot-preserving splice)
 
@@ -34,7 +40,7 @@ byte-identical and no size field changes. The tool asserts all of this
 ```sh
 # WSL (Python host tooling only; needs Pillow + Gucina TTFs, see below)
 python3 tools/make_logo.py --stock backups/stock-20261130/logo.img \
-    --out build/logo-ainaos.img --save-render build/logo-ainaos.png
+    --out build/logo-ainaos.img --png build/logo-ainaos.png
 
 adb reboot bootloader          # or Vol-Down+Power from AINAOS
 fastboot flash logo build/logo-ainaos.img
@@ -48,15 +54,19 @@ Restore stock splash (e.g. with stock Android):
 The generated `logo-ainaos.img` is a build artifact — never commit it
 (`make check-no-blobs`); only the generator tool is in the repo.
 
-## Design (current splash)
+## Design (current splash, v3)
 
-Dark ink background (`#141414`, slab-metro COL_INK), orange tile + rule
-accents, and the wordmark from the `BRAND/splash.png` mockup set in
-**Gucina**: "aina" in Gucina Bold and "os" in Gucina Regular on a shared
-baseline. On the dark background the mockup's dark-on-white shading is
-inverted: "aina" carries the darker muted tone (`#C9C5BC`) and "os" the
-slightly lighter paper tone (`#F3F0E8`). Tagline: "Aina Is Not An Os"
-(the AINAOS backronym). Footer: "MT6795 - AARCH64 - EL1".
+Matches the `BRAND/splash.png` mockup set in **Gucina**:
+
+- a large `ø` (Gucina Regular, ~300 px) centred above the wordmark;
+- "aina" in Gucina Bold **PAPER** (`#F3F0E8`) and "os" in Gucina Regular
+  **MUTED** (`#C9C5BC`) on a shared baseline (y = 1360), wordmark right
+  edge at the mockup position;
+- the tagline "aina is not an os" in lowercase, right-aligned to the
+  wordmark's right edge.
+
+Background is flat ink (`#141414`). There is no tile, rule or footer text
+(v2's orange rule and "MT6795 - AARCH64 - EL1" footer were removed in v3).
 
 Gucina is referenced from the per-user Windows font install
 (`%LOCALAPPDATA%\Microsoft\Windows\Fonts\Gucina-{Bold,Regular}.ttf`,
@@ -84,13 +94,16 @@ on the 1440x2560 panel by LK):
 
 `tools/make_logo_charge.py` builds a fully branded partition: it applies
 the slot-0 splice via `make_logo.py`, then replaces slots 1, 2, 3..50,
-84, 85, 86, 88 and 89 with AINAOS-styled frames (ink background, orange
-wave fill / warning circles, brand tile, Gucina captions), each
-zero-padded to its stock slot length. Digit glyphs (51..83) and slot 87
-stay stock until on-device charging tests show how LK composites the
-percentage overlay. Verified host-side: sha256 `7b9724f2...`, all streams
-fit their slots (wave frames ~7 KB vs ~53-95 KB slots), round-trip exact,
-untouched slots byte-identical.
+84, 85, 86, 88 and 89 with AINAOS-styled frames, each zero-padded to its
+stock slot length and R/B-swapped to BGRA. The 856x856 frames now use a
+**pure black** background (`0,0,0,255`) instead of ink: LK centres the
+square on the black panel, so the frame edges are invisible (v1's
+`#141414` square read as a grey box). Orange wave fill and warning
+accents are kept. Digit glyphs (51..83) and slot 87 stay stock until
+on-device charging tests show how LK composites the percentage overlay.
+Verified host-side: sha256 `e873ba14…`, all streams fit their slots
+(wave frames ~7 KB vs ~53-95 KB slots), round-trip exact, untouched
+slots byte-identical.
 
 ```sh
 python3 tools/make_logo_charge.py --stock backups/stock-20261130/logo.img \
@@ -100,14 +113,15 @@ fastboot flash logo build/logo-ainaos-charge.img
 
 ## In-kernel dashboard wordmark
 
-The HOME hero wordmark matches the splash: `aina` in Gucina Bold (COL_MUTED)
-+ `os` in Gucina Regular (COL_PAPER). The kernel is assembly-only, so the
-wordmark is baked host-side to a 380x87 1-bpp bitmap
-(`drivers/fb_wordmark_data.S`, generated by `tools/gen_fb_wordmark.py`
-from the same Gucina TTFs) and blitted by `fb_draw_wordmark`
-(`drivers/fb_font.S`) from the HOME hero position (48,96); the caption
-moved from y=176 to y=200. Regenerate the data file after design changes;
-do not hand-edit it.
+The HOME screen is now a WP7 start-screen tile grid (6 columns, flat
+tiles) with no hero banner, so the baked wordmark is no longer drawn on
+the dashboard — the brand lives in the status strip (`ainaos v0.1`) and
+the LK splash. The bitmap is still available: `aina` in Gucina Bold
+(COL_PAPER) + `os` in Gucina Regular (COL_MUTED), baked host-side to a
+380x87 1-bpp bitmap (`gui/bridge/fb_wordmark_hal.S`, generated by
+`tools/gen_fb_wordmark.py` from the same Gucina TTFs) and blitted by
+`fb_draw_wordmark` (`gui/bridge/fb_font_hal.S`). Regenerate the data file after
+design changes; do not hand-edit it.
 
 ## Hardware verification
 
@@ -122,3 +136,12 @@ do not hand-edit it.
   `make test` + `make PLATFORM=mt6795 test` 31 PASS each). Charge-mode
   logo image (`7b9724f2…`) flashed logo-only (8192 KB OKAY); on-device
   boot-splash sequence and off-mode charging photos pending.
+- 2026-12-10: discovered the logo partition is BGRA, not RGBA — every
+  emitted stream was R/B-swapped, which is why the first charge screen
+  showed a blue bolt and wrong hues (#120). `make_logo.py` and
+  `make_logo_charge.py` now swap on emit; charge frames switched to pure
+  black backgrounds (#122).
+- 2026-12-10: v3 splash (`ø` + swapped wordmark + lowercase right-aligned
+  tagline) generated, sha256 `4aae10e4…`; charge image regenerated with
+  BGRA + black frames, sha256 `e873ba14…`. Flashed boot (Metro tranche 1
+  dashboard, #125) and charge logo; on-device photos pending.

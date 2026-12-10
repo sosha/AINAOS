@@ -87,7 +87,13 @@ irq_handler:
     add x11, x11, #1
     str x11, [x10]
 
-    cmp w9, #30                      // timer PPI 30
+    // Timer PPI via the board table (Phase 2): compare against
+    // g_board_timer_ppi published by board_irq_init, the same runtime
+    // pattern the UART arm below uses with g_uart_irq.
+    adrp x10, g_board_timer_ppi
+    add x10, x10, :lo12:g_board_timer_ppi
+    ldr w10, [x10]
+    cmp w9, w10                      // timer PPI (board table, 30)
     b.ne 2f
     // Re-arm before EOI: the generic timer is level-sensitive, so programming
     // the next compare value drops the line before we signal the GIC.

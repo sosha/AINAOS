@@ -3,7 +3,7 @@
 #
 # Builds the AFS self-test image (make afsselfelf): QEMU build with
 # fs/ainafs/ainafs.S linked in and -DAFS_SELFTEST. boot/start.S points
-# the RAM MMC stub (drivers/mmc_stub_qemu.S) at 0x46000000 and runs
+# the RAM MMC stub (hal/mmc_stub_qemu.S) at 0x46000000 and runs
 # afs_write_selftest(), which mounts a fresh mkfs_aina image, then
 # creates big.bin and exercises direct + single-indirect + double-
 # indirect write allocation, partial overwrite/read-modify-write,

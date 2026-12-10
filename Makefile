@@ -88,7 +88,7 @@ INIFS_ELF     := $(BUILD)/ainaos.qemu.initfs.elf
 INIFS_NOSYM   := $(BUILD)/ainaos.qemu.initfs.nosym.elf
 INIFS_SYMTAB  := $(BUILD)/symtab.qemu.initfs.S
 # MMC fault-injection image (#103): QEMU build that links the real
-# drivers/mmc_mtk.S with -DMMC_SELFTEST (fake MMIO, scripted CRC/timeout/R1
+# hal/mmc_hal.S with -DMMC_SELFTEST (fake MMIO, scripted CRC/timeout/R1
 # errors) instead of the RAM stub. PLATFORM=qemu only.
 MMC_ELF       := $(BUILD)/ainaos.mmcself.elf
 MMC_NOSYM     := $(BUILD)/ainaos.mmcself.nosym.elf
@@ -103,22 +103,25 @@ GEN_SYMTAB   := tools/gen_symtab.py
 MKAINABIN    := tools/mkainabin.py
 LDS     := boot/linker.ld
 
-RUNTIME_DIRS := boot kernel drivers fs user platform
+RUNTIME_DIRS := boot kernel drivers fs user platform gui hal
 PAYLOAD_SRCS := $(shell find $(RUNTIME_DIRS) -type f \( -name '*.S' -o -name '*.s' \) 2>/dev/null)
 
 ifeq ($(PLATFORM),mt6795)
-    # Keep all found files including platform/mt6795/init.S, drivers/mmc_mtk.S, fs/ainafs/ainafs.S
+    # Keep all found files including platform/mt6795/platform_init.S,
+    # platform/mt6795/fb_lk_reuse.S, hal/mmc_hal.S, fs/ainafs/ainafs.S;
+    # the QEMU board file is excluded (exactly one board table per build).
+    PAYLOAD_SRCS := $(filter-out platform/qemu/platform_init.S,$(PAYLOAD_SRCS))
 else
-    # kernel/gpt.S is kept for QEMU: drivers/mmc_stub_qemu.S (UART_QEMU-only)
+    # kernel/gpt.S is kept for QEMU: hal/mmc_stub_qemu.S (UART_QEMU-only)
     # serves it a RAM GPT image so tests/unit/test_gpt.sh can exercise the
     # real parser, including corrupt-CRC rejection.
-    PAYLOAD_SRCS := $(filter-out platform/mt6795/init.S drivers/mmc_mtk.S fs/ainafs/ainafs.S,$(PAYLOAD_SRCS))
+    PAYLOAD_SRCS := $(filter-out platform/mt6795/platform_init.S platform/mt6795/fb_lk_reuse.S hal/mmc_hal.S fs/ainafs/ainafs.S,$(PAYLOAD_SRCS))
 endif
 
 # Ensure start.S (entry point) is linked first so the flat binary starts at _start, not panic
 PAYLOAD_SRCS := boot/start.S $(sort $(filter-out boot/start.S,$(PAYLOAD_SRCS)))
 # MMC fault-injection source list (#103): real driver restored for QEMU.
-MMC_SRCS      := $(filter-out drivers/mmc_mtk.S,$(PAYLOAD_SRCS)) drivers/mmc_mtk.S
+MMC_SRCS      := $(filter-out hal/mmc_hal.S,$(PAYLOAD_SRCS)) hal/mmc_hal.S
 # AFS self-test source list (#34): QEMU payload (ainafs.S filtered out) +
 # fs/ainafs/ainafs.S restored. Keep stub MMC (RAM image), not real driver.
 AFS_SRCS      := $(PAYLOAD_SRCS) fs/ainafs/ainafs.S

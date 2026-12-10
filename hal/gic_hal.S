@@ -1,4 +1,4 @@
-// drivers/gic.S — AArch64 GIC-400 driver for MT6795 and QEMU virt.
+// hal/gic_hal.S — AArch64 GIC-400 driver for MT6795 and QEMU virt.
 //
 // Memory map (from PLAN.md §2.5):
 //   MT6795:  GICD = 0x10221000,  GICC = 0x10222000

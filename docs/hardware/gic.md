@@ -84,7 +84,7 @@ unhandled IDs are acknowledged, counted and EOId without special handling, so
 an unexpected interrupt cannot lock up the kernel.
 `tests/unit/test_irq_spurious.sh` raises SGI 0 (which the dispatcher does not
 handle) and verifies exactly one interrupt is delivered and EOId. All GICD/GICC
-MMIO accesses in `drivers/gic.S` are 32-bit; SPI routing goes through
+MMIO accesses in `hal/gic_hal.S` are 32-bit; SPI routing goes through
 `gic_set_target` (`ITARGETSRn` CPU0) inside `gic_route`.
 
 The handler does not switch tasks (issue #96); see `docs/hardware/scheduler.md`
@@ -93,9 +93,11 @@ and `docs/hardware/timer.md`.
 ## Routing plan
 
 - **Timer PPI 30**: implemented — `timer_init` programs `CNTP_CVAL_EL0` /
-  `CNTP_CTL_EL0` and calls `gic_route(30, 0x40)`.
+  `CNTP_CTL_EL0` and calls `gic_route(g_board_timer_ppi, 0x40)`
+  (30 published by `board_irq_init`).
 - **UART RX**: implemented — `uart_rx_init` configures the PL011/16550 receive
-  interrupt and calls `gic_route(irq, 0x40)` (QEMU SPI 1 → INTID 33; MT6795
+  interrupt and calls `gic_route(irq, 0x40)` (board table via
+  `board_irq_init`: QEMU SPI 1 → INTID 33; MT6795
   UART0 SPI 91 → INTID 123 from the stock DTB `AP_UART0` node, hardware
   verification pending).
 - **IRQ counter**: `g_irq_counter` is incremented on every IRQ; the `irq`
@@ -104,7 +106,7 @@ and `docs/hardware/timer.md`.
 ## References
 
 - `PLAN.md` §2.5 (MMIO map), §4 Phase 2 (GIC task)
-- `drivers/gic.S` — implementation
+- `hal/gic_hal.S` — implementation
 - `kernel/irq/irq.S` — IRQ dispatcher
 - `boot/vectors.S` — vector table (slot 5 = IRQ, SPx)
 - `boot/start.S` — GIC init call

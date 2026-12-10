@@ -9,9 +9,10 @@ default boot image now runs PID 1 init + the EL0 shell service (`user/sh`,
 
 1. UART is initialised and the boot banner is printed.
 2. MMU/caches are enabled.
-3. `uart_rx_init(33)` routes the PL011 RX interrupt (QEMU); on MT6795 it
-   routes UART0 INTID 123 (stock DTB `AP_UART0` SPI 91 + 32) and the shell is
-   created as task 1.
+3. `board_irq_init` publishes the board UART INTID (33 on QEMU PL011;
+   123 on MT6795 from the stock DTB `AP_UART0` SPI 91 + 32 — see
+   `docs/PORTING.md`) and `uart_rx_init` routes it; the shell is created
+   as task 1. (`SHELL_POLLED` passes `0` = disabled instead.)
 4. `task_yield` hands the CPU to the shell; task 0 becomes the idle task.
 
 `make qemu` (default boot: init + EL0 shell) reaches the `sh>` prompt in

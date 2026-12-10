@@ -1,6 +1,6 @@
 # GPT parser (`kernel/gpt.S`)
 
-Reads and validates the primary GPT from eMMC (MSDC0, `drivers/mmc_mtk.S`)
+Reads and validates the primary GPT from eMMC (MSDC0, `hal/mmc_hal.S`)
 and caches the partition entry array for `gpt_find_partition` /
 `gpt_list_partitions`. Sector size is 512 bytes throughout.
 
@@ -54,7 +54,7 @@ part find <name>       print `part: <name> lba=<first_lba>` or `part: err=0x...`
 ```
 
 On QEMU (no eMMC) an optional trailing hex argument selects a RAM
-image base served by `drivers/mmc_stub_qemu.S`, e.g. `gpt 0x46000000`.
+image base served by `hal/mmc_stub_qemu.S`, e.g. `gpt 0x46000000`.
 On MT6795 the argument is ignored and the real MSDC0 driver is used.
 
 ## Testing without hardware (`tests/unit/test_gpt.sh`)
@@ -89,7 +89,7 @@ The parser had never successfully parsed a real GPT. In discovery order:
 5. **Error returns zero-extended.** `mov w0, #ENOENT` reads as a large
    positive in x0; now `mov x0, #ENOENT` (sign-extended).
 6. **Name printing passed the char in w0.** `uart_putc` takes it in w1
-   (`drivers/uart.S`); names printed as one space per character.
+   (`hal/uart_hal.S`); names printed as one space per character.
 
 ## On-device verification (pending a flash)
 

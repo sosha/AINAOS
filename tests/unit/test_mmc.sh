@@ -69,7 +69,7 @@ done
 
 # Legacy unclassified codes must be gone from the driver source.
 for bad in 'mov x0, #-3' 'mov x0, #-10' 'mov x0, #-11' 'mov x0, #-12'; do
-    if grep -qF "$bad" drivers/mmc_mtk.S; then
+    if grep -qF "$bad" hal/mmc_hal.S; then
         echo "  FAIL: legacy generic error code still present: $bad"
         fail=1
     fi

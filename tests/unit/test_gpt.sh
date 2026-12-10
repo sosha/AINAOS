@@ -2,7 +2,7 @@
 # Unit test: GPT parser (#31 acceptance, #104 shell commands).
 #
 # QEMU virt has no eMMC, so kernel/gpt.S runs against a RAM-resident GPT
-# image served by drivers/mmc_stub_qemu.S. Four images are loaded with
+# image served by hal/mmc_stub_qemu.S. Four images are loaded with
 # QEMU's loader device:
 #   0x46000000  good19   - count=19, the exact MT6795 device table
 #                          (from backups/stock-20261130/pgpt.img when

@@ -1,7 +1,7 @@
 // kernel/shell/shell.S — AINAOS interactive shell (issue #26).
 //
 // Runs as a kernel task (task 1). Input arrives through the UART RX ring
-// (drivers/uart.S, issue #22); when the ring is empty the task parks in wfi
+// (hal/uart_hal.S, issue #22); when the ring is empty the task parks in wfi
 // and the timer/UART IRQ wakes it. All output is polled UART TX.
 //
 // Commands: help, echo, history, uptime, tasks, irq, mem, peek, poke, debug,
@@ -1186,7 +1186,7 @@ do_mmc:
 do_gpt:
 #ifndef PLATFORM_MT6795
     // QEMU: optional hex arg = RAM base of the GPT image served by the
-    // MMC stub (drivers/mmc_stub_qemu.S). Ignored on MT6795 silicon.
+    // MMC stub (hal/mmc_stub_qemu.S). Ignored on MT6795 silicon.
     ldrb w0, [x19]
     cbz w0, 1f
     mov x0, x19
@@ -1609,7 +1609,7 @@ msg_help:
            "  tap <x> <y>       simulate touch hit-test on UI\r\n" \
            "  screen <mode>     home | lock | harness | console\r\n" \
            "  drawer <tab>      core | capture | tools | system\r\n" \
-           "  focus <0..5>      move Slab-Metro tile focus ring\r\n" \
+           "  focus <0..11>     move WP7 tile focus ring\r\n" \
            "  kpd [m [ms]]      MT6795 keypad status or debounced test\r\n" \
            "  touch [x y [hi]]  Synaptics I2C2 probe or RMI4 tap decode\r\n" \
            "  mmc               init MSDC0 eMMC and print CID/CSD/capacity\r\n" \

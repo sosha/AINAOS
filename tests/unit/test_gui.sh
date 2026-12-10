@@ -10,6 +10,15 @@ cd "$root"
 echo "== test_gui =="
 fail=0
 
+# Phase 2 geometry: the fake FB mode set by `ui 48000000` is 1440x2560,
+# so peek offsets are computed as y*stride + x*4 with stride = width*4
+# (5760) instead of hard-coded absolute addresses.
+FB_BASE=0x48000000
+FB_WIDTH=1440
+FB_HEIGHT=2560
+FB_STRIDE=$((FB_WIDTH * 4))
+peek_at() { printf 'peek 0x%x' $((FB_BASE + $2 * FB_STRIDE + $1 * 4)); }
+
 make --no-print-directory PLATFORM=qemu kernshell >/dev/null
 
 # ---- 1. Verify EL2 entry drop (#113) under -M virt,virtualization=on ----
@@ -110,23 +119,23 @@ send "debug on"             || true
 send "cap"                  || true
 send "ui 48000000"          || true
 send "screen lock"          || true
-send "peek 0x48000000"      || true
+send "$(peek_at 0 0)"      || true
 send "tap 400 2000"         || true
-send "peek 0x48000000"      || true
-send "tap 300 2300"         || true
-send "peek 0x48233040"      || true
+send "$(peek_at 0 0)"      || true
+send "tap 600 700"          || true
+send "$(peek_at 100 700)"      || true
+send "tap 100 700"          || true
 send "tap 200 450"          || true
-send "tap 300 300"          || true
-send "peek 0x480546c0"      || true
+send "$(peek_at 48 60)"      || true
 send "cap"                  || true
 send "screen home"          || true
 send "drawer core"          || true
 send "focus 0"              || true
-send "peek 0x4815ccd0"      || true
+send "$(peek_at 12 300)"      || true
 send "kpd"                  || true
 send "kpd 1"                || true
 send "kpd 1 650"            || true
-send "peek 0x48d674f0"      || true
+send "$(peek_at 60 2440)"      || true
 send "kpd 1 650"            || true
 send "screen home"          || true
 send "touch"                || true
@@ -159,13 +168,13 @@ expect "screen: lock"                                   "switched to 3-band Lock
 expect "peek 0x0000000048000000 = 0xFF2B6AFFFF2B6AFF"   "Lock Screen Band 1 is orange (#FF6A2B)"
 expect "tap: hit=0"                                     "tap on Lock Screen unlocked back to Home"
 expect "peek 0x0000000048000000 = 0xFF141414FF141414"   "Home Screen background restored to ink (#141414)"
-expect "tap: hit=7"                                     "tap bottom Lumen tab switched to CAPTURE drawer"
-expect "peek 0x0000000048233040 = 0xFFFFB8C8FFFFB8C8"   "CAPTURE drawer card is lilac (#C8B8FF)"
+expect "tap: hit=7"                                     "tapping Camera tile switched to CAPTURE drawer"
+expect "peek 0x00000000483D8790 = 0xFFFFB8C8FFFFB8C8"   "CAPTURE drawer card is lilac (#C8B8FF)"
 expect "CAM:STUB [ACT:CAM.OPEN]"                        "tapping CAPTURE card triggers LLM -> CAM.OPEN"
-expect "tap: hit=1"                                     "tapping Harness bar opens Workspace + queries status"
+expect "tap: hit=1"                                     "tapping Harness tile opens Workspace + queries status"
 expect "peek 0x00000000480546C0 = 0xFF2B6AFFFF2B6AFF"   "Harness Workspace top header is orange (#FF6A2B)"
-expect "CAM.OPEN  [STUB] calls=1"                       "capability call counter incremented by tap/LLM"
-expect "peek 0x000000004815CCD0 = 0xFF5EFFDFFF5EFFDF"   "focus 0 draws lime focus border around Harness bar"
+expect "CAM.OPEN  [STUB] calls=2"                       "capability call counter incremented by tile + card taps"
+expect "peek 0x00000000481A5E30 = 0xFF5EFFDFFF5EFFDF"   "focus 0 draws lime focus border around Harness tile"
 expect "kpd: raw=0x0000000000000000 events=0"           "kpd initial state clean"
 expect "kpd: evt=1"                                     "kpd debounced short press emits NEXT (1)"
 expect "kpd: evt=4"                                     "kpd >=600ms long press emits one-shot LONG (4)"

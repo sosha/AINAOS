@@ -49,7 +49,9 @@ INK = make_logo.INK
 PAPER = make_logo.PAPER
 MUTED = make_logo.MUTED
 ORANGE = make_logo.ORANGE
-FRAME_BG = (20, 20, 20, 255)      # #141414 COL_INK, matches digit-set bg (19)
+# Pure black, not COL_INK: LK centres the 856x856 frame on a black panel,
+# so any non-black frame background shows as a visible square (#122).
+FRAME_BG = (0, 0, 0, 255)
 RING = (70, 70, 70, 255)
 CX, CY, R = S // 2, S // 2, 330   # charge circle geometry (stock: ~92..758 bbox)
 BAND_LEVELS = [0.10, 0.25, 0.55, 0.85]  # wave height, fraction of diameter from bottom
@@ -206,7 +208,7 @@ def build(stock_path, out_path, preview_dir):
         ew, eh = EXPECTED_RAW[idx]
         if img.size != (ew, eh):
             raise SystemExit("slot %d: size %s, want %s" % (idx, img.size, (ew, eh)))
-        raw = img.tobytes()
+        raw = make_logo.to_logo_bgra(img.tobytes())   # LK logo blitter is BGRA (#120)
         comp = zlib.compress(raw, 9)
         a, b = slot_span(idx)
         if len(comp) > b - a:

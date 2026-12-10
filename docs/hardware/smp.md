@@ -142,7 +142,7 @@ It also fails on a data abort, undefined instruction or panic in any run.
 ## References
 
 - `kernel/smp/smp.S` — `smp_init`, `secondary_entry`, console spinlock
-- `kernel/mm/mmu.S` — `mmu_enable` (shared by core 0 and secondaries)
+- `hal/mmu_hal.S` — `mmu_enable` (shared by core 0 and secondaries)
 - `boot/start.S` — `MPIDR_EL1` record and `SMP_BRINGUP` call site
 - `tests/unit/test_smp.sh` — QEMU acceptance test
 - `PLAN.md` §2.5 (phone PSCI node), §3.5 (SMP plan)

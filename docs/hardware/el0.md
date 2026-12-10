@@ -44,7 +44,7 @@ validate user pointers by range.
 
 ### Page tables
 
-`user_space_create(id)` in `kernel/mm/mmu.S` builds, per task, a 4 KB level-1
+`user_space_create(id)` in `hal/mmu_hal.S` builds, per task, a 4 KB level-1
 table and a 4 KB level-2 table:
 
 1. Copy all 512 entries of the kernel level-1 table. This keeps kernel text,
@@ -235,7 +235,7 @@ exception or kernel panic.
 
 - `kernel/el0.S` — SVC/fault entry, EL0 self-test setup
 - `kernel/syscall.S` — ABI, dispatch, pointer validation
-- `kernel/mm/mmu.S` — descriptor encodings, user tables
+- `hal/mmu_hal.S` — descriptor encodings, user tables
 - `kernel/sched/sched.S` — `task_create_user`, `user_trampoline`, `TTBR0` switch
 - `boot/vectors.S` — slots 8/9
 - `user/el0test.S` — the acceptance program

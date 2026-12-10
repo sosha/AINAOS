@@ -207,6 +207,11 @@ movz x1, #0x0801, lsl #16   // 0x08010000 (GICC)
 bl gic_set_base
 bl gic_init
 
+// Board IRQ table (Phase 2): publish g_board_uart_intid + g_board_timer_ppi
+// before timer_init routes the timer PPI through g_board_timer_ppi.
+// The returned UART INTID is consumed again on the shell path below.
+bl board_irq_init
+
 // Record MPIDR_EL1 for CPU affinity. QEMU virt / cortex-a53: aff0 (bottom 8
 // bits) is the logical CPU number, so aff0 = 0 on the boot CPU.
 mrs x0, mpidr_el1
@@ -259,10 +264,12 @@ bl timer_init
 
 // If it returns, load failed → fall through to built-in payload
 
-// Platform-specific init (eMMC, PMIC, etc. on MT6795).
-#ifdef UART_MT6795
+// Platform-specific init (both boards publish their board tables here;
+// MT6795 additionally probes the LK framebuffer and renders, QEMU is a
+// no-MMIO stub preserving the fb_set_mode fake-FB path).
 bl platform_init
 
+#ifdef UART_MT6795
 // Persistent expdb log (#108): locate the ring via GPT and scan it so
 // logging resumes where the last boot stopped, then record this boot
 // stage. Best-effort: on failure expdb_log_str just bumps the dropped
@@ -417,14 +424,13 @@ bl sched_init
     // route it, then run the shell as task 1; task 0 becomes the idle task.
 #ifdef SHELL_POLLED
     // Polled RX test image: uart_getc_nb falls back to the hardware FIFO.
+    // 0 = disabled sentinel, preserved through the board-agnostic path.
     mov x0, #0
-#elif defined(UART_MT6795)
-    // MT6795 UART0 RX IRQ (#111): the boot UART above is UART0 at 0x11002000.
-    // Stock DTB node AP_UART0@0x11002000 has interrupts = <0x00 0x5b 0x08>
-    // (SPI 91 -> GIC INTID 123), so route INTID 123 to CPU0 via gic_route.
-    mov x0, #123
 #else
-    mov x0, #33                      // QEMU virt PL011 SPI 1
+    // Board IRQ table (Phase 2): MT6795 UART0 INTID 123 (stock DTB
+    // AP_UART0 SPI 91 + 32, #111) / QEMU PL011 INTID 33 (SPI 1 + 32),
+    // returned in x0 and stored to g_board_uart_intid by the hook.
+    bl board_irq_init
 #endif
     bl uart_rx_init
 

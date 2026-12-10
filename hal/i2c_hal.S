@@ -1,4 +1,4 @@
-// drivers/i2c_mtk.S — Bounded MT6795 I2C2 driver and Synaptics DSX touch probe (#44, #45).
+// hal/i2c_hal.S — Bounded MT6795 I2C2 driver and Synaptics DSX touch probe (#44, #45).
 //
 // Targets I2C2@0x11009000 (MT6795 mt_i2c.h) and slave 0x20 (synaptics_dsx_i2c).
 // Every MMIO poll loop has a strict iteration bound so hardware bring-up never stalls.

@@ -48,7 +48,9 @@ re-assert for data that arrived before it was enabled.
 
 MT6795 boot uses UART0 (`0x11002000`). Its RX IRQ is **INTID 123**: the stock
 DTB node `AP_UART0@0x11002000` lists `interrupts = <0x00 0x5b 0x08>`
-(SPI 91 + 32). `boot/start.S` passes 123 to `uart_rx_init`, which sets
+(SPI 91 + 32). `board_irq_init` (`platform/mt6795/platform_init.S`)
+publishes 123 to `g_board_uart_intid`; `boot/start.S` passes it to
+`uart_rx_init`, which sets
 `MCR.OUT2`, enables IER data-available, drains any pre-route bytes into the
 ring, and routes the IRQ via `gic_route` (priority + `ITARGETSR` CPU0 +
 enable). On-device delivery is not yet verified; `uart_rx_init(0)` (polled
@@ -94,7 +96,8 @@ FIFO), so an empty ring reports empty.
 `kernel/irq/irq.S` acknowledges the interrupt, increments `g_irq_counter`, then
 dispatches:
 
-- **INTID 30** → re-arm the timer, `timer_tick`, `sched_wake`.
+- **INTID `g_board_timer_ppi`** (30, board table) → re-arm the timer,
+  `timer_tick`, `sched_wake`.
 - **INTID `g_uart_irq`** (33 on QEMU, 123 on MT6795) → `uart_rx_irq`.
 - IDs 1020–1023 (spurious, #111) → ignored: no counter increment, no EOIR.
 - Anything else → counted and EOI'd.

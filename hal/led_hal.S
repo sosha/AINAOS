@@ -1,4 +1,4 @@
-// drivers/led.S - LED heartbeat debug channel (Phase 1 "Hello silicon").
+// hal/led_hal.S - LED heartbeat debug channel (Phase 1 "Hello silicon").
 //
 // The MT6795 LED is driven through the GPIO controller at 0x10005000. That
 // address is not mapped on QEMU virt, so until a platform guard exists this

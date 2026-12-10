@@ -1,4 +1,4 @@
-// drivers/kpd_mtk.S — MT6795 Hardware Keypad driver, software debounce, and UI nav (#46).
+// hal/kpd_hal.S — MT6795 Hardware Keypad driver, software debounce, and UI nav (#46).
 //
 // Targets KP@0x10010000 (KP_STA=0x00, KP_MEM1..5=0x04..0x14, KP_EN=0x24) from
 // MT6795 hal_priv_kpd.h. On QEMU (no KP block), supports deterministic key state

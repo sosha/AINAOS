@@ -1,4 +1,4 @@
-// drivers/timer.S — AArch64 generic timer (CNTFRQ/CNTP) for AINAOS.
+// hal/timer_hal.S — AArch64 generic timer (CNTFRQ/CNTP) for AINAOS (Phase 2, ex hal/timer_hal.S).
 //
 // Generic timer system registers (ARMv8):
 //   CNTFRQ_EL0  : counter frequency in Hz (read)
@@ -8,8 +8,10 @@
 //   CNTP_CTL_EL0 : physical timer control (ENABLE bit = bit 0)
 //   CNTP_VAL_EL0 : physical timer current value (read)
 //
-// The timer interrupt is PPI 30 (physical timer). It is routed through the
-// GIC via gic_route() (GIC driver / drivers/gic.S). The IRQ handler
+// The timer interrupt is PPI 30 (physical timer, architectural). It is
+// routed through the GIC via gic_route() (hal/gic_hal.S) using the INTID
+// published in g_board_timer_ppi by board_irq_init (Phase 2 — no literal
+// at the route site, mirroring the UART g_uart_irq pattern). The IRQ handler
 // (kernel/irq/irq.S) calls timer_rearm() and timer_tick() on each tick.
 //
 // Units (issue #23): udelay() takes MICROseconds, msleep() takes
@@ -64,8 +66,11 @@ timer_start:
     mov x0, #1
     msr cntp_ctl_el0, x0
 
-    // Route PPI 30 (physical timer) through GIC with default priority.
-    mov x0, #30
+    // Route the board timer PPI (physical timer, 30) through the GIC
+    // with default priority; INTID comes from board_irq_init's table.
+    adrp x0, g_board_timer_ppi
+    add x0, x0, :lo12:g_board_timer_ppi
+    ldr w0, [x0]
     mov x1, #0x40
     bl gic_route
 

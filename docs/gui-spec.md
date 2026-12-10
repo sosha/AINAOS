@@ -53,6 +53,34 @@ Logical coordinate system `390×844` scaled to physical `1440×2560` (`S ≈ 3.6
   - Panorama / drawer headings: `800` weight (`24–32 pt`).
   - Tile labels & Harness log: `600` weight (`14–16 pt`), crisp lowercase/sentence case.
 
+### 3.3 Implemented HOME dashboard (WP7 tile grid, #123–#125)
+
+The kernel-side static dashboard (`gui/logic/fb_ui_logic.S`) is a WP7 start screen:
+a 6-column × 10-row grid of flat tiles on `ink`, no chrome and no hero.
+
+- **Grid metrics (physical 1440×2560):** 10 px outer margin, 8 px gutters,
+  238 px column pitch, 240 px row pitch; tiles start at `(10,100)`, so
+  `x(col) = 10 + 238·col`, `y(row) = 100 + 240·row`, `w(n) = 238n − 8`,
+  `h(n) = 240n − 8`.
+- **Status strip (y = 0…84):** `ainaos v0.1` at left; right side carries a
+  phone-style status cluster — crossed-out signal bars for SIM1/SIM2 with
+  carrier labels, crossed-out WiFi, and an unfilled battery outline. These
+  are declarative placeholders (no modem/charger driver yet, #124).
+- **Accent tiles (`orange`, PAPER glyph + label):** Harness (4×2 live tile),
+  Core (2×2), Phone / Camera / Photos (2×2 each).
+- **Telemetry tiles (`#1E1E1E`, PAPER values, MUTED labels, one accent
+  line icon each — sky / lilac / lime):** IRQ, Memory, eMMC (2×2 each).
+- **Console tile (4×2, `#1E1E1E`):** `CONSOLE / BOOT LOG` header plus the
+  newest 10 ring-buffer rows at scale 2; tapping enters the full console.
+- **System tile (2×4 tall, `#1E1E1E`):** uptime (s), timer frequency, IRQ and
+  tick counters, task count and the memory/framebuffer summary.
+- **Shell / Settings tiles (2×2, `#1E1E1E`):** terminal and slider glyphs.
+- **Icons:** 28×28 monochrome glyphs (ids 0–12) drawn at 4× with
+  `fb_draw_icon_scaled`, which snapshots the cell and repaints scale×scale
+  blocks, skipping background pixels — no blurring, flat Metro look.
+- **Drawers:** opening a drawer replaces the right-hand columns with two
+  accent cards plus a full-width last-capability result card (4×2).
+
 ---
 
 ## 4. Screen Layout
@@ -62,12 +90,20 @@ Logical coordinate system `390×844` scaled to physical `1440×2560` (`S ≈ 3.6
    - Top (`orange`): status strip (`ainaos` left, LLM + signal/battery right) + giant `800` Hour numeral bleeding left.
    - Middle (`lilac`): giant `800` Minute numeral bleeding right + live LLM readiness line.
    - Bottom (`lime`, `30 px` top radii): date (`800`), up to 2 compact Metro live notifications, and `"PUSH THIS SLAB UP TO OPEN"` grab bar.
-3. **Home Screen (Metro Panorama + Lumen Accordion Drawers):**
-   - **Status Bar:** clock left; `AINA: READY` + WiFi + Battery right.
-   - **Panorama Header:** oversized `800` title (`ainaos` / date) + hardware/model summary (`MT6795 · 3 GB`).
-   - **Pinned AINA Harness Bar:** full-width `paper` prompt slab (`"Ask AINA or command the phone..."`) opening the **Harness Workspace** (on-screen Slab keyboard with `lime` key flash + UART/physical input, streaming LLM text, and **Action Execution Cards**).
+3. **Home Screen (WP7 start-screen tile grid):**
+   - **Status Bar:** `ainaos v0.1` left; SIM1/SIM2 + WiFi + Battery placeholders right.
+   - **Tile grid:** 6 columns, 2×2 / 4×2 / 2×4 tiles — accent app tiles
+     (Harness, Core, Phone, Camera, Photos), dark telemetry tiles (IRQ,
+     Memory, eMMC), Console (4×2 log), System (2×4 tall) and Shell /
+     Settings.
+   - **Harness tile:** live prompt/reply + tok/s when the LLM shm is live,
+     otherwise the static readiness text; tapping opens the **Harness
+     Workspace** (on-screen Slab keyboard with `lime` key flash +
+     UART/physical input, streaming LLM text, **Action Execution Cards**).
+   - **Drawer cards** (Capture / Tools / System) open over the right-hand
+     columns: two accent cards plus a full-width last-capability result card.
    - **Accordion Drawers (one expanded at a time):**
-     - **AINA / Core (`orange`, default open):** 2-column `ink` **Harness Live Tile** (last prompt/action + tok/s), **Phone** tile, **Shell / Monitor** tile.
+     - **AINA / Core (`orange`, default open):** **Phone** tile, **Shell / Monitor** tile.
      - **Capture (`lilac`):** **Camera** tile, **Photos / Audio** tiles.
      - **Tools (`lime`):** **Notes**, **Clock**, **Calculator**, **Files (AINA-FS)**.
      - **System (`paper`):** **Settings**, **Security / Fingerprint (`fpc1020`)**, **Connectivity (`WiFi MT6630`)**.

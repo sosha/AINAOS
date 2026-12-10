@@ -1,4 +1,4 @@
-// kernel/mm/mmu.S — AArch64 MMU and cache setup (EL1).
+// hal/mmu_hal.S — AArch64 MMU and cache setup (EL1).
 //
 // Implements issue #20 [P2-01]: build page tables, configure MAIR/TCR,
 // enable SCTLR_EL1.M/C/I with TLB invalidation, and provide mmu_dump.

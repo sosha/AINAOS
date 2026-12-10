@@ -15,7 +15,7 @@ Issue #23 [P2-04]. Status: implemented and tested under QEMU.
 
 There is no MMIO in this driver: the generic timer is entirely
 system-register driven. The interrupt itself is the standard **PPI 30**
-(physical timer), routed through the GIC (`drivers/gic.S`).
+(physical timer), routed through the GIC (`hal/gic_hal.S`).
 
 ## Units
 
@@ -34,7 +34,7 @@ requires. This matches the usual Linux naming.
 
 | Function | Signature | Description |
 |---|---|---|
-| `timer_init` | `()` | Read `CNTFRQ_EL0` (default 25 MHz if zero), arm the first compare, enable `CNTP_CTL_EL0`, route PPI 30 |
+| `timer_init` | `()` | Read `CNTFRQ_EL0` (default 25 MHz if zero), arm the first compare, enable `CNTP_CTL_EL0`, route the board timer PPI (`g_board_timer_ppi`, 30) |
 | `timer_rearm` | `()` | Program the next absolute compare value (`CNTP_CVAL_EL0`) |
 | `timer_tick` | `()` | Increment `g_tick_counter` (called from the IRQ handler) |
 | `timer_tick_count` | `() -> x0` | Ticks since boot (100 Hz) |
@@ -111,7 +111,7 @@ the next `task_yield`.
 
 ## References
 
-- `drivers/timer.S` — implementation
+- `hal/timer_hal.S` — implementation
 - `kernel/irq/irq.S` — tick and wake hooks
 - `docs/hardware/gic.md` — PPI 30 routing
 - `PLAN.md` §4 Phase 2, task 4

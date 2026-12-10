@@ -36,21 +36,26 @@ if ! grep -q "AINAOS boot/start.S v0.1" "$log"; then
 fi
 echo "  ok: boot banner received verbatim"
 
-# MT6795 UART0 RX routing (#111): boot must pass INTID 123 (stock DTB
-# AP_UART0 SPI 91 + 32) to uart_rx_init, the 16550 path must assert
-# MCR.OUT2 (offset 0x10) and drain pre-route bytes, and GICD/GICC MMIO
-# must stay 32-bit (no ldr/str xN via the x10 MMIO base register).
+# MT6795 UART0 RX routing (#111, Phase 2 board_irq_init): the board hook
+# must publish INTID 123 (stock DTB AP_UART0 SPI 91 + 32, 0x7b) to
+# g_board_uart_intid and be called from boot/start.S (no 123/33 literal
+# mov in start.S); the 16550 path must assert MCR.OUT2 (offset 0x10) and
+# drain pre-route bytes, and GICD/GICC MMIO must stay 32-bit (no ldr/str
+# xN via the x10 MMIO base register).
 make --no-print-directory PLATFORM=mt6795 build >/dev/null
 if aarch64-linux-gnu-objdump -d build/ainaos.mt6795.elf |
-    grep -B6 'bl.*<uart_rx_init>' | grep -q '#0x7b'; then
-    echo "  ok: mt6795 boot passes INTID 123 (0x7b) to uart_rx_init"
+    sed -n '/<board_irq_init>:/,/^$/p' | grep -q '#0x7b' \
+   && aarch64-linux-gnu-nm build/ainaos.mt6795.elf | grep -q ' g_board_uart_intid' \
+   && grep -q 'bl board_irq_init' boot/start.S \
+   && ! grep -Eq 'mov x0, #(123|33)' boot/start.S; then
+    echo "  ok: mt6795 board_irq_init publishes INTID 123 (0x7b) via g_board_uart_intid"
 else
-    echo "  FAIL: mt6795 boot does not pass 123 to uart_rx_init"
+    echo "  FAIL: mt6795 board_irq_init does not publish 123 to g_board_uart_intid"
     echo "RESULT: FAIL"
     exit 1
 fi
 
-rx16550=$(sed -n '/^rx_init_16550:/,/^rx_init_route:/p' drivers/uart.S)
+rx16550=$(sed -n '/^rx_init_16550:/,/^rx_init_route:/p' hal/uart_hal.S)
 if echo "$rx16550" | grep -q '#0x10' && echo "$rx16550" | grep -q 'bl uart_rx_irq'; then
     echo "  ok: 16550 rx_init sets MCR.OUT2 and drains FIFO before routing"
 else
@@ -59,8 +64,8 @@ else
     exit 1
 fi
 
-if grep -Eq '(ldr|str) x[0-9]+, \[x10' drivers/gic.S; then
-    echo "  FAIL: 64-bit GIC MMIO access via x10 base in drivers/gic.S"
+if grep -Eq '(ldr|str) x[0-9]+, \[x10' hal/gic_hal.S; then
+    echo "  FAIL: 64-bit GIC MMIO access via x10 base in hal/gic_hal.S"
     echo "RESULT: FAIL"
     exit 1
 fi

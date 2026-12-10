@@ -1,0 +1,2413 @@
+// gui/logic/fb_ui_logic.S — Diagnostic console capture & Slab-Metro tile dashboard (#38 / docs/gui-spec.md).
+// Phase 2: logic only. All framebuffer access goes through the gui_fb_*
+// bridge wrappers (gui/bridge/fb_hw_bridge.S); geometry comes from
+// gui_fb_init (fb_info), never from geometry immediates.
+//
+// Captures every character passed to uart_putc into a 28x52 ring buffer (works
+// without a serial cable) and renders the Slab-Metro diagnostic screen through the gui_fb_* bridge
+// using RGBA8888 little-endian (0xAABBGGRR) tokens.
+
+.equ CON_COLS,       52
+.equ CON_ROWS,       28
+.equ CON_ROW_STRIDE, 64              // power-of-2 stride for fast row indexing
+
+// Design tokens from docs/gui-spec.md encoded as little-endian RGBA8888 (0xAABBGGRR):
+.equ COL_INK,        0xFF141414      // #141414
+.equ COL_PAPER,      0xFFE8F0F3      // #F3F0E8
+.equ COL_MUTED,      0xFFBCC5C9      // #C9C5BC
+.equ COL_ORANGE,     0xFF2B6AFF      // #FF6A2B
+.equ COL_LILAC,      0xFFFFB8C8      // #C8B8FF
+.equ COL_LIME,       0xFF5EFFDF      // #DFFF5E
+.equ COL_SKY,        0xFFFFD47F      // #7FD4FF
+.equ COL_CARD,       0xFF1E1E1E      // #1E1E1E
+
+.macro LOAD_U32 reg, val
+    movz \reg, #((\val) >> 16) & 0xFFFF, lsl #16
+    movk \reg, #(\val) & 0xFFFF
+.endm
+
+.section .bss
+.balign 8
+.global g_con_buf
+g_con_buf:
+    .zero (CON_ROWS * CON_ROW_STRIDE)
+.global g_con_head
+g_con_head:
+    .zero 4
+.global g_con_count
+g_con_count:
+    .zero 4
+.global g_con_cur_row
+g_con_cur_row:
+    .zero 4
+.global g_con_col
+g_con_col:
+    .zero 4
+.global g_ui_screen
+g_ui_screen:
+    .zero 4                          // 0=HOME, 1=LOCK, 2=HARNESS
+.global g_ui_drawer
+g_ui_drawer:
+    .zero 4                          // 0=CORE, 1=CAPTURE, 2=TOOLS, 3=SYSTEM
+.global g_ui_focus_p1
+g_ui_focus_p1:
+    .zero 4                          // 0=none, 1..6 = focus index + 1
+.global g_con_row_col
+g_con_row_col:
+    .zero (CON_ROWS * 4)             // per-row RGBA8888 ANSI SGR color (0 = default COL_PAPER)
+.global g_con_cur_fg
+g_con_cur_fg:
+    .zero 4                          // active SGR RGBA8888 color (0 = COL_PAPER)
+.global g_con_esc_st
+g_con_esc_st:
+    .zero 4                          // 0=plain, 1=saw ESC, 2=inside CSI '['
+.global g_con_esc_val
+g_con_esc_val:
+    .zero 4                          // parsed decimal CSI/SGR parameter
+.global g_ui_fb_width
+g_ui_fb_width:
+    .zero 4                          // cached fb_info width (set by fb_ui_render)
+.global g_ui_fb_height
+g_ui_fb_height:
+    .zero 4                          // cached fb_info height
+.global g_ui_fb_stride
+g_ui_fb_stride:
+    .zero 4                          // cached fb_info stride (front == back assert)
+
+.section .text
+.align 4
+
+// con_advance_row — helper macro/internal for fb_console_putc (clobbers x9-x15)
+.type con_newline, @function
+con_newline:
+    adrp x9, g_con_cur_row
+    add x9, x9, :lo12:g_con_cur_row
+    ldr w10, [x9]
+    add w10, w10, #1
+    cmp w10, #CON_ROWS
+    b.lo 1f
+    sub w10, w10, #CON_ROWS
+1:
+    str w10, [x9]
+
+    adrp x11, g_con_col
+    add x11, x11, :lo12:g_con_col
+    str wzr, [x11]
+
+    // Clear new line head byte & apply active SGR color to new row
+    adrp x12, g_con_buf
+    add x12, x12, :lo12:g_con_buf
+    lsl x13, x10, #6
+    strb wzr, [x12, x13]
+
+    adrp x12, g_con_cur_fg
+    add x12, x12, :lo12:g_con_cur_fg
+    ldr w13, [x12]
+    adrp x14, g_con_row_col
+    add x14, x14, :lo12:g_con_row_col
+    str w13, [x14, x10, lsl #2]
+
+    // Update count (max CON_ROWS) & head when full
+    adrp x11, g_con_count
+    add x11, x11, :lo12:g_con_count
+    ldr w12, [x11]
+    cbnz w12, 2f
+    mov w12, #1                      // first newline starts row 1 (count was 0 -> now 2)
+2:
+    cmp w12, #CON_ROWS
+    b.hs 3f
+    add w12, w12, #1
+    str w12, [x11]
+    ret
+3:
+    adrp x11, g_con_head
+    add x11, x11, :lo12:g_con_head
+    ldr w12, [x11]
+    add w12, w12, #1
+    cmp w12, #CON_ROWS
+    b.lo 4f
+    sub w12, w12, #CON_ROWS
+4:
+    str w12, [x11]
+    ret
+
+// fb_console_putc(w0 = ch) — capture character into diagnostic console ring.
+// Handles \r, \n, \b, \t, ANSI \033[K (clear to EOL) and \033[3Xm SGR colors (#42).
+// Strict leaf contract: preserves x1-x8 and x19-x30; clobbers only x0, x9-x15.
+.global fb_console_putc
+.type fb_console_putc, @function
+fb_console_putc:
+    and w0, w0, #0xff
+
+    // Check active ESC / CSI escape parser state
+    adrp x9, g_con_esc_st
+    add x9, x9, :lo12:g_con_esc_st
+    ldr w10, [x9]
+    cbz w10, con_plain
+
+    cmp w10, #1
+    b.ne con_in_csi
+    // Saw 0x1B: '[' starts CSI, anything else cancels
+    cmp w0, #'['
+    b.ne con_esc_reset
+    mov w10, #2
+    str w10, [x9]
+    adrp x11, g_con_esc_val
+    add x11, x11, :lo12:g_con_esc_val
+    str wzr, [x11]
+    ret
+
+con_in_csi:
+    // Digits 0..9 accumulate SGR parameter
+    cmp w0, #'0'
+    b.lo con_csi_check_sep
+    cmp w0, #'9'
+    b.hi con_csi_check_sep
+    adrp x11, g_con_esc_val
+    add x11, x11, :lo12:g_con_esc_val
+    ldr w12, [x11]
+    mov w13, #10
+    mul w12, w12, w13
+    sub w14, w0, #'0'
+    add w12, w12, w14
+    str w12, [x11]
+    ret
+
+con_csi_check_sep:
+    cmp w0, #0x40
+    b.lo con_csi_ignore              // ';', '?' etc. stay in CSI
+    // Final byte (0x40..0x7E) finishes CSI sequence
+    str wzr, [x9]
+    cmp w0, #'K'
+    b.eq con_csi_erase_eol
+    cmp w0, #'m'
+    b.ne con_esc_done
+
+    // Map ANSI SGR code -> Slab-Metro RGBA8888 token (#42)
+    adrp x11, g_con_esc_val
+    add x11, x11, :lo12:g_con_esc_val
+    ldr w12, [x11]
+    mov w13, #0                      // 0 -> COL_PAPER
+    cmp w12, #0
+    b.eq con_set_sgr
+    cmp w12, #37
+    b.eq con_set_sgr
+    cmp w12, #31
+    b.ne 1f
+    LOAD_U32 w13, COL_ORANGE
+    b con_set_sgr
+1:
+    cmp w12, #32
+    b.eq 2f
+    cmp w12, #33
+    b.ne 3f
+2:
+    LOAD_U32 w13, COL_LIME
+    b con_set_sgr
+3:
+    cmp w12, #35
+    b.ne 4f
+    LOAD_U32 w13, COL_LILAC
+    b con_set_sgr
+4:
+    cmp w12, #34
+    b.eq 5f
+    cmp w12, #36
+    b.ne con_esc_done
+5:
+    LOAD_U32 w13, COL_SKY
+con_set_sgr:
+    adrp x10, g_con_cur_fg
+    add x10, x10, :lo12:g_con_cur_fg
+    str w13, [x10]
+    adrp x11, g_con_cur_row
+    add x11, x11, :lo12:g_con_cur_row
+    ldr w12, [x11]
+    adrp x14, g_con_row_col
+    add x14, x14, :lo12:g_con_row_col
+    str w13, [x14, x12, lsl #2]
+con_esc_done:
+    ret
+
+con_csi_erase_eol:
+    adrp x11, g_con_cur_row
+    add x11, x11, :lo12:g_con_cur_row
+    ldr w12, [x11]
+    adrp x13, g_con_col
+    add x13, x13, :lo12:g_con_col
+    ldr w14, [x13]
+    adrp x15, g_con_buf
+    add x15, x15, :lo12:g_con_buf
+    lsl x12, x12, #6
+    add x15, x15, x12
+    strb wzr, [x15, x14]
+    ret
+
+con_csi_ignore:
+    ret
+con_esc_reset:
+    str wzr, [x9]
+    // Fall through cleanly to process plain character
+
+con_plain:
+    cmp w0, #0x1b                    // ESC starts ANSI sequence filter
+    b.ne 10f
+    mov w10, #1
+    str w10, [x9]
+    ret
+10:
+    cmp w0, #0x09                    // '\t' -> replace with spaces
+    b.ne 11f
+    mov w0, #' '
+11:
+    cmp w0, #0x0d                    // '\r'
+    b.ne 1f
+    adrp x9, g_con_col
+    add x9, x9, :lo12:g_con_col
+    str wzr, [x9]
+    ret
+1:
+    cmp w0, #0x0a                    // '\n'
+    b.eq con_newline
+    cmp w0, #0x08                    // '\b'
+    b.ne 2f
+    adrp x9, g_con_col
+    add x9, x9, :lo12:g_con_col
+    ldr w10, [x9]
+    cbz w10, 9f
+    sub w10, w10, #1
+    str w10, [x9]
+    adrp x11, g_con_cur_row
+    add x11, x11, :lo12:g_con_cur_row
+    ldr w12, [x11]
+    adrp x13, g_con_buf
+    add x13, x13, :lo12:g_con_buf
+    lsl x12, x12, #6
+    add x13, x13, x12
+    strb wzr, [x13, x10]
+9:
+    ret
+2:
+    // Ignore other control bytes
+    cmp w0, #0x20
+    b.lo 9b
+    cmp w0, #0x7e
+    b.hi 9b
+
+    // Ensure g_con_count >= 1 on first character
+    adrp x9, g_con_count
+    add x9, x9, :lo12:g_con_count
+    ldr w10, [x9]
+    cbnz w10, 3f
+    mov w10, #1
+    str w10, [x9]
+3:
+    adrp x9, g_con_col
+    add x9, x9, :lo12:g_con_col
+    ldr w10, [x9]
+    cmp w10, #CON_COLS
+    b.lo 4f
+    // Line wrap cleanly
+    stp x0, x30, [sp, #-16]!
+    bl con_newline
+    ldp x0, x30, [sp], #16
+    adrp x9, g_con_col
+    add x9, x9, :lo12:g_con_col
+    ldr w10, [x9]
+4:
+    adrp x11, g_con_cur_row
+    add x11, x11, :lo12:g_con_cur_row
+    ldr w12, [x11]
+    adrp x13, g_con_buf
+    add x13, x13, :lo12:g_con_buf
+    lsl x12, x12, #6
+    add x13, x13, x12
+    strb w0, [x13, x10]
+    add w10, w10, #1
+    strb wzr, [x13, x10]
+    str w10, [x9]
+    ret
+
+// ui_kv_hex(x0 = x, x1 = y, x2 = label, x3 = val, w4 = digits) — draw "LABEL" + hex in COL_INK
+.type ui_kv_hex, @function
+ui_kv_hex:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    mov x19, x0                      // x
+    mov x20, x1                      // y
+    mov x21, x3                      // val
+    mov w22, w4                      // digits
+
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #2
+    bl gui_fb_draw_text
+
+    add x0, x19, #96                 // 6 chars * 16 px
+    mov x1, x20
+    mov x2, x21
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #2
+    mov w6, w22
+    bl gui_fb_draw_hex
+
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// Paper-colour variants for dark Metro cards (#125): same layout as
+// ui_kv_hex/ui_kv_dec, but text/value use COL_PAPER on COL_CARD.
+.type ui_kv_hex_p, @function
+ui_kv_hex_p:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    mov x19, x0
+    mov x20, x1
+    mov x21, x3
+    mov w22, w4
+
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #2
+    bl gui_fb_draw_text
+
+    add x0, x19, #96
+    mov x1, x20
+    mov x2, x21
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #2
+    mov w6, w22
+    bl gui_fb_draw_hex
+
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+.type ui_kv_dec_p, @function
+ui_kv_dec_p:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0
+    mov x20, x1
+    stp x3, xzr, [sp, #-16]!
+
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #2
+    bl gui_fb_draw_text
+
+    ldp x2, xzr, [sp], #16
+    add x0, x19, #96
+    mov x1, x20
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #2
+    bl gui_fb_draw_dec
+
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// ui_kv_dec(x0 = x, x1 = y, x2 = label, x3 = val) — draw "LABEL" + dec in COL_INK
+.type ui_kv_dec, @function
+ui_kv_dec:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0
+    mov x20, x1
+    stp x3, xzr, [sp, #-16]!
+
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #2
+    bl gui_fb_draw_text
+
+    ldp x2, xzr, [sp], #16
+    add x0, x19, #96
+    mov x1, x20
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #2
+    bl gui_fb_draw_dec
+
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// ui_tile_icon(x0=x, x1=y, x2=w, x3=h, w4=fill, w5=icon_id,
+//              w6=icon_col, x7=label) — WP7 tile: fill, centred icon, label.
+ui_tile_icon:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov w23, w4
+    mov w24, w5
+    mov w25, w6
+    mov x26, x7
+
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    mov w4, w23
+    bl gui_fb_draw_rect
+
+    sub x0, x21, #112
+    lsr x0, x0, #1
+    add x0, x0, x19
+    add x1, x20, #50
+    mov x2, x24
+    mov w3, w25
+    mov w4, #4
+    mov w5, w23
+    bl gui_fb_draw_icon_scaled
+
+    add x0, x19, #16
+    add x1, x20, x22
+    sub x1, x1, #56
+    mov x2, x26
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// gui_fb_draw_icon_scaled(x0=x, x1=y, x2=id, w3=col, w4=scale, w5=bg)
+// Draws the 28x28 icon, snapshots it, then repaints scale x scale blocks in
+// place, skipping background pixels. Keeps the tile glyphs crisp at 4x.
+gui_fb_draw_icon_scaled:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    mov x19, x0
+    mov x20, x1
+    mov x26, x2
+    mov w21, w3
+    mov w22, w4
+    mov w23, w5
+
+    mov x0, x19
+    mov x1, x20
+    mov x2, x26
+    mov w3, w21
+    bl gui_fb_draw_icon
+
+    mov x0, #0
+    bl gui_fb_init                   // x0=base, w1=width, w3=stride (Phase 2 stride fix)
+    mov x9, x0
+    mov x10, x1
+    mul x10, x20, x10
+    add x10, x10, x19
+    lsl x10, x10, #2
+    add x9, x9, x10
+    sub x24, x3, #112                // row_advance = stride - 28*4 (computed)
+
+    adrp x28, icon_snap
+    add x28, x28, :lo12:icon_snap
+    mov x27, #28                     // 28 rows
+1:
+    mov x10, #28                     // 28 px per row (112 bytes)
+2:
+    ldr w11, [x9], #4
+    str w11, [x28], #4
+    subs x10, x10, #1
+    b.ne 2b
+    mov x10, x24                     // + row_advance (stride - 28*4)
+    add x9, x9, x10
+    subs x27, x27, #1
+    b.ne 1b
+
+    mov x24, #0                      // sy
+2:
+    mov x25, #0                      // sx
+3:
+    mov x9, #28
+    mul x9, x24, x9
+    add x9, x9, x25
+    lsl x9, x9, #2
+    adrp x10, icon_snap
+    add x10, x10, :lo12:icon_snap
+    ldr w12, [x10, x9]
+    cmp w12, w23
+    b.eq 4f
+    mul x0, x25, x22
+    add x0, x0, x19
+    mul x1, x24, x22
+    add x1, x1, x20
+    mov x2, x22
+    mov x3, x22
+    mov w4, w21
+    bl gui_fb_draw_rect
+4:
+    add x25, x25, #1
+    cmp x25, #28
+    b.lo 3b
+    add x24, x24, #1
+    cmp x24, #28
+    b.lo 2b
+
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+.section .bss
+.balign 16
+icon_snap:
+    .zero (28 * 28 * 4)
+.section .text
+
+// gui_fb_draw_icon(x0=x, x1=y, x2=icon_id, w3=col) — 2px monochrome geometric icons
+// Preserves x19-x30.
+gui_fb_draw_icon:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    mov x19, x0                      // base x
+    mov x20, x1                      // base y
+    mov w21, w3                      // color
+    mov x22, x2                      // icon id
+
+    // Always draw crisp 28x28 outer 2px geometric motif per icon_id
+    cbz x22, icon_core
+    cmp x22, #1
+    b.eq icon_irq
+    cmp x22, #2
+    b.eq icon_mmu
+    cmp x22, #3
+    b.eq icon_chip
+    cmp x22, #4
+    b.eq icon_signal
+    cmp x22, #5
+    b.eq icon_wifi
+    cmp x22, #6
+    b.eq icon_battery
+    cmp x22, #7
+    b.eq icon_slash
+    cmp x22, #8
+    b.eq icon_phone
+    cmp x22, #9
+    b.eq icon_camera
+    cmp x22, #10
+    b.eq icon_photos
+    cmp x22, #11
+    b.eq icon_terminal
+    cmp x22, #12
+    b.eq icon_gear
+    b icon_slash
+
+icon_core:
+    // Concentric 2px rings (CPU/AINA core)
+    mov x0, x19
+    mov x1, x20
+    mov x2, #28
+    mov x3, #28
+    mov w4, #2
+    mov w5, w21
+    bl gui_fb_draw_rect_outline
+    add x0, x19, #8
+    add x1, x20, #8
+    mov x2, #12
+    mov x3, #12
+    mov w4, w21
+    bl gui_fb_draw_rect
+    b icon_done
+
+icon_irq:
+    // Step pulse waveform (2px stroke)
+    mov x0, x19
+    add x1, x20, #16
+    mov x2, #8
+    mov x3, #2
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #8
+    add x1, x20, #4
+    mov x2, #2
+    mov x3, #14
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #8
+    add x1, x20, #4
+    mov x2, #10
+    mov x3, #2
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #18
+    add x1, x20, #4
+    mov x2, #2
+    mov x3, #20
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #18
+    add x1, x20, #22
+    mov x2, #10
+    mov x3, #2
+    mov w4, w21
+    bl gui_fb_draw_rect
+    b icon_done
+
+icon_mmu:
+    // 2x2 page-table grid (2px outline + cross)
+    mov x0, x19
+    mov x1, x20
+    mov x2, #28
+    mov x3, #28
+    mov w4, #2
+    mov w5, w21
+    bl gui_fb_draw_rect_outline
+    add x0, x19, #13
+    mov x1, x20
+    mov x2, #2
+    mov x3, #28
+    mov w4, w21
+    bl gui_fb_draw_rect
+    mov x0, x19
+    add x1, x20, #13
+    mov x2, #28
+    mov x3, #2
+    mov w4, w21
+    bl gui_fb_draw_rect
+    b icon_done
+
+icon_chip:
+    // eMMC/storage block with top notch
+    add x0, x19, #4
+    mov x1, x20
+    mov x2, #20
+    mov x3, #28
+    mov w4, #2
+    mov w5, w21
+    bl gui_fb_draw_rect_outline
+    add x0, x19, #9
+    add x1, x20, #6
+    mov x2, #10
+    mov x3, #6
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #9
+    add x1, x20, #16
+    mov x2, #10
+    mov x3, #2
+    mov w4, w21
+    bl gui_fb_draw_rect
+
+// Signal bars, 4 ascending bars bottom-aligned in the 28x28 cell (#124).
+icon_signal:
+    mov x23, #0
+icon_sig_loop:
+    mov x24, #7
+    mul x24, x24, x23                // x offset = 7*idx
+    mov x25, #5
+    mul x25, x25, x23
+    add x25, x25, #8                 // bar height = 8 + 5*idx
+    mov x0, x19
+    add x0, x0, x24
+    add x1, x20, #28
+    sub x1, x1, x25
+    mov x2, #5
+    mov x3, x25
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x23, x23, #1
+    cmp x23, #4
+    b.lo icon_sig_loop
+    b icon_done
+
+// Wifi glyph: dot + two stacked arc segments.
+icon_wifi:
+    mov x0, x19
+    add x0, x0, #12
+    add x1, x20, #22
+    mov x2, #4
+    mov x3, #4
+    mov w4, w21
+    bl gui_fb_draw_rect
+    mov x0, x19
+    add x0, x0, #7
+    add x1, x20, #17
+    mov x2, #14
+    mov x3, #2
+    mov w4, w21
+    bl gui_fb_draw_rect
+    mov x0, x19
+    add x0, x0, #6
+    add x1, x20, #15
+    mov x2, #2
+    mov x3, #3
+    mov w4, w21
+    bl gui_fb_draw_rect
+    mov x0, x19
+    add x0, x0, #20
+    add x1, x20, #15
+    mov x2, #2
+    mov x3, #3
+    mov w4, w21
+    bl gui_fb_draw_rect
+    mov x0, x19
+    add x0, x0, #3
+    add x1, x20, #11
+    mov x2, #22
+    mov x3, #2
+    mov w4, w21
+    bl gui_fb_draw_rect
+    mov x0, x19
+    add x0, x0, #2
+    add x1, x20, #9
+    mov x2, #2
+    mov x3, #3
+    mov w4, w21
+    bl gui_fb_draw_rect
+    mov x0, x19
+    add x0, x0, #24
+    add x1, x20, #9
+    mov x2, #2
+    mov x3, #3
+    mov w4, w21
+    bl gui_fb_draw_rect
+    b icon_done
+
+// Battery outline + nub, unfilled (battery state unknown, #124).
+icon_battery:
+    mov x0, x19
+    add x1, x20, #7
+    mov x2, #24
+    mov x3, #14
+    mov w4, #2
+    mov w5, w21
+    bl gui_fb_draw_rect_outline
+    mov x0, x19
+    add x0, x0, #24
+    add x1, x20, #11
+    mov x2, #3
+    mov x3, #6
+    mov w4, w21
+    bl gui_fb_draw_rect
+    b icon_done
+
+// Diagonal slash across the 28x28 cell (crossed-out indicator, #124).
+icon_slash:
+    mov x23, #0                      // step 0..24
+    mov x24, #26                     // y start (bottom-left)
+    mov x25, #0                      // x start
+icon_slash_loop:
+    mov x0, x19
+    add x0, x0, x25
+    mov x1, x20
+    add x1, x1, x24
+    mov x2, #3
+    mov x3, #3
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x25, x25, #3
+    sub x24, x24, #3
+    add x23, x23, #3
+    cmp x23, #27
+    b.lo icon_slash_loop
+    b icon_done
+
+// Phone handset: diagonal ear/mouth cups joined by a grip (#125).
+icon_phone:
+    add x0, x19, #20
+    add x1, x20, #2
+    mov x2, #6
+    mov x3, #8
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #16
+    add x1, x20, #8
+    mov x2, #6
+    mov x3, #6
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #11
+    add x1, x20, #13
+    mov x2, #6
+    mov x3, #6
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #6
+    add x1, x20, #17
+    mov x2, #6
+    mov x3, #6
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #2
+    add x1, x20, #22
+    mov x2, #6
+    mov x3, #5
+    mov w4, w21
+    bl gui_fb_draw_rect
+    b icon_done
+
+// Camera: body, top hump, lens ring and dot.
+icon_camera:
+    mov x0, x19
+    add x1, x20, #8
+    mov x2, #24
+    mov x3, #16
+    mov w4, #2
+    mov w5, w21
+    bl gui_fb_draw_rect_outline
+    add x0, x19, #9
+    add x1, x20, #4
+    mov x2, #10
+    mov x3, #4
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #9
+    add x1, x20, #12
+    mov x2, #10
+    mov x3, #10
+    mov w4, #2
+    mov w5, w21
+    bl gui_fb_draw_rect_outline
+    add x0, x19, #13
+    add x1, x20, #16
+    mov x2, #3
+    mov x3, #3
+    mov w4, w21
+    bl gui_fb_draw_rect
+    b icon_done
+
+// Photos: frame with sun and mountain blocks.
+icon_photos:
+    mov x0, x19
+    add x1, x20, #4
+    mov x2, #24
+    mov x3, #20
+    mov w4, #2
+    mov w5, w21
+    bl gui_fb_draw_rect_outline
+    add x0, x19, #5
+    add x1, x20, #8
+    mov x2, #5
+    mov x3, #5
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #4
+    add x1, x20, #19
+    mov x2, #8
+    mov x3, #3
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #10
+    add x1, x20, #16
+    mov x2, #5
+    mov x3, #3
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #15
+    add x1, x20, #13
+    mov x2, #4
+    mov x3, #3
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #18
+    add x1, x20, #19
+    mov x2, #6
+    mov x3, #3
+    mov w4, w21
+    bl gui_fb_draw_rect
+    b icon_done
+
+// Terminal: outlined pane, '>' prompt and cursor block.
+icon_terminal:
+    mov x0, x19
+    add x1, x20, #4
+    mov x2, #24
+    mov x3, #20
+    mov w4, #2
+    mov w5, w21
+    bl gui_fb_draw_rect_outline
+    add x0, x19, #6
+    add x1, x20, #9
+    mov x2, #4
+    mov x3, #2
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #8
+    add x1, x20, #11
+    mov x2, #2
+    mov x3, #2
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #6
+    add x1, x20, #13
+    mov x2, #4
+    mov x3, #2
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #12
+    add x1, x20, #17
+    mov x2, #10
+    mov x3, #2
+    mov w4, w21
+    bl gui_fb_draw_rect
+    b icon_done
+
+// Settings: three slider rails with offset knobs.
+icon_gear:
+    mov x0, x19
+    add x1, x20, #6
+    mov x2, #24
+    mov x3, #2
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #16
+    add x1, x20, #3
+    mov x2, #4
+    mov x3, #8
+    mov w4, w21
+    bl gui_fb_draw_rect
+    mov x0, x19
+    add x1, x20, #13
+    mov x2, #24
+    mov x3, #2
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #6
+    add x1, x20, #10
+    mov x2, #4
+    mov x3, #8
+    mov w4, w21
+    bl gui_fb_draw_rect
+    mov x0, x19
+    add x1, x20, #20
+    mov x2, #24
+    mov x3, #2
+    mov w4, w21
+    bl gui_fb_draw_rect
+    add x0, x19, #12
+    add x1, x20, #17
+    mov x2, #4
+    mov x3, #8
+    mov w4, w21
+    bl gui_fb_draw_rect
+    b icon_done
+
+icon_done:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// fb_ui_render() — Render Slab-Metro diagnostic dashboard (double-buffered) and flush.
+.global fb_ui_render
+.type fb_ui_render, @function
+fb_ui_render:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+
+    mov x0, #0
+    bl gui_fb_init                   // x0=front base, w1=width, w2=height, w3=stride
+    mov x25, x0                      // x25 = real frontbuffer base
+    cbz x25, ui_ret_early
+
+    // Cache fb_info geometry for layout (Phase 2: no geometry immediates here).
+    adrp x9, g_ui_fb_width
+    add x9, x9, :lo12:g_ui_fb_width
+    str w1, [x9]
+    adrp x9, g_ui_fb_height
+    add x9, x9, :lo12:g_ui_fb_height
+    str w2, [x9]
+    adrp x9, g_ui_fb_stride
+    add x9, x9, :lo12:g_ui_fb_stride
+    str w3, [x9]
+
+    // Render offscreen in the board backbuffer for tear-free composition (#56).
+    adrp x10, g_board_backbuffer_base
+    add x10, x10, :lo12:g_board_backbuffer_base
+    ldr x26, [x10]
+    cbz x26, ui_ret_early
+    mov x0, x26
+    bl gui_fb_set_base
+
+    adrp x10, g_ui_screen
+    add x10, x10, :lo12:g_ui_screen
+    ldr w10, [x10]
+    cmp w10, #1
+    b.eq ui_screen_lock
+    cmp w10, #2
+    b.eq ui_screen_harness
+    cmp w10, #3
+    b.eq ui_screen_console
+
+    // Screen 0: HOME (Metro Panorama + Accordion Drawers)
+    LOAD_U32 w0, COL_INK
+    bl gui_fb_clear
+
+    // Top Status Strip (y=0..84)
+    mov x0, #0
+    mov x1, #82
+    adrp x2, g_ui_fb_width
+    add x2, x2, :lo12:g_ui_fb_width
+    ldr w2, [x2]                     // full width from fb_info (no geometry immediate)
+    mov x3, #3
+    LOAD_U32 w4, COL_MUTED
+    bl gui_fb_draw_rect
+
+    mov x0, #48
+    mov x1, #28
+    adr x2, ui_top_left
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    // Top-right status: phone-style indicators (#124). Declarative until
+    // modem/charger drivers exist: both SIMs show crossed-out signal,
+    // wifi is off, battery outline is unfilled.
+    mov x0, #1156
+    mov x1, #26
+    mov x2, #4                      // signal bars
+    LOAD_U32 w3, COL_MUTED
+    bl gui_fb_draw_icon
+    mov x0, #1156
+    mov x1, #26
+    mov x2, #7                      // slash: no service
+    LOAD_U32 w3, COL_ORANGE
+    bl gui_fb_draw_icon
+
+    mov x0, #1156
+    mov x1, #58
+    adr x2, ui_sim1
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #1
+    bl gui_fb_draw_text
+
+    mov x0, #1228
+    mov x1, #26
+    mov x2, #4
+    LOAD_U32 w3, COL_MUTED
+    bl gui_fb_draw_icon
+    mov x0, #1228
+    mov x1, #26
+    mov x2, #7
+    LOAD_U32 w3, COL_ORANGE
+    bl gui_fb_draw_icon
+
+    mov x0, #1228
+    mov x1, #58
+    adr x2, ui_sim2
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #1
+    bl gui_fb_draw_text
+
+    mov x0, #1300
+    mov x1, #26
+    mov x2, #5                      // wifi glyph
+    LOAD_U32 w3, COL_MUTED
+    bl gui_fb_draw_icon
+    mov x0, #1300
+    mov x1, #26
+    mov x2, #7                      // wifi off
+    LOAD_U32 w3, COL_ORANGE
+    bl gui_fb_draw_icon
+
+    mov x0, #1352
+    mov x1, #26
+    mov x2, #6                      // battery outline, unfilled
+    LOAD_U32 w3, COL_MUTED
+    bl gui_fb_draw_icon
+
+    // 3. No hero banner: the start screen is the WP7 tile grid; the brand
+    //    lives in the status strip (ui_top_left) and the LK splash.
+
+    // 4. WP7 start-screen tile grid -----------------------------------------
+    //    6 columns x 10 rows: 238 px column pitch, 240 px row pitch, 8 px
+    //    gutters, 10 px screen margins (physical 1440x2560). Accent tiles
+    //    carry the apps; flat #1E1E1E cards carry telemetry (#125/#126).
+
+    // Harness live tile (cols 0-3, rows 0-1)
+    mov x0, #10
+    mov x1, #100
+    mov x2, #944
+    mov x3, #472
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+
+    movz x24, #0x5800, lsl #16
+    ldr w9, [x24, #0x00]
+    movz w10, #0x4E41
+    movk w10, #0x4149, lsl #16
+    cmp w9, w10
+    b.ne ui_harness_static
+    ldr w9, [x24, #0x1C]
+    cbz w9, ui_harness_static
+
+    mov x0, #34
+    mov x1, #132
+    adr x2, ui_llm_live
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    mov x0, #640
+    mov x1, #132
+    ldr w2, [x24, #0x08]             // shm_tokens_per_s
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_dec
+
+    mov x0, #760
+    mov x1, #132
+    adr x2, ui_llm_toks
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    mov x0, #34
+    mov x1, #200
+    add x2, x24, #0xC0               // shm_action
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    mov x0, #34
+    mov x1, #310
+    add x2, x24, #0x60               // shm_reply
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #2
+    bl gui_fb_draw_text
+    b ui_harness_done
+
+ui_harness_static:
+    mov x0, #34
+    mov x1, #132
+    adr x2, ui_harness_1
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    mov x0, #34
+    mov x1, #200
+    adr x2, ui_harness_2
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #2
+    bl gui_fb_draw_text
+ui_harness_done:
+    mov x0, #26
+    mov x1, #516
+    adr x2, ui_tile_harness
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    // A drawer, when open, replaces the rest of the grid.
+    adrp x9, g_ui_drawer
+    add x9, x9, :lo12:g_ui_drawer
+    ldr w9, [x9]
+    cbnz w9, ui_drawer_caps
+
+    // Core (cols 4-5, rows 0-1)
+    mov x0, #962
+    mov x1, #100
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_ORANGE
+    mov w5, #0
+    LOAD_U32 w6, COL_PAPER
+    adr x7, ui_tile_core
+    bl ui_tile_icon
+
+    // Phone / Camera / Photos (rows 2-3)
+    mov x0, #10
+    mov x1, #580
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_ORANGE
+    mov w5, #8
+    LOAD_U32 w6, COL_PAPER
+    adr x7, ui_tile_phone
+    bl ui_tile_icon
+
+    mov x0, #486
+    mov x1, #580
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_ORANGE
+    mov w5, #9
+    LOAD_U32 w6, COL_PAPER
+    adr x7, ui_tile_camera
+    bl ui_tile_icon
+
+    mov x0, #962
+    mov x1, #580
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_ORANGE
+    mov w5, #10
+    LOAD_U32 w6, COL_PAPER
+    adr x7, ui_tile_photos
+    bl ui_tile_icon
+
+    // IRQ / MEMORY / eMMC (rows 4-5, dark cards)
+    mov x0, #10
+    mov x1, #1060
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_CARD
+    mov w5, #1
+    LOAD_U32 w6, COL_SKY
+    adr x7, ui_tile_irq
+    bl ui_tile_icon
+
+    adrp x9, g_irq_counter
+    add x9, x9, :lo12:g_irq_counter
+    ldr x2, [x9]
+    mov x0, #26
+    mov x1, #1250
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #6
+    bl gui_fb_draw_dec
+
+    mov x0, #486
+    mov x1, #1060
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_CARD
+    mov w5, #2
+    LOAD_U32 w6, COL_LILAC
+    adr x7, ui_tile_memory
+    bl ui_tile_icon
+
+    mov x0, #502
+    mov x1, #1245
+    adr x2, ui_mem_3g
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #7
+    bl gui_fb_draw_text
+
+    mov x0, #962
+    mov x1, #1060
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_CARD
+    mov w5, #3
+    LOAD_U32 w6, COL_LIME
+    adr x7, ui_tile_emmc
+    bl ui_tile_icon
+
+#ifdef PLATFORM_MT6795
+    adrp x9, g_mmc_initialized
+    add x9, x9, :lo12:g_mmc_initialized
+    ldr x2, [x9]
+    mov x0, #978
+    mov x1, #1238
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #8
+    bl gui_fb_draw_dec
+
+    mov x0, #1080
+    mov x1, #1320
+    adr x2, ui_mmc_init
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+#else
+    mov x0, #978
+    mov x1, #1262
+    adr x2, ui_emmc_qemu
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #5
+    bl gui_fb_draw_text
+#endif
+
+    // Console (cols 0-3, rows 6-7): live boot log, latest 10 rows.
+    mov x0, #10
+    mov x1, #1540
+    mov x2, #944
+    mov x3, #472
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+
+    mov x0, #30
+    mov x1, #1560
+    adr x2, ui_con_hdr
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    mov x0, #30
+    mov x1, #1624
+    mov w2, #2
+    mov w3, #34
+    mov w4, #10
+    bl ui_draw_console_rows
+
+    // System (cols 4-5, rows 6-9, tall tile)
+    mov x0, #962
+    mov x1, #1540
+    mov x2, #468
+    mov x3, #952
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+
+    mov x0, #982
+    mov x1, #1590
+    mov x2, #1
+    LOAD_U32 w3, COL_SKY
+    mov w4, #3
+    LOAD_U32 w5, COL_CARD
+    bl gui_fb_draw_icon_scaled
+
+    bl timer_uptime_ms
+    mov x10, #1000
+    udiv x2, x0, x10
+    mov x0, #982
+    mov x1, #1710
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #8
+    bl gui_fb_draw_dec
+
+    mov x0, #982
+    mov x1, #1800
+    adr x2, ui_lbl_uptime
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    adrp x9, g_timer_freq
+    add x9, x9, :lo12:g_timer_freq
+    ldr x3, [x9]
+    mov x0, #982
+    mov x1, #1880
+    adr x2, ui_lbl_freq
+    bl ui_kv_dec_p
+
+    adrp x9, g_irq_counter
+    add x9, x9, :lo12:g_irq_counter
+    ldr x3, [x9]
+    mov x0, #982
+    mov x1, #1930
+    adr x2, ui_lbl_irqs
+    bl ui_kv_dec_p
+
+    adrp x9, g_tick_counter
+    add x9, x9, :lo12:g_tick_counter
+    ldr x3, [x9]
+    mov x0, #982
+    mov x1, #1980
+    adr x2, ui_lbl_tick
+    bl ui_kv_dec_p
+
+    adrp x9, g_task_count
+    add x9, x9, :lo12:g_task_count
+    ldr w3, [x9]
+    mov x0, #982
+    mov x1, #2030
+    adr x2, ui_lbl_task
+    bl ui_kv_dec_p
+
+    mov x0, #982
+    mov x1, #2090
+    adr x2, ui_sys_mem
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #2
+    bl gui_fb_draw_text
+
+    mov x0, #982
+    mov x1, #2130
+    adr x2, ui_sys_fb
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #2
+    bl gui_fb_draw_text
+
+    mov x0, #982
+    mov x1, #2436
+    adr x2, ui_tile_system
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    // Shell / Settings (rows 8-9)
+    mov x0, #10
+    mov x1, #2020
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_CARD
+    mov w5, #11
+    LOAD_U32 w6, COL_LIME
+    adr x7, ui_tile_shell
+    bl ui_tile_icon
+
+    mov x0, #486
+    mov x1, #2020
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_CARD
+    mov w5, #12
+    LOAD_U32 w6, COL_SKY
+    adr x7, ui_tile_settings
+    bl ui_tile_icon
+
+ui_home_tiles_done:
+    // Draw active focus outline if g_ui_focus_p1 > 0
+    adrp x9, g_ui_focus_p1
+    add x9, x9, :lo12:g_ui_focus_p1
+    ldr w9, [x9]
+    cbz w9, ui_blit_backbuf
+    sub w9, w9, #1
+    cmp w9, #12
+    b.hi ui_blit_backbuf
+    adr x10, ui_focus_boxes
+    lsl x9, x9, #4                   // 4 * u32 = 16 bytes per box
+    add x10, x10, x9
+    ldr w0, [x10, #0]
+    ldr w1, [x10, #4]
+    ldr w2, [x10, #8]
+    ldr w3, [x10, #12]
+    mov w4, #5
+    LOAD_U32 w5, COL_LIME
+    bl gui_fb_draw_rect_outline
+
+    // 9. Restore real frontbuffer, blit tear-free backbuffer -> frontbuffer, and flush
+ui_blit_backbuf:
+    mov x0, x25
+    bl gui_fb_set_base               // restore frontbuffer as active base
+
+    mov x0, #0
+    bl gui_fb_init                   // x0=front, w2=height, w3=stride
+    adrp x10, g_ui_fb_stride
+    add x10, x10, :lo12:g_ui_fb_stride
+    ldr w10, [x10]
+    cmp w3, w10
+    b.ne ui_ret_early                // stride_front == stride_back assert
+    mul x12, x3, x2                  // total byte size = height * stride
+    mov x13, x26                     // src (board backbuffer)
+    mov x14, x25                     // dst (frontbuffer)
+1:
+    cmp x12, #64
+    b.lo 2f
+    ldp x0, x1, [x13, #0]
+    ldp x2, x3, [x13, #16]
+    ldp x4, x5, [x13, #32]
+    ldp x6, x7, [x13, #48]
+    stp x0, x1, [x14, #0]
+    stp x2, x3, [x14, #16]
+    stp x4, x5, [x14, #32]
+    stp x6, x7, [x14, #48]
+    add x13, x13, #64
+    add x14, x14, #64
+    sub x12, x12, #64
+    b 1b
+2:
+    cmp x12, #8
+    b.lo 3f
+    ldr x0, [x13], #8
+    str x0, [x14], #8
+    sub x12, x12, #8
+    b 2b
+3:
+    bl gui_fb_flush
+
+ui_ret_early:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// ---- Drawer Capabilities View (w9 = 1:CAPTURE, 2:TOOLS, 3:SYSTEM) ---------
+ui_drawer_caps:
+    mov w19, w9
+    LOAD_U32 w20, COL_LILAC
+    adr x21, ui_drw_cap
+    mov x22, #1                      // cap idx left: CAM.OPEN
+    mov x23, #5                      // cap idx right: AUDIO.BEEP
+    cmp w19, #2
+    b.ne 1f
+    LOAD_U32 w20, COL_LIME
+    adr x21, ui_drw_tools
+    mov x22, #0                      // SYS.INFO
+    mov x23, #5
+    b 2f
+1:
+    cmp w19, #3
+    b.ne 2f
+    LOAD_U32 w20, COL_PAPER
+    adr x21, ui_drw_sys
+    mov x22, #3                      // TEL.IDLE
+    mov x23, #2                      // NET.STAT
+2:
+    // Left drawer card (cols 0-1, rows 2-3)
+    mov x0, #10
+    mov x1, #580
+    mov x2, #468
+    mov x3, #472
+    mov w4, w20
+    bl gui_fb_draw_rect
+    mov x0, #30
+    mov x1, #600
+    mov x2, x21
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    mov x0, x22
+    bl cap_get
+    cbz x0, 3f
+    mov x24, x0
+    mov x0, #30
+    mov x1, #664
+    ldr x2, [x24, #0]
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    mov x0, #30
+    mov x1, #716
+    ldr x2, [x24, #8]
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #2
+    bl gui_fb_draw_text
+    ldr x3, [x24, #40]
+    mov x0, #30
+    mov x1, #768
+    adr x2, ui_lbl_calls
+    bl ui_kv_dec
+3:
+    // Right drawer card (cols 2-3, rows 2-3)
+    mov x0, #486
+    mov x1, #580
+    mov x2, #468
+    mov x3, #472
+    mov w4, w20
+    bl gui_fb_draw_rect
+    mov x0, x23
+    bl cap_get
+    cbz x0, 4f
+    mov x24, x0
+    mov x0, #506
+    mov x1, #600
+    ldr x2, [x24, #0]
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    mov x0, #506
+    mov x1, #664
+    ldr x2, [x24, #8]
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #2
+    bl gui_fb_draw_text
+    ldr x3, [x24, #40]
+    mov x0, #506
+    mov x1, #716
+    adr x2, ui_lbl_calls
+    bl ui_kv_dec
+4:
+    // Last capability result bar (cols 0-3, rows 4-5)
+    mov x0, #10
+    mov x1, #1060
+    mov x2, #944
+    mov x3, #472
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #10
+    mov x1, #1060
+    mov x2, #944
+    mov x3, #472
+    mov w4, #3
+    mov w5, w20
+    bl gui_fb_draw_rect_outline
+    mov x0, #30
+    mov x1, #1100
+    adr x2, ui_cap_last_hdr
+    LOAD_U32 w3, COL_LIME
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    bl cap_get_last
+    mov x2, x0
+    mov x0, #30
+    mov x1, #1160
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    b ui_home_tiles_done
+
+// ---- Screen 1: Lock Screen (3-Band Slab from docs/gui-spec.md) ----------
+ui_screen_lock:
+    // Top Band: orange (y=0..820)
+    mov x0, #0
+    mov x1, #0
+    adrp x2, g_ui_fb_width
+    add x2, x2, :lo12:g_ui_fb_width
+    ldr w2, [x2]                     // full width from fb_info (no geometry immediate)
+    mov x3, #820
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+    mov x0, #64
+    mov x1, #48
+    adr x2, ui_top_left
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    mov x0, #48
+    mov x1, #220
+    adr x2, ui_lock_hr
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #22
+    bl gui_fb_draw_text
+
+    // Middle Band: lilac (y=820..1680)
+    mov x0, #0
+    mov x1, #820
+    adrp x2, g_ui_fb_width
+    add x2, x2, :lo12:g_ui_fb_width
+    ldr w2, [x2]                     // full width from fb_info (no geometry immediate)
+    mov x3, #860
+    LOAD_U32 w4, COL_LILAC
+    bl gui_fb_draw_rect
+    mov x0, #420
+    mov x1, #980
+    adr x2, ui_lock_min
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #22
+    bl gui_fb_draw_text
+    mov x0, #64
+    mov x1, #1540
+    adr x2, ui_llm_live
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    // Bottom Band: lime (y=1680..2560)
+    mov x0, #0
+    mov x1, #1680
+    adrp x2, g_ui_fb_width
+    add x2, x2, :lo12:g_ui_fb_width
+    ldr w2, [x2]                     // full width from fb_info (no geometry immediate)
+    mov x3, #880
+    LOAD_U32 w4, COL_LIME
+    bl gui_fb_draw_rect
+    mov x0, #64
+    mov x1, #1760
+    adr x2, ui_lock_date
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #5
+    bl gui_fb_draw_text
+    mov x0, #64
+    mov x1, #1900
+    adr x2, ui_lock_n1
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    mov x0, #64
+    mov x1, #1960
+    adr x2, ui_lock_n2
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    mov x0, #64
+    mov x1, #2320
+    mov x2, #1312
+    mov x3, #112
+    LOAD_U32 w4, COL_INK
+    bl gui_fb_draw_rect
+    mov x0, #190
+    mov x1, #2360
+    adr x2, ui_lock_open
+    LOAD_U32 w3, COL_LIME
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    b ui_blit_backbuf
+
+// ---- Screen 2: Full Harness Workspace (docs/gui-spec.md) ----------------
+ui_screen_harness:
+    LOAD_U32 w0, COL_INK
+    bl gui_fb_clear
+    mov x0, #48
+    mov x1, #48
+    mov x2, #1344
+    mov x3, #112
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+    mov x0, #76
+    mov x1, #84
+    adr x2, ui_hws_title
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    // Action Execution Card (paper)
+    mov x0, #48
+    mov x1, #200
+    mov x2, #1344
+    mov x3, #520
+    LOAD_U32 w4, COL_PAPER
+    bl gui_fb_draw_rect
+    movz x24, #0x5800, lsl #16
+    mov x0, #80
+    mov x1, #240
+    adr x2, ui_hws_prm
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    mov x0, #280
+    mov x1, #240
+    add x2, x24, #0x20               // SHM_PROMPT
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    mov x0, #80
+    mov x1, #320
+    add x2, x24, #0x60               // SHM_REPLY
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    bl cap_get_last
+    mov x2, x0
+    mov x0, #80
+    mov x1, #420
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    // Quick Action Chips (orange, lilac, sky, lime)
+    mov x0, #48
+    mov x1, #780
+    mov x2, #312
+    mov x3, #120
+    LOAD_U32 w4, COL_LIME
+    bl gui_fb_draw_rect
+    mov x0, #80
+    mov x1, #824
+    adr x2, ui_hws_k1
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    mov x0, #388
+    mov x1, #780
+    mov x2, #312
+    mov x3, #120
+    LOAD_U32 w4, COL_LILAC
+    bl gui_fb_draw_rect
+    mov x0, #420
+    mov x1, #824
+    adr x2, ui_hws_k2
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    mov x0, #728
+    mov x1, #780
+    mov x2, #312
+    mov x3, #120
+    LOAD_U32 w4, COL_SKY
+    bl gui_fb_draw_rect
+    mov x0, #760
+    mov x1, #824
+    adr x2, ui_hws_k3
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    mov x0, #1068
+    mov x1, #780
+    mov x2, #324
+    mov x3, #120
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+    mov x0, #1100
+    mov x1, #824
+    adr x2, ui_hws_k4
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    b ui_blit_backbuf
+
+// ui_draw_console_rows(x0 = base_x, x1 = base_y, w2 = scale, w3 = row_step)
+// Shared renderer for Dashboard console box and Fullscreen console (#42).
+ui_draw_console_rows:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+
+    mov x23, x0                      // base_x
+    mov x24, x1                      // base_y
+    mov w27, w2                      // scale
+    mov w28, w3                      // row_step
+    mov w26, w4                      // max rows (0 = all)
+
+    adrp x9, g_con_head
+    add x9, x9, :lo12:g_con_head
+    ldr w19, [x9]                    // head
+    adrp x9, g_con_count
+    add x9, x9, :lo12:g_con_count
+    ldr w20, [x9]                    // count
+    cmp w20, #CON_ROWS
+    b.ls 1f
+    mov w20, #CON_ROWS
+1:
+    cbz w26, 9f                      // no cap requested
+    cmp w20, w26
+    b.ls 9f                          // fewer rows than the cap
+    sub w9, w20, w26
+    add w19, w19, w9                 // show the newest rows
+    cmp w19, #CON_ROWS
+    b.lo 8f
+    sub w19, w19, #CON_ROWS
+8:
+    mov w20, w26
+9:
+    mov w21, #0                      // i = 0
+    adrp x22, g_con_buf
+    add x22, x22, :lo12:g_con_buf
+    adrp x25, g_con_row_col
+    add x25, x25, :lo12:g_con_row_col
+2:
+    cmp w21, w20
+    b.hs 4f
+    add w9, w19, w21
+    cmp w9, #CON_ROWS
+    b.lo 3f
+    sub w9, w9, #CON_ROWS
+3:
+    lsl x10, x9, #6
+    add x2, x22, x10                 // line string ptr
+    ldr w3, [x25, x9, lsl #2]        // ANSI row color or 0
+    cbnz w3, 35f
+    LOAD_U32 w3, COL_PAPER
+35:
+    mov x0, x23
+    mul w10, w21, w28
+    add x1, x24, x10
+    mov w4, #0
+    mov w5, w27
+    bl gui_fb_draw_text
+    add w21, w21, #1
+    b 2b
+4:
+    // Draw visible lime cursor block on current active line
+    cbz w20, 5f
+    adrp x9, g_con_col
+    add x9, x9, :lo12:g_con_col
+    ldr w10, [x9]
+    cmp w10, #CON_COLS
+    b.ls 45f
+    mov w10, #CON_COLS
+45:
+    lsl w11, w27, #3                 // char_w = 8 * scale
+    mul w10, w10, w11
+    add x0, x23, x10                 // cursor x
+    sub w12, w20, #1
+    mul w12, w12, w28
+    add x1, x24, x12                 // cursor y
+    mov w2, w11
+    mov w3, w11
+    LOAD_U32 w4, COL_LIME
+    bl gui_fb_draw_rect
+5:
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// ---- Screen 3: Full-Screen Framebuffer Console (#42) --------------------
+ui_screen_console:
+    LOAD_U32 w0, COL_INK
+    bl gui_fb_clear
+    mov x0, #48
+    mov x1, #48
+    mov x2, #1344
+    mov x3, #96
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+    mov x0, #76
+    mov x1, #80
+    adr x2, ui_fcon_hdr
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    mov x0, #48
+    mov x1, #164
+    mov x2, #1344
+    mov x3, #2240
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #48
+    mov x1, #164
+    mov x2, #1344
+    mov x3, #2240
+    mov w4, #3
+    LOAD_U32 w5, COL_PAPER
+    bl gui_fb_draw_rect_outline
+
+    mov x0, #76
+    mov x1, #200
+    mov w2, #3
+    mov w3, #72
+    mov w4, #0
+    bl ui_draw_console_rows
+
+    mov x0, #48
+    mov x1, #2436
+    mov x2, #1344
+    mov x3, #76
+    LOAD_U32 w4, COL_LIME
+    bl gui_fb_draw_rect
+    mov x0, #76
+    mov x1, #2462
+    adr x2, ui_fcon_foot
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    b ui_blit_backbuf
+
+// ---- Public UI State & Touch/Hit-Test Controls (#56, #117) -------------
+.global ui_set_screen
+.type ui_set_screen, @function
+ui_set_screen:
+    adrp x9, g_ui_screen
+    add x9, x9, :lo12:g_ui_screen
+    str w0, [x9]
+    b fb_ui_render
+
+.global ui_set_drawer
+.type ui_set_drawer, @function
+ui_set_drawer:
+    adrp x9, g_ui_drawer
+    add x9, x9, :lo12:g_ui_drawer
+    str w0, [x9]
+    adrp x10, g_ui_screen
+    add x10, x10, :lo12:g_ui_screen
+    str wzr, [x10]
+    b fb_ui_render
+
+.global ui_set_focus
+.type ui_set_focus, @function
+ui_set_focus:
+    adrp x9, g_ui_focus_p1
+    add x9, x9, :lo12:g_ui_focus_p1
+    add w0, w0, #1
+    str w0, [x9]
+    b fb_ui_render
+
+// ---- GUI HAL state wrappers (Phase 2) --------------------------------
+.global gui_set_screen
+.type gui_set_screen, @function
+gui_set_screen:
+    b ui_set_screen
+
+.global gui_set_drawer
+.type gui_set_drawer, @function
+gui_set_drawer:
+    b ui_set_drawer
+
+.global gui_set_focus
+.type gui_set_focus, @function
+gui_set_focus:
+    b ui_set_focus
+
+.global gui_tap
+.type gui_tap, @function
+gui_tap:
+    b ui_tap
+
+// ui_tap(x0 = x, x1 = y) -> x0 = hit region id (0..7)
+.global ui_tap
+.type ui_tap, @function
+ui_tap:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0                      // x
+    mov x20, x1                      // y
+
+    adrp x9, g_ui_screen
+    add x9, x9, :lo12:g_ui_screen
+    ldr w10, [x9]
+    cbz w10, tap_home
+
+    // On Lock or Harness screen, tapping unlocks / returns Home
+    str wzr, [x9]
+    bl fb_ui_render
+    mov x0, #0
+    b tap_done
+
+tap_home:
+    // An open drawer overlays rows 2-3 cols 0-3 with two capability cards;
+    // taps there query the drawer's capability instead of the tiles below.
+    adrp x9, g_ui_drawer
+    add x9, x9, :lo12:g_ui_drawer
+    ldr w10, [x9]
+    cbz w10, tap_grid
+    cmp x20, #580
+    b.lo tap_grid
+    cmp x20, #1052
+    b.hs tap_grid
+    cmp x19, #10
+    b.lo tap_grid
+    cmp x19, #486
+    b.hs tap_drawer_right
+
+    adr x0, ui_tap_p_status
+    cmp w10, #1
+    b.ne 6f
+    adr x0, ui_tap_p_cam
+    b 7f
+6:
+    cmp w10, #3
+    b.ne 7f
+    adr x0, ui_tap_p_phone
+7:
+    bl llm_host_query
+    mov x0, #7
+    b tap_done
+
+tap_drawer_right:
+    cmp x19, #954
+    b.hs tap_grid
+    adr x0, ui_tap_p_status
+    bl llm_host_query
+    mov x0, #8
+    b tap_done
+
+tap_grid:
+    // Grid hit test: col = (x-10)/238, row = (y-100)/240.
+    cmp x19, #10
+    b.lo tap_miss
+    cmp x19, #1430
+    b.hs tap_miss
+    cmp x20, #100
+    b.lo tap_miss
+    cmp x20, #2492
+    b.hs tap_miss
+
+    sub x9, x19, #10
+    mov x10, #238
+    udiv x9, x9, x10                 // col 0..5
+    sub x10, x20, #100
+    mov x11, #240
+    udiv x10, x10, x11               // row 0..9
+
+    cmp x10, #2
+    b.hs tap_row2
+    // Rows 0-1: Harness (cols 0-3) or Core (cols 4-5)
+    cmp x9, #4
+    b.hs tap_core
+    mov w10, #1                      // focus box 0
+    adrp x9, g_ui_focus_p1
+    add x9, x9, :lo12:g_ui_focus_p1
+    str w10, [x9]
+    adrp x9, g_ui_screen
+    add x9, x9, :lo12:g_ui_screen
+    mov w10, #2
+    str w10, [x9]
+    adr x0, ui_tap_p_status
+    bl llm_host_query
+    mov x0, #1
+    b tap_done
+
+tap_core:
+    mov w10, #2                      // focus box 1
+    adrp x9, g_ui_focus_p1
+    add x9, x9, :lo12:g_ui_focus_p1
+    str w10, [x9]
+    adr x0, ui_tap_p_status
+    bl llm_host_query
+    mov x0, #2
+    b tap_done
+
+tap_row2:
+    cmp x10, #4
+    b.hs tap_row4
+    // Rows 2-3: Phone (0-1), Camera (2-3), Photos (4-5)
+    cmp x9, #2
+    b.hs tap_cam
+    mov w10, #4                      // focus box 3
+    adrp x9, g_ui_focus_p1
+    add x9, x9, :lo12:g_ui_focus_p1
+    str w10, [x9]
+    adr x0, ui_tap_p_phone
+    bl llm_host_query
+    mov x0, #2
+    b tap_done
+
+tap_cam:
+    cmp x9, #4
+    b.hs tap_photos
+    mov w10, #3                      // focus box 2
+    adrp x9, g_ui_focus_p1
+    add x9, x9, :lo12:g_ui_focus_p1
+    str w10, [x9]
+    mov w0, #1
+    bl tap_set_drawer
+    adr x0, ui_tap_p_cam
+    bl llm_host_query
+    mov x0, #7
+    b tap_done
+
+tap_photos:
+    mov w0, #1
+    bl tap_set_drawer
+    bl fb_ui_render
+    mov x0, #7
+    b tap_done
+
+tap_row4:
+    cmp x10, #6
+    b.hs tap_row6
+    // Rows 4-5: IRQ (0-1) gets focus; Memory (2-3) and eMMC (4-5) are passive.
+    cmp x9, #2
+    b.hs 2f
+    mov w10, #6                      // focus box 5 (IRQ)
+    adrp x9, g_ui_focus_p1
+    add x9, x9, :lo12:g_ui_focus_p1
+    str w10, [x9]
+    adr x0, ui_tap_p_status
+    bl llm_host_query
+    mov x0, #2
+    b tap_done
+2:
+    mov x0, #2
+    b tap_done
+
+tap_row6:
+    cmp x10, #8
+    b.hs tap_row8
+    // Rows 6-7: Console tile (cols 0-3) opens the full-screen console;
+    // the System tall tile (cols 4-5) is passive.
+    cmp x9, #4
+    b.hs 3f
+    adrp x9, g_ui_screen
+    add x9, x9, :lo12:g_ui_screen
+    mov w10, #3
+    str w10, [x9]
+    bl fb_ui_render
+    mov x0, #2
+    b tap_done
+3:
+    mov x0, #2
+    b tap_done
+
+tap_row8:
+    // Rows 8-9: Shell (0-1), Settings (2-3), System tall (4-5)
+    cmp x9, #2
+    b.hs 4f
+    mov w0, #2
+    bl tap_set_drawer
+    bl fb_ui_render
+    mov x0, #7
+    b tap_done
+4:
+    cmp x9, #4
+    b.hs 5f
+    mov w0, #3
+    bl tap_set_drawer
+    bl fb_ui_render
+    mov x0, #7
+    b tap_done
+5:
+    mov x0, #2
+    b tap_done
+
+tap_miss:
+    mov x0, #-1
+tap_done:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// tap_set_drawer(w0 = drawer id) — toggle that drawer open/closed.
+tap_set_drawer:
+    adrp x9, g_ui_drawer
+    add x9, x9, :lo12:g_ui_drawer
+    ldr w10, [x9]
+    cmp w10, w0
+    csel w10, wzr, w0, eq
+    str w10, [x9]
+    ret
+.section .rodata
+ui_top_left:   .asciz "ainaos v0.1"
+ui_sim1:       .asciz "SIM1"
+ui_sim2:       .asciz "SIM2"
+ui_harness_1:  .asciz "AINA HARNESS: READY (LLM STAGE NEXT)"
+ui_harness_2:  .asciz "WDT:OFF  MMU:ON  GIC:32B  FB:RGBA8888"
+ui_llm_live:   .asciz "AINA: READY"
+ui_llm_toks:   .asciz "TOK/S"
+ui_t1_hdr:     .asciz "CORE / BOOT"
+ui_t2_hdr:     .asciz "IRQ / TIMER"
+ui_t3_hdr:     .asciz "MEMORY / MMU"
+ui_t4_hdr:     .asciz "eMMC / MSDC0"
+ui_lbl_dtb:    .asciz "DTB : "
+ui_lbl_fb:     .asciz "FB  : "
+ui_lbl_w:      .asciz "W   : "
+ui_lbl_h:      .asciz "H   : "
+ui_lbl_mpid:   .asciz "MPID: "
+ui_lbl_ovl:    .asciz "OVL : "
+ui_lbl_src:    .asciz "SRC : "
+ui_lbl_freq:   .asciz "FREQ: "
+ui_lbl_up:     .asciz "UP  : "
+ui_lbl_irqs:   .asciz "IRQS: "
+ui_lbl_tick:   .asciz "TICK: "
+ui_lbl_task:   .asciz "TASK: "
+ui_lbl_uptime: .asciz "UPTIME (s)"
+ui_mem_3g:     .asciz "3.0 GB"
+ui_sys_mem:    .asciz "MEM: 3.0 GB  MMU: 1GB BLOCKS"
+ui_sys_fb:     .asciz "FB : 1440x2560 RGBA8888"
+ui_emmc_qemu:  .asciz "QEMU"
+ui_mmc_init:   .asciz "MSDC0 INIT"
+ui_mem_1:      .asciz "MMU : 1GB BLOCKS (TTBR0)"
+ui_mem_2:      .asciz "RAM : 40000000..EBFFFFFF"
+ui_mem_3:      .asciz "HIGH: F0200000..F1FBFFFF"
+ui_mem_4:      .asciz "VRAM: EC000000..FFFFFFFF"
+ui_lbl_dtbf:   .asciz "DTBF: "
+ui_lbl_init:   .asciz "INIT: "
+ui_lbl_rca:    .asciz "RCA : "
+ui_lbl_blks:   .asciz "BLK : "
+ui_lbl_caps:   .asciz "CAPS: "
+ui_lbl_cfg:    .asciz "CFG : "
+ui_lbl_sts:    .asciz "STS : "
+ui_mmc_qemu:   .asciz "HOST: QEMU VIRT (NO MSDC0)"
+ui_con_hdr:    .asciz "CONSOLE / BOOT LOG"
+ui_tile_harness: .asciz "Harness"
+ui_tile_core:  .asciz "Core"
+ui_tile_phone: .asciz "Phone"
+ui_tile_camera: .asciz "Camera"
+ui_tile_photos: .asciz "Photos"
+ui_tile_irq:   .asciz "IRQ"
+ui_tile_memory: .asciz "Memory"
+ui_tile_emmc:  .asciz "eMMC"
+ui_tile_shell: .asciz "Shell"
+ui_tile_settings: .asciz "Settings"
+ui_tile_system: .asciz "System"
+ui_tab_1:      .asciz "CAPTURE   Camera / Audio (stub)"
+ui_tab_2:      .asciz "TOOLS     Notes / Shell / AINA-FS"
+ui_tab_3:      .asciz "SYSTEM    Phone / WiFi / Fingerprint"
+ui_drw_cap:    .asciz "DRAWER: CAPTURE"
+ui_drw_tools:  .asciz "DRAWER: TOOLS"
+ui_drw_sys:    .asciz "DRAWER: SYSTEM"
+ui_lbl_calls:  .asciz "CALLS: "
+ui_cap_last_hdr: .asciz "LAST CAPABILITY RESULT:"
+ui_lock_hr:    .asciz "12"
+ui_lock_min:   .asciz "09"
+ui_lock_date:  .asciz "DEC 09  TUE"
+ui_lock_n1:    .asciz "KERNEL: MMU+GIC+NEON ONLINE"
+ui_lock_n2:    .asciz "DAEMON: EL0 LLM + 6 CAPABILITIES"
+ui_lock_open:  .asciz "PUSH THIS SLAB UP TO OPEN"
+ui_hws_title:  .asciz "AINA HARNESS WORKSPACE"
+ui_hws_prm:    .asciz "PROMPT:"
+ui_hws_k1:     .asciz "STATUS"
+ui_hws_k2:     .asciz "CAM"
+ui_hws_k3:     .asciz "WIFI"
+ui_hws_k4:     .asciz "PHONE"
+ui_tap_p_status: .asciz "status"
+ui_tap_p_cam:    .asciz "cam"
+ui_tap_p_wifi:   .asciz "wifi"
+ui_tap_p_phone:  .asciz "phone"
+
+.balign 4
+ui_focus_boxes:
+    .word 10,  100,  944, 472        // 1: Harness (4x2)
+    .word 962, 100,  468, 472        // 2: Core (2x2)
+    .word 486, 580,  468, 472        // 3: Camera (2x2)
+    .word 10,  580,  468, 472        // 4: Phone (2x2)
+    .word 962, 580,  468, 472        // 5: Photos (2x2)
+    .word 10,  1060, 468, 472        // 6: IRQ (2x2)
+    .word 486, 1060, 468, 472        // 7: Memory (2x2)
+    .word 962, 1060, 468, 472        // 8: eMMC (2x2)
+    .word 10,  1540, 944, 472        // 9: Console (4x2)
+    .word 10,  2020, 468, 472        // 10: Shell (2x2)
+    .word 486, 2020, 468, 472        // 11: Settings (2x2)
+    .word 962, 1540, 468, 952        // 12: System (2x4)
+ui_fcon_hdr:   .asciz "AINAOS FULL CONSOLE"
+ui_fcon_foot:  .asciz "ESC/HOME: DASHBOARD   ANSI SGR + CURSOR LIVE"

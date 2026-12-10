@@ -1,4 +1,4 @@
-// drivers/fb_font.S — Scaled 8x8 ASCII bitmap font and text/number renderers.
+// gui/bridge/fb_font_hal.S — Scaled 8x8 ASCII bitmap font and text/number renderers.
 //
 // Renders directly to g_fb_base (32-bpp little-endian RGBA8888, 0xAABBGGRR).
 // Public functions:
@@ -7,7 +7,7 @@
 //   fb_draw_hex(x0=x, x1=y, x2=val, w3=fg, w4=bg, w5=scale, w6=digits)
 //   fb_draw_dec(x0=x, x1=y, x2=val, w3=fg, w4=bg, w5=scale)
 //   fb_draw_wordmark(x0=x, x1=y, w2=fg_aina, w3=fg_os) — baked Gucina
-//     "ainaos" bitmap (drivers/fb_wordmark_data.S, tools/gen_fb_wordmark.py)
+//     "ainaos" bitmap (gui/bridge/fb_wordmark_hal.S, tools/gen_fb_wordmark.py)
 
 .section .text
 .align 4
@@ -237,7 +237,7 @@ fb_draw_dec:
 
 // fb_draw_wordmark(x0 = x, x1 = y, w2 = fg_aina, w3 = fg_os)
 // Blits the baked Gucina "ainaos" bitmap (fb_wm_bitmap/fb_wm_dims in
-// drivers/fb_wordmark_data.S): 1-bpp MSB-first rows, transparent
+// gui/bridge/fb_wordmark_hal.S): 1-bpp MSB-first rows, transparent
 // background; columns left of split_x take fg_aina, the rest fg_os.
 // Clipped to the framebuffer geometry. Leaf routine (no calls), so the
 // entry colors in w2/w3 survive the whole blit.

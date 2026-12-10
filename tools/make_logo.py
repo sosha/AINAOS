@@ -24,10 +24,17 @@ Usage (Python host tooling only, runs under WSL `python3`):
   python3 tools/make_logo.py --stock backups/stock-20261130/logo.img \
       --out build/logo-ainaos.img [--png build/logo-ainaos.png]
 
-Without --png, the built-in AINAOS slab-metro design is rendered in the
-Gucina typeface ("aina" in Gucina Bold, "os" in Gucina Regular; BRAND/
-splash.png mockup): on the dark ink background the darker muted tone
-carries "aina" and the slightly lighter paper tone carries "os".
+Without --png, the built-in AINAOS splash is rendered in the Gucina
+typeface following BRAND/splash.png (v3): an "ø" mark above the wordmark
+("aina" in Gucina Bold, "os" in Gucina Regular on a shared baseline) and
+the lowercase tagline "aina is not an os" right-aligned to the wordmark.
+On the dark ink background the mockup's dark-on-white shading inverts:
+"aina" is the brightest (paper) tone and "os" the muted one.
+
+Pixel format: LK's logo blitter treats logo-partition pixels as BGRA8888
+(u32 0xAARRGGBB little-endian), while this tool renders intended RGB.
+Every stream is therefore R/B-swapped on emit (issue #120); previews and
+round-trip checks keep the intended colours.
 Requires Pillow (PIL) and the Gucina TTFs.  Search order per weight:
 $AINAOS_GUCINA_BOLD / $AINAOS_GUCINA_REGULAR, then the per-user Windows
 font install (%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts, via /mnt/c in
@@ -99,30 +106,33 @@ def render_default():
 
     f_bold = ImageFont.truetype(find_font(FONT_CANDIDATES_BOLD), 360)
     f_reg = ImageFont.truetype(find_font(FONT_CANDIDATES_REG), 360)
-    f_cap = ImageFont.truetype(find_font(FONT_CANDIDATES_REG), 64)
-    f_foot = ImageFont.truetype(find_font(FONT_CANDIDATES_REG), 44)
+    f_mark = ImageFont.truetype(find_font(FONT_CANDIDATES_REG), 300)
+    f_cap = ImageFont.truetype(find_font(FONT_CANDIDATES_REG), 54)
 
-    # Orange tile accent above the wordmark.
-    s = 54
-    d.rectangle([cx - s // 2, 880, cx + s // 2, 880 + s], fill=ORANGE)
-    # Wordmark (BRAND/splash.png mockup): "aina" Gucina Bold in the
-    # darker tone, "os" Gucina Regular in a slightly lighter tone, both
-    # on a shared baseline.  On the dark ink background the pair is
-    # MUTED -> PAPER (the mockup's dark-on-white relationship, inverted).
-    baseline = 1340
+    # "ø" mark above the wordmark (BRAND/splash.png v3), no tile, no rule.
+    d.text((cx, 1030), "\u00f8", font=f_mark, fill=PAPER, anchor="ms")
+    # Wordmark: "aina" Gucina Bold, "os" Gucina Regular, shared baseline.
+    # Mockup is dark-on-white; on ink it inverts to PAPER (aina) and
+    # MUTED (os) - "aina" stays the heavier, brighter half.
+    baseline = 1360
     adv_aina = f_bold.getlength("aina")
     adv_os = f_reg.getlength("os")
     x0 = (W - (adv_aina + adv_os)) // 2
-    d.text((x0, baseline), "aina", font=f_bold, fill=MUTED, anchor="ls")
-    d.text((x0 + adv_aina, baseline), "os", font=f_reg, fill=PAPER,
+    d.text((x0, baseline), "aina", font=f_bold, fill=PAPER, anchor="ls")
+    d.text((x0 + adv_aina, baseline), "os", font=f_reg, fill=MUTED,
            anchor="ls")
-    # Orange rule, then the AINAOS backronym tagline.
-    ry = baseline + 70
-    d.rectangle([cx - 230, ry, cx + 230, ry + 14], fill=ORANGE)
-    centered(ry + 80, "Aina Is Not An Os", f_cap, MUTED, spacing=8)
-    # Footer.
-    centered(2280, "MT6795 - AARCH64 - EL1", f_foot, FOOT, spacing=6)
+    # Lowercase tagline, right-aligned to the wordmark's right edge.
+    d.text((x0 + adv_aina + adv_os, baseline + 80), "aina is not an os",
+           font=f_cap, fill=MUTED, anchor="rs")
     return img
+
+
+def to_logo_bgra(raw):
+    """Swap R/B of RGBA8888 pixels for LK's BGRA logo blitter (#120)."""
+    out = bytearray(raw)
+    out[0::4] = raw[2::4]
+    out[2::4] = raw[0::4]
+    return bytes(out)
 
 
 def load_png_rgba(path):
@@ -158,7 +168,7 @@ def build(stock_path, out_path, png_path):
     img = load_png_rgba(png_path) if png_path else render_default()
     if png_path:
         img.save(png_path + ".norm.png")  # normalized RGBA for reference
-    raw = img.tobytes()
+    raw = to_logo_bgra(img.tobytes())
     assert len(raw) == W * H * 4
     comp = zlib.compress(raw, 9)
     if len(comp) > slot0_len:
