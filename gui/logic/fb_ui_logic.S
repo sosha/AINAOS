@@ -45,7 +45,7 @@ g_con_col:
     .zero 4
 .global g_ui_screen
 g_ui_screen:
-    .zero 4                          // 0=HOME, 1=LOCK, 2=HARNESS
+    .zero 4                          // 0=HOME, 1=LOCK, 2=HARNESS, 3=CONSOLE, 4=DEMO (#56)
 .global g_ui_drawer
 g_ui_drawer:
     .zero 4                          // 0=CORE, 1=CAPTURE, 2=TOOLS, 3=SYSTEM
@@ -1071,6 +1071,8 @@ fb_ui_render:
     b.eq ui_screen_harness
     cmp w10, #3
     b.eq ui_screen_console
+    cmp w10, #4
+    b.eq ui_screen_demo
 
     // Screen 0: HOME (Metro Panorama + Accordion Drawers)
     LOAD_U32 w0, COL_INK
@@ -2046,6 +2048,125 @@ ui_screen_console:
     bl gui_fb_draw_text
     b ui_blit_backbuf
 
+// ---- Screen 4: Toolkit Demo (#56) ----------------------------------------
+// Small worked example for docs/toolkit.md: a whole screen composed only
+// from the gui_fb_* bridge primitives (clear/rect/outline/text/dec/hex)
+// plus the ui_tile_icon/ui_kv_*_p composition helpers. No direct MMIO.
+ui_screen_demo:
+    LOAD_U32 w0, COL_INK
+    bl gui_fb_clear
+
+    // Title bar: dark card + orange accent bar + PAPER title
+    mov x0, #48
+    mov x1, #48
+    mov x2, #1344
+    mov x3, #112
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #48
+    mov x1, #48
+    mov x2, #12
+    mov x3, #112
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+    mov x0, #76
+    mov x1, #84
+    adr x2, ui_demo_title
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    // Panel: dark card with a PAPER outline (rect + rect_outline)
+    mov x0, #48
+    mov x1, #200
+    mov x2, #1344
+    mov x3, #900
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #48
+    mov x1, #200
+    mov x2, #1344
+    mov x3, #900
+    mov w4, #3
+    LOAD_U32 w5, COL_PAPER
+    bl gui_fb_draw_rect_outline
+
+    // Accent button: orange fill + INK label
+    mov x0, #80
+    mov x1, #260
+    mov x2, #600
+    mov x3, #140
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+    mov x0, #104
+    mov x1, #308
+    adr x2, ui_demo_btn1
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    // Dark button: INK fill + PAPER outline + PAPER label
+    mov x0, #712
+    mov x1, #260
+    mov x2, #600
+    mov x3, #140
+    LOAD_U32 w4, COL_INK
+    bl gui_fb_draw_rect
+    mov x0, #712
+    mov x1, #260
+    mov x2, #600
+    mov x3, #140
+    mov w4, #3
+    LOAD_U32 w5, COL_PAPER
+    bl gui_fb_draw_rect_outline
+    mov x0, #736
+    mov x1, #308
+    adr x2, ui_demo_btn2
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    // Demo tile: ui_tile_icon composition (fill + icon + label)
+    mov x0, #80
+    mov x1, #440
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_INK
+    mov w5, #1
+    LOAD_U32 w6, COL_SKY
+    adr x7, ui_demo_tile
+    bl ui_tile_icon
+
+    // Key/value lines: live focus id (raw stored, 0=none) and fb base hex
+    adrp x9, g_ui_focus_p1
+    add x9, x9, :lo12:g_ui_focus_p1
+    ldr w3, [x9]
+    mov x0, #580
+    mov x1, #470
+    adr x2, ui_demo_focus
+    bl ui_kv_dec_p
+
+    adrp x9, g_fb_base
+    add x9, x9, :lo12:g_fb_base
+    ldr x3, [x9]
+    mov x0, #580
+    mov x1, #540
+    adr x2, ui_demo_base
+    mov w4, #8
+    bl ui_kv_hex_p
+
+    mov x0, #48
+    mov x1, #1140
+    adr x2, ui_demo_foot
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    b ui_blit_backbuf
+
 // ---- Public UI State & Touch/Hit-Test Controls (#56, #117) -------------
 .global ui_set_screen
 .type ui_set_screen, @function
@@ -2402,3 +2523,10 @@ ui_focus_boxes:
     .word 962, 1540, 468, 952        // 12: System (2x4)
 ui_fcon_hdr:   .asciz "AINAOS FULL CONSOLE"
 ui_fcon_foot:  .asciz "ESC/HOME: DASHBOARD   ANSI SGR + CURSOR LIVE"
+ui_demo_title: .asciz "TOOLKIT DEMO"
+ui_demo_btn1:  .asciz "ACCENT BUTTON"
+ui_demo_btn2:  .asciz "DARK BUTTON"
+ui_demo_tile:  .asciz "DEMO TILE"
+ui_demo_focus: .asciz "FOCUS"
+ui_demo_base:  .asciz "FB BASE"
+ui_demo_foot:  .asciz "gui_fb_* PRIMITIVES ONLY"

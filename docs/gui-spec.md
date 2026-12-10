@@ -140,7 +140,8 @@ chrome and no hero. ✅ QEMU-verified by `tests/unit/test_fb.sh` +
 ## 4. Screen Layout
 
 Screens are selected by `g_ui_screen` (`0=HOME`, `1=LOCK`, `2=HARNESS`,
-`3=CONSOLE`), driven from the shell (`screen home|lock|harness|console`,
+`3=CONSOLE`, `4=DEMO` — the `#56` toolkit example, `docs/toolkit.md`),
+driven from the shell (`screen home|lock|harness|console|demo`,
 `drawer core|capture|tools|system`) and by tile taps. All geometry is
 1440×2560-derived; touch mapping (`ui_hit_test`) uses the same tile
 constants, so colour-only changes cannot break input.

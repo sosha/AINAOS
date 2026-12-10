@@ -110,6 +110,16 @@ send "$log" 3 "drawer capture"  || true
 send "$log" 3 "ui"              || true
 send "$log" 3 "$(peek_at 450 1020)"  || true
 send "$log" 3 "$(peek_at 14 800)"    || true
+# Toolkit demo screen (#56): title card + accent bar, panel outline,
+# accent/dark buttons, demo tile - all from gui_fb_* primitives.
+send "$log" 3 "screen demo"       || true
+send "$log" 3 "ui"                || true
+send "$log" 3 "$(peek_at 60 60)"     || true
+send "$log" 3 "$(peek_at 52 60)"     || true
+send "$log" 3 "$(peek_at 100 201)"   || true
+send "$log" 3 "$(peek_at 100 280)"   || true
+send "$log" 3 "$(peek_at 730 280)"   || true
+send "$log" 3 "$(peek_at 100 460)"   || true
 
 exec 3>&-
 kill "$qpid" 2>/dev/null || true
@@ -149,6 +159,14 @@ expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 300*FB_STRIDE + 100*4))) = 0
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 800*FB_STRIDE + 60*4))) = 0xFF1E1E1EFF1E1E1E" "harness dark chip #125t2"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 1020*FB_STRIDE + 450*4))) = 0xFF1E1E1EFF1E1E1E" "drawer CAPTURE dark card #125t2"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 800*FB_STRIDE + 14*4))) = 0xFFFFB8C8FFFFB8C8" "drawer CAPTURE lilac accent bar #125t2"
+# Toolkit demo screen (#56, docs/toolkit.md): gui_fb_* primitives only.
+expect "screen: demo" "screen demo switches to toolkit demo (#56)"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 60*FB_STRIDE + 60*4))) = 0xFF1E1E1EFF1E1E1E" "demo title card rect (#56)"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 60*FB_STRIDE + 52*4))) = 0xFF2B6AFFFF2B6AFF" "demo orange accent bar (#56)"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 201*FB_STRIDE + 100*4))) = 0xFFE8F0F3FFE8F0F3" "demo panel PAPER outline (#56)"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 280*FB_STRIDE + 100*4))) = 0xFF2B6AFFFF2B6AFF" "demo accent button fill (#56)"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 280*FB_STRIDE + 730*4))) = 0xFF141414FF141414" "demo dark button fill (#56)"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 460*FB_STRIDE + 100*4))) = 0xFF141414FF141414" "demo tile ink fill (#56)"
 
 if [ "$fail" -eq 0 ]; then
     echo "RESULT: PASS (Slab-Metro tiles, harness bar, console buffer, RGBA8888 verified)"

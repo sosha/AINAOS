@@ -1058,6 +1058,11 @@ do_screen:
     adr x1, arg_console
     bl str_eq
     mov w21, #3
+    cbnz w0, 1f
+    mov x0, x20
+    adr x1, arg_demo
+    bl str_eq
+    mov w21, #4
     cbz w0, tap_bad
 1:
     mov w0, w21
@@ -1656,7 +1661,7 @@ msg_help:
            "  llm bench [n]     benchmark tok/s, n tokens (default 32)\r\n" \
            "  cap [id]          list or invoke capability registry\r\n" \
            "  tap <x> <y>       simulate touch hit-test on UI\r\n" \
-           "  screen <mode>     home | lock | harness | console\r\n" \
+           "  screen <mode>     home | lock | harness | console | demo\r\n" \
            "  drawer <tab>      core | capture | tools | system\r\n" \
            "  focus <0..11>     move WP7 tile focus ring\r\n" \
            "  kpd [m [ms]]      MT6795 keypad status or debounced test\r\n" \
@@ -1704,6 +1709,7 @@ arg_home:     .asciz "home"
 arg_lock:     .asciz "lock"
 arg_harness:  .asciz "harness"
 arg_console:  .asciz "console"
+arg_demo:     .asciz "demo"
 arg_core:     .asciz "core"
 arg_capture:  .asciz "capture"
 arg_tools:    .asciz "tools"
