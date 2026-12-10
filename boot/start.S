@@ -274,14 +274,52 @@ bl timer_init
     str x1, [x0]
 #endif
 
-// Try to load stage-2 from cache partition.
+#ifdef STAGE2_BOOT_SELFTEST
+    // Stage-2 boot-wiring acceptance (#105, make stage2bootelf): point
+    // the QEMU MMC stub at the harness-loaded GPT disk (0x46000000) so
+    // the boot-time load_stage2_from_cache below finds 'cache', verifies
+    // the stage-2 blob CRC and jumps to it (valid image -> payload runs)
+    // or falls back to the built-in payload (corrupt image -> shell).
+    adrp x0, g_mmc_stub_base
+    add x0, x0, :lo12:g_mmc_stub_base
+    movz x1, #0x4600, lsl #16        // 0x46000000
+    str x1, [x0]
+#endif
 
-// If it returns, load failed → fall through to built-in payload
+// Try to load stage-2 from cache partition (wired after platform_init
+// below, once MMC/GPT are reachable; every failure falls through to the
+// built-in payload, so this is a no-op on plain QEMU boots).
 
 // Platform-specific init (both boards publish their board tables here;
 // MT6795 additionally probes the LK framebuffer and renders, QEMU is a
 // no-MMIO stub preserving the fb_set_mode fake-FB path).
 bl platform_init
+
+// Stage-2 load attempt (#105): locate 'cache' via GPT (mmc_init +
+// gpt_init inside), CRC-verify the blob, and jump to its entry on
+// success. Any failure (no GPT/cache, short read, bad header/bounds/CRC)
+// falls through to the built-in payload below — the pre-#105 boot path
+// is preserved exactly, plus one UART line either way.
+// Gated to MT6795 + the QEMU acceptance build: plain QEMU boots must
+// not probe the stub disk at boot (test_expdb_phase2's sparse RAM GPT
+// image has a 'cache' entry millions of sectors past the loaded file,
+// and a stub read there computes an address beyond RAM and aborts).
+#if defined(PLATFORM_MT6795) || defined(STAGE2_BOOT_SELFTEST)
+bl load_stage2_from_cache
+cmp x0, #0
+b.lt stage2_boot_fallback
+mov x19, x0                        // entry PC (x19 is free here)
+adr x0, msg_stage2_jump
+bl uart_puts
+mov x0, x19
+bl uart_puthex
+adr x0, msg_stage2_crlf
+bl uart_puts
+br x19
+stage2_boot_fallback:
+adr x0, msg_stage2_fb
+bl uart_puts
+#endif
 
 // Persistent expdb log (#108): locate the ring via GPT and scan it so
 // logging resumes where the last boot stopped, then record this boot
@@ -512,6 +550,12 @@ msg_expdb_sched_comp:
 .asciz "sched"
 msg_expdb_sched:
 .asciz "AINAOS boot: scheduler initialised"
+msg_stage2_jump:
+.asciz "AINAOS stage2: jumping to entry=0x"
+msg_stage2_fb:
+.asciz "AINAOS stage2: fallback to built-in payload\r\n"
+msg_stage2_crlf:
+.asciz "\r\n"
 
 .section .bss
 .align 12

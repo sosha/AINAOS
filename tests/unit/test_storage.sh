@@ -129,7 +129,7 @@ python3 tools/stage2.py --out "$s2_good" >/dev/null
 python3 - "$s2_good" "$s2_bad" <<'PY'
 import sys
 b = bytearray(open(sys.argv[1], "rb").read())
-b[-1] ^= 0x01  # flip 1 bit in payload to trigger CRC failure
+b[32 + 16] ^= 0x01  # flip 1 bit inside the payload text to trigger CRC failure
 open(sys.argv[2], "wb").write(b)
 PY
 s2_len=$(wc -c < "$s2_good" | tr -d ' ')

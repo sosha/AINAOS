@@ -155,14 +155,26 @@ s2_done:
     ldp x29, x30, [sp], #16
     ret
 
-#ifdef PLATFORM_MT6795
-// load_stage2_from_cache() -> x0 = entry PC on valid CRC32 stage2, -1 on fallback
+// load_stage2_from_cache() -> x0 = entry PC on valid CRC32 stage2, -1 on fallback.
+// Compiled on all platforms (#105 boot wiring): without a GPT/'cache'
+// partition (plain QEMU boot, stub base 0) every step fails cleanly to
+// the -1 fallback path; QEMU tests point the MMC stub at a RAM GPT disk
+// (STAGE2_BOOT_SELFTEST) to exercise the success path.
 .global load_stage2_from_cache
 .type load_stage2_from_cache, @function
 load_stage2_from_cache:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
+
+    // Same bring-up pattern as expdb_init: probe eMMC (or QEMU stub),
+    // then parse GPT, before any partition lookup.
+    bl mmc_init
+    cmp x0, #0
+    b.lt cache_fail
+    bl gpt_init
+    cmp x0, #0
+    b.lt cache_fail
 
     adr x0, cache_name
     mov x1, #5
@@ -217,4 +229,3 @@ cache_ret:
 .section .rodata
 cache_name:
     .asciz "cache"
-#endif

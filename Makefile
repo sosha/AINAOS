@@ -98,6 +98,14 @@ INIFS_SYMTAB  := $(BUILD)/symtab.qemu.initfs.S
 EXPDB_ELF     := $(BUILD)/ainaos.qemu.expdb.elf
 EXPDB_NOSYM   := $(BUILD)/ainaos.qemu.expdb.nosym.elf
 EXPDB_SYMTAB  := $(BUILD)/symtab.qemu.expdb.S
+# Stage-2 boot-wiring acceptance (#105): kernshell sources built with
+# -DSTAGE2_BOOT_SELFTEST (start.S pre-sets the MMC stub base to the
+# harness GPT disk so the boot-time load_stage2_from_cache finds the
+# 'cache' partition, CRC-verifies, and jumps — or falls back).
+# tests/unit/test_stage2_boot.sh drives it. QEMU only.
+S2BOOT_ELF     := $(BUILD)/ainaos.qemu.stage2boot.elf
+S2BOOT_NOSYM   := $(BUILD)/ainaos.qemu.stage2boot.nosym.elf
+S2BOOT_SYMTAB  := $(BUILD)/symtab.qemu.stage2boot.S
 # MMC fault-injection image (#103): QEMU build that links the real
 # hal/mmc_hal.S with -DMMC_SELFTEST (fake MMIO, scripted CRC/timeout/R1
 # errors) instead of the RAM stub. PLATFORM=qemu only.
@@ -145,7 +153,7 @@ ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795 -DPLATFORM_MT6795
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll kernshell irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf timer-soak log
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll kernshell irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -478,6 +486,20 @@ $(EXPDB_ELF): $(PAYLOAD_SRCS) $(LDS) $(EXPDB_SYMTAB) $(INITD_AINA)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -DEXPDB_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(EXPDB_SYMTAB)
 
 expdbelf: $(EXPDB_ELF)
+
+# Stage-2 boot-wiring acceptance (#105): kernshell sources with
+# -DSTAGE2_BOOT_SELFTEST (see S2BOOT_* above).
+$(S2BOOT_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DSTAGE2_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(S2BOOT_SYMTAB): $(S2BOOT_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(S2BOOT_NOSYM) --out $@
+
+$(S2BOOT_ELF): $(PAYLOAD_SRCS) $(LDS) $(S2BOOT_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DSTAGE2_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(S2BOOT_SYMTAB)
+
+stage2bootelf: $(S2BOOT_ELF)
 
 timer-soak: $(SOAK_ELF)
 	bash tests/soak/timer_soak.sh $(SOAK_ELF)
