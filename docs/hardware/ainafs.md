@@ -5,7 +5,8 @@ path — create, write/read with direct + single/double/triple-indirect
 allocation, unlink (tree free), rename — is complete and covered by the
 QEMU RAM-stub self-test (`tests/unit/test_ainafs_write.sh`, cases 0–10).
 SYS_AINA_MOUNT (19, #53) mounts the "cache" partition from EL0 init, and
-SYS_AINA_OPEN/READ/WRITE/CLOSE/LSEEK/FSTAT/UNLINK/MKDIR/RENAME (20–26, 29–30, #53)
+SYS_AINA_OPEN/READ/WRITE/CLOSE/LSEEK/FSTAT/UNLINK/MKDIR/RENAME/READDIR
+(20–26, 29–31, #53/#35)
 give EL0 processes file fds and directory operations (init reads and parses
 `/init.conf`; verified by `tests/unit/test_ainafs_syscall.sh` — svc-d exercises
 `mkdir` and `rename` end-to-end).
@@ -252,13 +253,19 @@ is created and metadata blocks are marked used in the bitmap.
   (directories rejected with `-EISDIR`); `SYS_AINA_MKDIR` (29) creates a
   directory (with `.`/`..` entries) and `SYS_AINA_RENAME` (30) moves files
   and directories without overwriting an existing destination (`-EEXIST`;
-  moving a directory into itself is `-EINVAL`). PID 1 (`user/init`, #53) mounts
+  moving a directory into itself is `-EINVAL`); `SYS_AINA_READDIR` (31, #35)
+  enumerates a directory into 64-byte records (name[56] NUL-padded, inode
+  u32, type u32) via `afs_read_dir`, skipping tombstones and `.`/`..`; it
+  returns bytes written (partial when the caller's buffer fills) and
+  `-ENOTDIR` for non-directories. The EL0 shell's FS commands (`mount`,
+  `ls`, `cat`, `stat`, `rm`, `mkdir`, `write`, #35) are built on this
+  surface. PID 1 (`user/init`, #53) mounts
   at startup, reads `/init.conf` and parses its `service <name>` lines
   into the service table (compiled-in fallback when unavailable/empty);
   service `svc-d` proves the write/fstat/lseek/unlink path end-to-end.
-  `SYS_MOUNT` (18) remains a `-ENODEV` stub. Not yet: `mkdir`/`rename`
-  syscalls, stat-by-path (open+fstat+close covers it). Builds without
-  `ainafs.S` linked return `-ENODEV` from 19–26. Per-task kernel stacks
+  `SYS_MOUNT` (18) remains a `-ENODEV` stub. Stat-by-path is
+  open+fstat+close. Builds without `ainafs.S` linked return `-ENODEV`
+  from 19–26 and 29–31. Per-task kernel stacks
   are 32 KiB because the helpers nest 4 KiB buffers on the caller's stack.
 - **Directories** are limited to 12 direct blocks (48 KiB of entries);
   entry scans stop at the first empty slot.
@@ -325,7 +332,9 @@ on-device success is claimed yet.
       tombstone-skipping lookup (#53)
 - [ ] Boot-time GPT partition detection → `afs_mount` (cache/userdata) in
       production boot path (currently only via syscall)
-- [ ] `mkdir`/`rename` syscalls; load distinct service binaries by path
+- [x] `SYS_AINA_READDIR` (31) + `afs_read_dir` and EL0 shell FS commands
+      `mount`/`ls`/`cat`/`stat`/`rm`/`mkdir`/`write` (#35)
+- [ ] Load distinct service binaries by path
       (exec-from-AINA-FS) instead of one embedded svc image
 - [ ] On-device MT6795 eMMC mount/write/reboot-persistence proof
 - [ ] Directory indirect growth beyond 12 direct blocks; sparse-read

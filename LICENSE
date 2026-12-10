@@ -1,0 +1,41 @@
+MIT License
+
+Copyright (c) 2026 AINAOS contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE IMPLIED WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
+OR OTHER DEALINGS IN THE SOFTWARE.
+
+---
+
+## Third-party attributions
+
+This project may contain or adapt code from the following MIT-licensed
+projects. See `docs/research/llm-asm-reuse.md` for the full inventory.
+
+- **alesha-pro/llm.asm** — MIT License. Numeric kernels, transformer forward
+  pass, paged KV cache design, tokenizer, and matmul algorithms inventoried
+  for adoption into AINAOS (issue #99). Source: https://github.com/alesha-pro/llm.asm
+- **jpr5/llm.asm** — AArch64 bare-metal engine (`aarch64/*.s`) and arena
+  allocator (`platform/bm.inc`) inventoried as the best AArch64 reference.
+  Source: https://github.com/jpr5/llm.asm
+
+## Proprietary blobs
+
+Device firmware blobs (preloader, modem, NVRAM/IMEI data) and the
+`blu-xl/` untracked directory are **not** covered by this license and are
+never committed to this repository. See `docs/flash-checklist.md`.
