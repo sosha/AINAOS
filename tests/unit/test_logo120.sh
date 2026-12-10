@@ -13,6 +13,11 @@
 #   3. end-to-end: a synthetic 8 MiB stock logo + all-orange PNG run
 #      through make_logo.build(); the emitted slot-0 stream must
 #      inflate to BGRA bytes (43,106,255,255) per pixel.
+#   4. end-to-end charge build (#122): a synthetic 90-slot stock logo
+#      run through make_logo_charge.build(); digit slots 51..83 must
+#      inflate to 46x47 '%' / 30x46 digits with set-1 backgrounds pure
+#      black and sets 2/3 orange (matching our wave fill), no stock
+#      teal anywhere, header and untouched slot 87 unchanged.
 # On-device colour confirmation remains under #137.
 set -eu
 
@@ -93,5 +98,67 @@ assert px == bytes([43, 106, 255, 255]), \
 assert raw_out == ml.to_logo_bgra(img.tobytes()), "stream != swapped RGBA"
 print("  ok: emitted slot stream is BGRA (orange -> 43,106,255,255)")
 
-print("RESULT: PASS (logo slot streams are BGRA8888-swapped on emit #120)")
+# 4. charge build: digit overlay slots re-rendered per set (#122)
+from collections import Counter
+
+mc = load("make_logo_charge", "tools/make_logo_charge.py")
+
+spans = ([0x20000]              # slot 0 (stage-0 probe + default render)
+         + [0x20000]            # slot 1 full-size
+         + [0x10000] * 49       # slots 2..50 square frames
+         + [1024] * 33          # slots 51..83 digit glyphs
+         + [0x10000] * 3        # slots 84,85,86
+         + [0x1000]             # slot 87 (untouched)
+         + [0x10000] * 2)       # slots 88,89
+assert len(spans) == 90 and 880 + sum(spans) <= 8388608
+
+offs = [368]
+for s in spans[:-1]:
+    offs.append(offs[-1] + s)
+stock90 = bytearray(8388608)
+stock90[8:12] = b"LOGO"
+struct.pack_into("<2I", stock90, 512, 90, offs[-1] + spans[-1])
+struct.pack_into("<90I", stock90, 520, *offs)
+stock90[880:880 + len(probe)] = probe     # valid slot-0 stream for stage 1
+stock90_path = os.path.join(tmp, "stock90.img")
+charge_out = os.path.join(tmp, "charge.img")
+open(stock90_path, "wb").write(bytes(stock90))
+
+mc.build(stock90_path, charge_out, None)
+
+out90 = open(charge_out, "rb").read()
+
+def slot_raw90(i):
+    a = 512 + offs[i]
+    b = 512 + offs[i + 1] if i + 1 < 90 else 512 + offs[-1] + spans[-1]
+    d = zlib.decompressobj()
+    r = d.decompress(out90[a:b])
+    assert d.eof, "slot %d must inflate fully" % i
+    return r
+
+# sizes + per-set backgrounds (emitted BGRA bytes)
+assert len(slot_raw90(51)) == 46 * 47 * 4, "'%' set1 must be 46x47"
+assert len(slot_raw90(52)) == 30 * 46 * 4, "'0' set1 must be 30x46"
+assert tuple(slot_raw90(51)[0:4]) == (0, 0, 0, 255), "set1 '%' bg must be black"
+assert tuple(slot_raw90(52)[0:4]) == (0, 0, 0, 255), "set1 digit bg must be black"
+for i in (62, 63, 73, 74, 83):
+    assert tuple(slot_raw90(i)[0:4]) == (43, 106, 255, 255), \
+        "slot %d bg must be orange BGRA (over our wave fill)" % i
+# no stock teal fill colour left in any digit slot
+for i in range(51, 84):
+    assert bytes([150, 198, 47, 255]) not in slot_raw90(i), \
+        "slot %d still carries stock teal" % i
+# glyphs differ by char ('8' carries more paper than '1')
+paper = (232, 240, 243, 255)
+fg1 = Counter(tuple(slot_raw90(53)[j:j+4]) for j in range(0, 30 * 46 * 4, 4))[paper]
+fg8 = Counter(tuple(slot_raw90(60)[j:j+4]) for j in range(0, 30 * 46 * 4, 4))[paper]
+assert fg8 > fg1 > 50, "digit glyphs must render (fg8=%d fg1=%d)" % (fg8, fg1)
+# header + untouched slot 87 byte-identical
+assert out90[:512] == bytes(stock90[:512]), "header changed"
+a87 = 512 + offs[87]
+assert out90[a87:a87 + spans[87]] == bytes(stock90[a87:a87 + spans[87]]), \
+    "slot 87 must stay stock"
+print("  ok: digit slots 51..83 re-rendered (set1 black bg, sets 2/3 orange, no teal)")
+
+print("RESULT: PASS (logo slot streams are BGRA8888-swapped on emit #120; charge digit overlays re-rendered #122)")
 PYEOF

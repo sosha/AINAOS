@@ -12,7 +12,12 @@ RGBA8888; 856x856 slots are the square charge-mode screens LK centers):
   slots 3..50 856x856 charging animation: 4 fill bands x 12 wave frames
               (band fill measured from stock: ~8% / 21% / 65% / 93% area)
   slots 51..83 30x46 digit glyphs 0-9 + %, three color sets (LK overlays
-              the percentage on the wave frames; left stock for now)
+              the percentage on the wave frames). Re-rendered in Gucina white on
+               backgrounds matched to OUR frames: set 1 pure black (digits
+               over the unfilled region), sets 2/3 orange (digits over the
+               wave fill). Stock sets 2/3 used the stock teal fill the same
+               way; leaving them stock would patch #131313/teal rectangles
+               over our frames.
   slot 84     856x856 over-voltage warning ("please disconnect charger")
   slot 85     856x856 "Charging" bolt screen
   slot 86     856x856 "Power is low" bolt screen
@@ -20,10 +25,10 @@ RGBA8888; 856x856 slots are the square charge-mode screens LK centers):
   slots 88/89 856x856 "Charging paused, battery temperature too low/high"
 
 This tool splices AINAOS-styled replacements (ink background, orange slab
-accents, Gucina type) into slots 0, 1, 2, 3..50, 84, 85, 86, 88, 89.  Each
-new zlib stream is zero-padded to the stock slot length, so the header,
-the 90-image offset table, digit glyphs, slot 87 and all untouched bytes
-stay identical.  Flash with:  fastboot flash logo build/logo-ainaos-charge.img
+accents, Gucina type) into slots 0, 1, 2, 3..50, 51..83, 84, 85, 86, 88, 89.
+Each new zlib stream is zero-padded to the stock slot length, so the
+header, the 90-image offset table, slot 87 and all untouched bytes stay
+identical.  Flash with:  fastboot flash logo build/logo-ainaos-charge.img
 Restore with the stock backup.  Note: slot semantics for 1 and 87 are
 inferred from content; verify on hardware (see docs/hardware/boot-logo.md).
 
@@ -52,6 +57,13 @@ ORANGE = make_logo.ORANGE
 # Pure black, not COL_INK: LK centres the 856x856 frame on a black panel,
 # so any non-black frame background shows as a visible square (#122).
 FRAME_BG = (0, 0, 0, 255)
+# Digit-overlay backgrounds per set (#122): LK picks a set whose opaque
+# glyph background blends with whatever is behind the digits. Stock set 1
+# sits over the unfilled (black) region on #131313; stock sets 2/3 sit
+# over the teal wave fill on that fill colour. Ours: black, then orange.
+DIGIT_SET_BG = [FRAME_BG, ORANGE, ORANGE]
+DIGIT_FG = PAPER
+DIGIT_CHARS = ["%"] + [str(d) for d in range(10)]  # identified from stock slots 51..61
 RING = (70, 70, 70, 255)
 CX, CY, R = S // 2, S // 2, 330   # charge circle geometry (stock: ~92..758 bbox)
 BAND_LEVELS = [0.10, 0.25, 0.55, 0.85]  # wave height, fraction of diameter from bottom
@@ -163,12 +175,45 @@ def warning_screen(lines):
     return img
 
 
+def digit_glyph(ch, w, h, bg):
+    """One LK %-overlay glyph: Gucina char fitted into a w*h cell on bg."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    fb_path, _ = fonts()
+    f = ImageFont.truetype(fb_path, 96)
+    tmp = Image.new("RGBA", (200, 160), (0, 0, 0, 0))
+    ImageDraw.Draw(tmp).text((100, 80), ch, font=f, fill=(255, 255, 255, 255),
+                              anchor="mm")
+    bbox = tmp.getbbox()
+    glyph = tmp.crop(bbox) if bbox else tmp
+    maxw, maxh = w - 4, h - 4
+    scale = min(maxw / glyph.width, maxh / glyph.height)
+    nw = max(1, int(glyph.width * scale))
+    nh = max(1, int(glyph.height * scale))
+    glyph = glyph.resize((nw, nh), Image.LANCZOS)
+    # Quantize alpha to 3 levels: full AA costs ~1000-1600 compressed
+    # bytes, but stock digit slots are only 204-680 B (the splice pads to
+    # the stock span and cannot grow it). 3 levels keep a soft edge step
+    # at ~100-340 B — inside every slot budget with margin.
+    alpha = glyph.split()[3].point(lambda v: 0 if v < 64 else (128 if v < 192 else 255))
+    img = Image.new("RGBA", (w, h), bg)
+    paper = Image.new("RGBA", (nw, nh), DIGIT_FG)
+    img.paste(paper, ((w - nw) // 2, (h - nh) // 2), alpha)
+    return img
+
+
 def slot_images():
     """Return {slot_index: PIL image} for every slot we replace (except 0)."""
     imgs = {1: make_logo.render_default(), 2: full_frame()}
     for band in range(4):
         for f in range(12):
             imgs[3 + band * 12 + f] = wave_frame(band, f)
+    # Digit overlay sets (#122): slot 51+s*11 is '%' (46x47), then '0'..'9'.
+    for s in range(3):
+        bg = DIGIT_SET_BG[s]
+        for j, ch in enumerate(DIGIT_CHARS):
+            gw, gh = (46, 47) if ch == "%" else (30, 46)
+            imgs[51 + s * 11 + j] = digit_glyph(ch, gw, gh, bg)
     imgs[84] = warning_screen(["Over-voltage:", "please disconnect", "the charger"])
     imgs[85] = bolt_screen("Charging", with_circle=False)
     imgs[86] = bolt_screen("Power is low", with_circle=True)
@@ -180,6 +225,8 @@ def slot_images():
 EXPECTED_RAW = {1: (W, H)}
 for _i in range(2, 51):
     EXPECTED_RAW[_i] = (S, S)
+for _i in range(51, 84):
+    EXPECTED_RAW[_i] = (46, 47) if (_i - 51) % 11 == 0 else (30, 46)
 for _i in (84, 85, 86, 88, 89):
     EXPECTED_RAW[_i] = (S, S)
 

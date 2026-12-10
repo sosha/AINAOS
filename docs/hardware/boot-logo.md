@@ -94,16 +94,24 @@ on the 1440x2560 panel by LK):
 
 `tools/make_logo_charge.py` builds a fully branded partition: it applies
 the slot-0 splice via `make_logo.py`, then replaces slots 1, 2, 3..50,
-84, 85, 86, 88 and 89 with AINAOS-styled frames, each zero-padded to its
-stock slot length and R/B-swapped to BGRA. The 856x856 frames now use a
-**pure black** background (`0,0,0,255`) instead of ink: LK centres the
+51..83, 84, 85, 86, 88 and 89 with AINAOS-styled frames, each zero-padded
+to its stock slot length and R/B-swapped to BGRA. The 856x856 frames use
+a **pure black** background (`0,0,0,255`) instead of ink: LK centres the
 square on the black panel, so the frame edges are invisible (v1's
 `#141414` square read as a grey box). Orange wave fill and warning
-accents are kept. Digit glyphs (51..83) and slot 87 stay stock until
-on-device charging tests show how LK composites the percentage overlay.
-Verified host-side: sha256 `e873ba14…`, all streams fit their slots
-(wave frames ~7 KB vs ~53-95 KB slots), round-trip exact, untouched
-slots byte-identical.
+accents are kept. The digit glyphs (51..83) are re-rendered in Gucina
+(characters identified from stock: slots 51/62/73 are `%`, then `0`..`9`
+per set) on backgrounds matched to our frames the way stock matched its
+own teal fill: set 1 pure black, sets 2/3 brand orange — stock glyphs
+left in place would patch `#131313`/teal rectangles over our frames.
+Glyph alpha is quantized to 3 levels so each stream fits its small
+stock slot (204-680 B; full AA needs ~1-1.6 KB and the splice cannot
+grow slots). Slot 87 stays stock. Verified host-side: sha256
+`63c70dcc…`, all streams fit their slots (wave frames ~7 KB vs
+~53-95 KB slots, digits ~90-280 B), round-trip exact, untouched slots
+byte-identical. Whether LK actually composites the `%` overlay during
+off-mode charging (and over which set) still needs the on-device
+observation in #122/#137.
 
 ```sh
 python3 tools/make_logo_charge.py --stock backups/stock-20261130/logo.img \
