@@ -70,6 +70,8 @@ expect "FLAT-USER: hello from flat binary" "flat binary executed at EL0"
 expect "FLAT-USER: argc=1 envp=NULL" "argc/envp on the initial stack"
 expect "FLAT-USER: argv0=hello.aina" "argv[0] passed and printed"
 expect "FLAT-USER: data segment ok" "initialised .data segment copied"
+expect "LIBAINA: check -42 2b k" "libaina printf-lite %s %d %x %c (#54)"
+expect "LIBAINA: puts ok" "libaina puts (#54); memcpy/memset/strcmp self-checks passed"
 expect "FLAT-USER: PASS" "user program accepted the load"
 
 rej=$(grep -nF "EXEC: rejected crc" "$log" | head -1 | cut -d: -f1 || true)

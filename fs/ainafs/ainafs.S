@@ -720,6 +720,7 @@ free_block_done:
 //   Looks up a name in a directory.
 // ------------------------------------------------------------
 .global afs_lookup
+.global afs_read_dir
 .type afs_lookup, @function
 afs_lookup:
     stp x29, x30, [sp, #-16]!
@@ -849,6 +850,145 @@ lookup_fail:
     ldp x29, x30, [sp], #16
     ret
 .size afs_lookup, . - afs_lookup
+
+// afs_read_dir(dir_inode=x0, out=x1, cap=x2) -> bytes written / -errno
+// Enumerates a directory's live entries (skips tombstones and "."/"..")
+// into fixed 64-byte records: name[56] NUL-padded, inode u32 @56,
+// file_type u32 @60 (1=file, 2=dir, 3=symlink). Stops silently when the
+// output capacity is exhausted (partial listing). Mirror of afs_lookup's
+// block/entry scan, limited to the 12 direct blocks like all dir ops.
+.type afs_read_dir, @function
+afs_read_dir:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+
+    mov x19, x0                      // dir inode
+    mov x20, x1                      // out base
+    mov x21, x2                      // cap bytes
+    mov x22, #0                      // bytes written
+
+    sub sp, sp, #AINAFS_INODE_SIZE
+    mov x23, sp                      // inode scratch
+    mov x0, x19
+    mov x1, x23
+    bl afs_read_inode
+    cbnz x0, readdir_fail_inode
+    ldrh w9, [x23, #0x1C]
+    cmp w9, #IFLAG_DIR
+    b.ne readdir_notdir
+
+    mov x24, #0                      // direct block index
+readdir_block_loop:
+    cmp x24, #AINAFS_DIRECT_BLOCKS
+    b.hs readdir_done
+    mov x27, #8
+    mul x27, x24, x27
+    add x27, x27, #0x20
+    ldr x11, [x23, x27]              // direct block LBA
+    cbz x11, readdir_adv_block
+    sub sp, sp, #AINAFS_BLOCK_SIZE
+    mov x25, sp                      // block buffer
+    mov x0, x11
+    mov x1, x25
+    bl afs_read_fs_block
+    cmp x0, #8
+    b.ne readdir_fail_block
+    mov x26, #0                      // entry offset in block
+readdir_scan:
+    add x27, x26, #12
+    cmp x27, #AINAFS_BLOCK_SIZE
+    b.hi readdir_pop_block
+    ldr x27, [x25, x26]              // entry inode
+    add x11, x25, x26
+    ldrb w28, [x11, #8]              // name_len
+    cbz w28, readdir_pop_block       // end of entries in this block
+    cbz x27, readdir_advance         // tombstone: skip
+    cmp w28, #1
+    b.ne readdir_check_dd
+    ldrb w10, [x11, #12]
+    cmp w10, #0x2E                   // '.'
+    b.eq readdir_advance
+    b readdir_emit
+readdir_check_dd:
+    cmp w28, #2
+    b.ne readdir_emit
+    ldrb w10, [x11, #12]
+    cmp w10, #0x2E
+    b.ne readdir_emit
+    ldrb w10, [x11, #13]
+    cmp w10, #0x2E
+    b.ne readdir_emit
+    b readdir_advance
+readdir_emit:
+    add x11, x22, #64
+    cmp x11, x21
+    b.hi readdir_pop_done            // output full: partial listing
+    add x11, x20, x22                // dest record
+    mov x12, #0
+readdir_zero:
+    cmp x12, #64
+    b.hs readdir_zero_done
+    str xzr, [x11, x12]
+    add x12, x12, #8
+    b readdir_zero
+readdir_zero_done:
+    add x14, x25, x26
+    add x14, x14, #12                // entry name ptr
+    mov x13, #56
+    cmp x28, x13
+    csel x13, x28, x13, lo           // copy_len = min(name_len, 56)
+    mov x12, #0
+readdir_copy:
+    cmp x12, x13
+    b.hs readdir_copy_done
+    ldrb w15, [x14, x12]
+    strb w15, [x11, x12]
+    add x12, x12, #1
+    b readdir_copy
+readdir_copy_done:
+    str w27, [x11, #56]              // inode
+    ldurb w12, [x14, #-3]            // file_type (entry +9)
+    str w12, [x11, #60]
+    add x22, x22, #64
+readdir_advance:
+    add x26, x26, #12
+    add x26, x26, x28
+    add x26, x26, #3
+    mov x11, #-4
+    and x26, x26, x11                // align entry offset up to 4
+    b readdir_scan
+readdir_pop_block:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+readdir_adv_block:
+    add x24, x24, #1
+    b readdir_block_loop
+readdir_pop_done:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+readdir_done:
+    mov x0, x22
+    add sp, sp, #AINAFS_INODE_SIZE
+    b readdir_restore
+readdir_notdir:
+    mov x0, #ENOTDIR
+    b readdir_fail_inode
+readdir_fail_block:
+    add sp, sp, #AINAFS_BLOCK_SIZE
+readdir_fail_inode:
+    add sp, sp, #AINAFS_INODE_SIZE
+readdir_restore:
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size afs_read_dir, . - afs_read_dir
 
 // ------------------------------------------------------------
 // afs_create(dir_inode, name, name_len, mode) -> x0 (new_inode or <0 error)

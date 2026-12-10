@@ -77,6 +77,9 @@
 .equ SYS_POWEROFF,   28
 .equ SYS_AINA_MKDIR, 29
 .equ SYS_AINA_RENAME, 30
+.equ SYS_AINA_READDIR, 31
+.equ SYS_AINA_STATFS,  32
+.equ SYS_TASK_LIST,    33
 
 .equ EPERM,   -1
 .equ ENOENT,  -2
@@ -209,6 +212,12 @@ syscall_dispatch:
     b.eq sys_aina_mkdir
     cmp x8, #SYS_AINA_RENAME
     b.eq sys_aina_rename
+    cmp x8, #SYS_AINA_READDIR
+    b.eq sys_aina_readdir
+    cmp x8, #SYS_AINA_STATFS
+    b.eq sys_aina_statfs
+    cmp x8, #SYS_TASK_LIST
+    b.eq sys_task_list
 
     mov x0, #ENOSYS
     b sys_return
@@ -1380,6 +1389,392 @@ fs_unlink_out:
     mov x0, #ENODEV
     b sys_return
 #endif
+
+// aina_readdir(path=x0, buf=x1, cap=x2) -> bytes / -errno (#35)
+// Resolves the full path, then enumerates the directory with afs_read_dir
+// (64-byte records: name[56], inode u32, type u32). Path resolution walks
+// all components via afs_lookup, "." components skipped, ".." resolved as
+// a stored name.
+sys_aina_readdir:
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+    mov x19, x0                      // user path ptr (temp)
+    mov x24, x1                      // out buf
+    mov x25, x2                      // cap
+    cmp x25, #64
+    b.hs fs_rd_cap_ok
+    mov x0, #EINVAL
+    b sys_return
+fs_rd_cap_ok:
+    sub sp, sp, #256                 // path copy buf
+    mov x20, sp
+    adrp x9, g_fs_mounted
+    add x9, x9, :lo12:g_fs_mounted
+    ldr x9, [x9]
+    cbnz x9, fs_rd_mounted
+    mov x0, #ENODEV
+    b fs_rd_out
+fs_rd_mounted:
+    mov x21, #0                      // path len
+fs_rd_copy:
+    cmp x21, #256
+    b.hs fs_rd_toolong
+    mov x0, x19
+    add x0, x0, x21
+    mov x1, #1
+    bl user_range_ok
+    cbnz x0, fs_rd_out               // -EFAULT
+    ldrb w9, [x19, x21]
+    cbz w9, fs_rd_copied
+    strb w9, [x20, x21]
+    add x21, x21, #1
+    b fs_rd_copy
+fs_rd_toolong:
+    mov x0, #EINVAL
+    b fs_rd_out
+fs_rd_copied:
+    cbz x21, fs_rd_enoent
+    strb wzr, [x20, x21]
+    adrp x9, g_fs_root_inode
+    add x9, x9, :lo12:g_fs_root_inode
+    ldr x22, [x9]
+    cbnz x22, fs_rd_resolve
+    mov x22, #2                      // mkfs root is always inode 2
+fs_rd_resolve:
+    mov x23, #0                      // cursor
+fs_rd_loop:
+    cmp x23, x21
+    b.hs fs_rd_resolved
+    ldrb w9, [x20, x23]
+    cmp w9, #0x2F
+    b.ne fs_rd_comp
+    add x23, x23, #1
+    b fs_rd_loop
+fs_rd_comp:
+    mov x26, x23                     // component start
+    mov x27, x23                     // component scan cursor
+fs_rd_scan:
+    cmp x27, x21
+    b.hs fs_rd_scanned
+    ldrb w10, [x20, x27]
+    cmp w10, #0x2F
+    b.eq fs_rd_scanned
+    add x27, x27, #1
+    b fs_rd_scan
+fs_rd_scanned:
+    sub x10, x27, x26                // component length
+    cmp x10, #1
+    b.ne fs_rd_lookup
+    ldrb w10, [x20, x26]
+    cmp w10, #0x2E                   // "." component: skip
+    b.ne fs_rd_lookup
+    mov x23, x27
+    b fs_rd_loop
+fs_rd_lookup:
+    mov x0, x22                      // current dir
+    add x1, x20, x26
+    sub x2, x27, x26
+    bl afs_lookup
+    cmp x0, #0
+    b.lt fs_rd_out                   // propagate -ENOENT/-ENOTDIR/-EIO
+    mov x22, x0
+    mov x23, x27
+    b fs_rd_loop
+fs_rd_resolved:
+    mov x0, x24
+    mov x1, x25
+    bl user_range_ok
+    cbnz x0, fs_rd_out               // -EFAULT
+    mov x0, x22
+    mov x1, x24
+    mov x2, x25
+    bl afs_read_dir                  // -ENOTDIR if not a directory
+fs_rd_out:
+    add sp, sp, #256
+    b sys_return
+fs_rd_enoent:
+    mov x0, #ENOENT
+    b fs_rd_out
+#else
+    mov x0, #ENODEV
+    b sys_return
+#endif
+
+// -------------------------------------------------------------------
+// STATFS handler (issue #55) - filesystem statistics
+// -------------------------------------------------------------------
+// sys_aina_statfs(x0 = out_buf) -> 0 / -errno
+// out_buf layout (64 bytes):
+//   +0  u64 f_bsize   = 4096
+//   +8  u64 f_frsize  = 4096
+//   +16 u64 f_blocks  = total blocks
+//   +24 u64 f_bfree   = free blocks
+//   +32 u64 f_files   = total inodes
+//   +40 u64 f_ffree   = free inodes
+//   +48 u64 f_bavail  = free blocks (same as f_bfree)
+//   +56 reserved (8 bytes)
+sys_aina_statfs:
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+    mov x19, x0                      // out_buf
+    mov x20, #64                     // size
+    bl user_range_ok
+    cbnz x0, sys_return              // -EFAULT
+
+    // Check if mounted
+    adrp x9, g_fs_mounted
+    add x9, x9, :lo12:g_fs_mounted
+    ldr x9, [x9]
+    cbnz x9, statfs_mounted
+    mov x0, #ENODEV
+    b sys_return
+
+statfs_mounted:
+    // Prepare statfs buffer on stack (64 bytes)
+    sub sp, sp, #64
+    mov x21, sp                      // kernel statfs buffer
+
+    // f_bsize = 4096
+    mov x0, #4096
+    str x0, [x21, #0]
+    // f_frsize = 4096
+    str x0, [x21, #8]
+
+    // f_blocks = total_blocks
+    adrp x0, g_fs_total_blocks
+    add x0, x0, :lo12:g_fs_total_blocks
+    ldr x0, [x0]
+    str x0, [x21, #16]               // f_blocks
+
+    // f_bfree = count free blocks from bitmap
+    // bitmap_lba = g_fs_block_bitmap_lba (sector LBA)
+    // bitmap_blocks = g_fs_block_bitmap_blocks (number of FS-blocks in bitmap)
+    // Each FS-block = 4096 bytes = 32768 bits
+    // We read each bitmap FS-block and count zero bits (free)
+    adrp x0, g_fs_block_bitmap_blocks
+    add x0, x0, :lo12:g_fs_block_bitmap_blocks
+    ldr w0, [x0]                     // bitmap_blocks (u32 in the superblock;
+                                     // mount stores it with str w26 — a 64-bit
+                                     // load here would pull in the adjacent
+                                     // BSS word and inflate the scan bound)
+    mov x22, x0                      // x22 = bitmap_blocks
+
+    adrp x0, g_fs_block_bitmap_lba
+    add x0, x0, :lo12:g_fs_block_bitmap_lba
+    ldr x0, [x0]                     // bitmap_lba (sector)
+    mov x23, x0                      // x23 = bitmap_lba
+
+    mov x24, #0                      // free_blocks = 0
+    mov x25, #0                      // block_index = 0
+
+statfs_bm_loop:
+    cmp x25, x22
+    b.hs statfs_bm_done
+
+    // Read one bitmap FS-block (4096 bytes = 8 sectors).
+    // g_fs_block_bitmap_lba is an FS-block index relative to the partition
+    // start (same convention afs_alloc_block/afs_read_inode use), so
+    // fsblk = bitmap_lba + block_index.
+    mov x0, x23
+    add x0, x0, x25                  // fsblk = bitmap_lba + block_index
+    sub sp, sp, #4096                // temp buffer
+    mov x1, sp
+    bl afs_read_fs_block
+    cmp x0, #0
+    b.lt statfs_bm_err
+
+    // Scan 4096 bytes for zero bits
+    mov x26, sp                      // buffer ptr
+    mov x27, #4096                   // bytes remaining
+    mov x28, #0                      // free in this block
+
+statfs_bm_scan:
+    cmp x27, #0
+    b.eq statfs_bm_block_done
+    ldrb w29, [x26], #1            // w29 = byte value
+    // Count zero bits: iterate through all 8 bits
+    mov w30, w29                     // w30 = byte value
+    mov x9, #0                       // free count for this byte
+    mov x10, #8                      // bits remaining
+1:
+    tbnz w30, 0, 2f                  // bit 0 set (used)
+    add x9, x9, #1                   // bit is 0 (free)
+2:
+    lsr w30, w30, #1                 // check next bit
+    sub x10, x10, #1
+    cbnz x10, 1b                     // if not zero, continue
+    add x28, x28, x9                 // add free count to block total
+    sub x27, x27, #1                 // bytes remaining--
+    b statfs_bm_scan
+
+statfs_bm_block_done:
+    add x24, x24, x28                // free_blocks += free_in_this_block
+    add sp, sp, #4096                // free temp buffer
+    add x25, x25, #1                 // block_index++
+    b statfs_bm_loop
+
+statfs_bm_err:
+    // Error reading bitmap block, just use what we have
+    b statfs_bm_done
+
+statfs_bm_done:
+    // Clamp free blocks to the filesystem size (bitmap tail bits past
+    // total_blocks may read as free).
+    ldr x0, [x21, #16]               // total blocks
+    cmp x24, x0
+    b.ls 1f
+    mov x24, x0
+1:
+    str x24, [x21, #24]              // f_bfree
+
+    // f_files = inode_count
+    adrp x0, g_fs_inode_count
+    add x0, x0, :lo12:g_fs_inode_count
+    ldr x0, [x0]
+    str x0, [x21, #32]               // f_files
+
+    // f_ffree = count of inodes with mode == 0. Scan the inode table one
+    // FS-block at a time (16 inodes of 256 bytes per block), stopping at
+    // inode_count. g_fs_inode_table_lba is an FS-block index (cf.
+    // afs_read_inode). On a read error, keep the count so far.
+    adrp x0, g_fs_inode_table_lba
+    add x0, x0, :lo12:g_fs_inode_table_lba
+    ldr x22, [x0]                    // x22 = inode table fsblk base
+
+    adrp x0, g_fs_inode_count
+    add x0, x0, :lo12:g_fs_inode_count
+    ldr w23, [x0]                    // x23 = inode_count
+
+    add x24, x23, #15
+    lsr x24, x24, #4                 // x24 = ceil(inode_count / 16) blocks
+    mov x25, #0                      // free_inodes = 0
+    mov x26, #0                      // block = 0
+
+statfs_ino_bloop:
+    cmp x26, x24
+    b.hs statfs_inode_done
+
+    mov x0, x22
+    add x0, x0, x26                  // fsblk = table_base + block
+    sub sp, sp, #4096
+    mov x1, sp
+    bl afs_read_fs_block
+    cmp x0, #0
+    b.lt statfs_ino_err
+
+    mov x27, #0                      // j (inode within block)
+statfs_ino_iloop:
+    cmp x27, #16
+    b.hs statfs_ino_bdone
+    mov x28, x26
+    lsl x28, x28, #4                 // block * 16
+    add x28, x28, x27                // global inode index
+    cmp x28, x23
+    b.hs statfs_ino_bdone            // past inode_count
+    mov x29, x27
+    lsl x29, x29, #8                 // j * 256
+    ldrh w30, [sp, x29]              // inode mode
+    cbnz w30, statfs_ino_used
+    add x25, x25, #1                 // free_inodes++
+statfs_ino_used:
+    add x27, x27, #1
+    b statfs_ino_iloop
+
+statfs_ino_bdone:
+    add sp, sp, #4096
+    add x26, x26, #1
+    b statfs_ino_bloop
+
+statfs_ino_err:
+    add sp, sp, #4096                // partial count kept
+
+statfs_inode_done:
+    str x25, [x21, #40]              // f_ffree
+
+    // f_bavail = f_bfree
+    ldr x0, [x21, #24]
+    str x0, [x21, #48]
+
+    // Copy 64-byte statfs to user space
+    mov x0, x19                      // user dst
+    mov x1, x21                      // kernel src
+    mov x2, #64
+    bl copy_to_user
+    add sp, sp, #64                  // drop statfs scratch before sys_return pops
+    b sys_return
+
+#else
+    mov x0, #ENODEV
+    b sys_return
+#endif
+
+// -------------------------------------------------------------------
+// TASK LIST handler (issue #55) - list all tasks
+// -------------------------------------------------------------------
+// sys_task_list(x0 = out_buf) -> task_count
+// out_buf layout: array of struct { u32 pid; u32 state; u32 ppid; } (12 bytes each)
+// MAX_TASKS entries = 96 bytes total
+sys_task_list:
+    mov x19, x0                      // out_buf
+    mov x20, #96                     // MAX_TASKS * 12
+    bl user_range_ok
+    cbnz x0, sys_return              // -EFAULT
+
+    // Prepare output buffer on stack
+    sub sp, sp, #96
+    mov x21, sp                      // kernel buffer
+
+    mov x22, #0                      // task_index
+    mov x23, #0                      // task_count
+
+task_list_loop:
+    cmp x22, #8                      // MAX_TASKS = 8
+    b.ge task_list_done
+
+    // Check task state
+    adrp x24, g_tcb_array
+    add x24, x24, :lo12:g_tcb_array
+    mov x25, #TCB_SIZE
+    mul x25, x22, x25                // x25 = x22 * TCB_SIZE
+    add x24, x24, x25                // x24 = TCB address
+
+    ldr w26, [x24, #TCB_STATE]       // state
+    cmp w26, #ST_UNUSED
+    beq task_list_next
+
+    // Task is active, get pid and ppid
+    // pid = task_index (since PID == TCB index)
+    // But wait: pid is stored in the TCB? Or is it just the index?
+    // In sys_getpid: g_current_task holds the PID. So pid = index.
+    // ppid is at TCB_PPID offset
+    ldr w27, [x24, #TCB_PPID]        // ppid
+
+    // Write entry to kernel buffer
+    // offset = task_count * 12 (pid/state/ppid, 4 bytes each)
+    mov x28, x23
+    add x28, x28, x23                // 2*count
+    add x28, x28, x23                // 3*count
+    lsl x28, x28, #2                 // 12*count
+    add x28, x21, x28                // kernel buffer + task_count * 12
+
+    str w22, [x28], #4               // pid
+    str w26, [x28], #4               // state
+    str w27, [x28], #4               // ppid
+
+    add x23, x23, #1                 // task_count++
+
+task_list_next:
+    add x22, x22, #1
+    b task_list_loop
+
+task_list_done:
+    // Copy kernel buffer to user space
+    mov x0, x19                      // user dst
+    mov x1, x21                      // kernel src
+    mov x2, #96
+    bl copy_to_user
+    add sp, sp, #96                  // drop scratch before sys_return pops
+
+    mov x0, x23                      // return task_count
+    b sys_return
 
 // ---- AINA-FS path helpers for mkdir/rename (#53) --------------------------
 // fs_copy_path(x0 = user ptr, x1 = kernel buf(256)) -> x0 = 0 / -EFAULT /

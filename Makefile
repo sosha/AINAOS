@@ -290,9 +290,9 @@ el0elf: $(EL0_ELF)
 
 # Flat AINA user binary (#52): linked at the fixed user window, wrapped by
 # tools/mkainabin.py, then embedded into the loader acceptance image.
-$(FLAT_ELF): user/flat_hello.S user/flat.ld
+$(FLAT_ELF): user/flat_hello.S user/lib/libaina.S user/flat.ld
 	@mkdir -p $(BUILD)
-	$(CC) $(AARCH64_FLAGS) -DFLAT_USER_BUILD -T user/flat.ld -o $@ user/flat_hello.S
+	$(CC) $(AARCH64_FLAGS) -DFLAT_USER_BUILD -DLIBAINA_BUILD -T user/flat.ld -o $@ user/flat_hello.S user/lib/libaina.S
 
 $(FLAT_AINA): $(FLAT_ELF) $(MKAINABIN)
 	$(PYTHON) $(MKAINABIN) --elf $(FLAT_ELF) --out $@
@@ -478,7 +478,7 @@ else
 endif
 
 stage2:
-	@test -f tools/stage2.py || { echo "tools/stage2.py is not implemented yet (issue #12)."; exit 1; }
+	@test -f tools/stage2.py || { echo "tools/stage2.py is missing (issue #105)."; exit 1; }
 	$(PYTHON) tools/stage2.py --out $(BUILD)/stage2.bin
 
 # Decode a raw expdb dump (#108): dump the expdb partition read-only

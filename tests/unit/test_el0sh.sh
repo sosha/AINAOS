@@ -102,8 +102,33 @@ sleep 0.3
 send 3 "ho bs-marker"    || true
 send 3 "pid"             || true
 send 3 "uptime"          || true
+# AINA-FS commands (#35): init mounted the RAM FS image at boot.
+send 3 "mount"            || true
+send 3 "cat /init.conf"   || true
+send 3 "stat /init.conf"  || true
+send 3 "write /note.txt fs-marker" || true
+send 3 "cat /note.txt"    || true
+send 3 "mkdir /docs"      || true
+send 3 "ls /"             || true
+send 3 "ls /docs"         || true   # empty directory
+send 3 "ls /missing"      || true   # -ENOENT error path
+send 3 "cp /init.conf /copy.txt" || true
+send 3 "mv /copy.txt /moved.txt" || true
+send 3 "stat /copy.txt"   || true   # moved away: -ENOENT
+send 3 "clock"            || true
+send 3 "kill 999"         || true   # pid >= MAX_TASKS: -EINVAL
+send 3 "kill 5"           || true   # unused slot: -ESRCH
+send 3 "kill"             || true   # usage error
+send 3 "df"               || true
+send 3 "ps"               || true
+send 3 "mkdir /docs"      || true   # second time: -EEXIST error path
+send 3 "rm /note.txt"     || true
+send 3 "cat /note.txt"    || true   # gone: -ENOENT error path
+send 3 "stat /missing"    || true   # -ENOENT error path
+send 3 "write /persist.txt respawn-marker" || true
 send 3 "nosuchcmd"       || true
 send 3 "exit"            || true   # 2nd incarnation prompt must follow
+send 3 "cat /persist.txt" || true   # file written by incarnation 1 survives
 send 3 "exit"            || true   # table exhausted -> drain -> PASS
 
 wait_for "INIT: PASS supervision complete" 100 || true
@@ -132,7 +157,33 @@ if [ "$banners" -ge 2 ]; then
 else
     bad "expected >= 2 shell banners (respawn), saw $banners"
 fi
-check "commands: help echo uptime pid exit" "help lists the EL0 commands"
+check "commands: help echo uptime pid exit reboot poweroff mount ls cat stat rm mkdir write cp mv clock kill df ps" "help lists the EL0 commands"
+check "mount: aina-fs mounted at /" "mount probes the init-owned FS mount (#35)"
+check_line "service sh" "cat /init.conf prints the FS file (#35)"
+check_re 'stat: /init.conf inode=[0-9]+ size=22 file' "stat reports inode+size of /init.conf (#35)"
+check "write: /note.txt ok" "write creates/truncates a file (#35)"
+check_line "fs-marker" "cat reads back the written file (#35)"
+check "mkdir: /docs created" "mkdir creates a directory (#35)"
+check_line "init.conf" "ls / lists init.conf (#35)"
+check_line "note.txt" "ls / lists the written file (#35)"
+check_line "docs/" "ls / marks directories with / (#35)"
+check "(empty)" "ls of an empty directory prints (empty) (#35)"
+check "ls: /missing: err=-2" "ls of a missing path reports -ENOENT (#35)"
+check "cp: /init.conf -> /copy.txt ok" "cp copies a file (#55)"
+check "mv: /copy.txt -> /moved.txt ok" "mv renames the copy (#55)"
+check "stat: /copy.txt: err=-2" "source path is gone after mv (#55)"
+check_re 'clock: [0-9]+:[0-9]+:[0-9]+ \(since boot\)' "clock prints elapsed h:m:s (#55)"
+check "kill: 999: err=-22" "kill out-of-range pid reports -EINVAL (#55)"
+check "kill: 5: err=-3" "kill unused pid reports -ESRCH (#55)"
+check "kill: usage: kill <pid>" "kill without arg prints usage (#55)"
+check_re 'df: blocks=[0-9]+ free=[0-9]+ inodes=[0-9]+ free_inodes=[0-9]+' "df prints FS usage (#55)"
+check_line "pid ppid state" "ps prints header (#55)"
+check_re '^[0-9]+ 1 running' "ps lists the running shell with ppid 1 (#55)"
+check_re 'mkdir: /docs: err=-[0-9]+' "second mkdir fails cleanly with errno (#35)"
+check "rm: /note.txt removed" "rm unlinks the file (#35)"
+check "cat: /note.txt: err=-2" "cat of removed file reports -ENOENT (#35)"
+check "stat: /missing: err=-2" "stat of missing file reports -ENOENT (#35)"
+check_line "respawn-marker" "file written by shell #1 is readable after respawn (#35)"
 check_line "el0-marker" "echo prints its argument"
 check_line "bs-marker" "backspace editing works (ecX<DEL>ho -> echo)"
 check_re '^pid=[0-9]+' "pid prints the shell's EL0 pid"
@@ -156,5 +207,5 @@ if [ "$fail" -ne 0 ]; then
     exit 1
 fi
 
-echo "RESULT: PASS (EL0 shell supervised by init: prompts, commands, exit+respawn #53)"
+echo "RESULT: PASS (EL0 shell supervised by init: prompts, commands, exit+respawn #53; AINA-FS mount/ls/cat/stat/write/rm/mkdir #35; cp/mv/clock/kill/df/ps #55)"
 exit 0

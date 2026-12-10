@@ -118,6 +118,32 @@ fault_entry:
     cbnz x10, fault_recover
 3:
     bl fault_dispatch
+    // Classify the ESR exception class for the coded panic (#18):
+    // P01 data abort (EC 0x24/0x25), P02 instruction abort (0x20/0x21),
+    // P03 undefined instruction (0x00), P05 everything else. x19 still
+    // holds fault_frame (fault_dispatch saves/restores x19).
+    ldr x0, [x19, #FF_ESR]
+    lsr x0, x0, #26
+    and w0, w0, #0x3f
+    cmp w0, #0x24                  // data abort, lower EL
+    b.eq 4f
+    cmp w0, #0x25                  // data abort, current EL
+    b.eq 4f
+    cmp w0, #0x20                  // instruction abort, lower EL
+    b.eq 5f
+    cmp w0, #0x21                  // instruction abort, current EL
+    b.eq 5f
+    cbnz w0, 6f
+    mov w0, #3                     // EC 0x00: undefined instruction (P03)
+    b panic
+4:
+    mov w0, #1                     // P01 data abort
+    b panic
+5:
+    mov w0, #2                     // P02 instruction abort
+    b panic
+6:
+    mov w0, #5                     // P05 other synchronous fault
     b panic
 
 // A fault inside the fault reporter. Do not recurse; report once, then park.
@@ -130,9 +156,10 @@ fault_nested:
     str x10, [x9]
     adr x0, msg_nested
     bl uart_puts
-1:
-    wfi
-    b 1b
+    // Blink P08 forever via the coded-panic loop (#18). Direct branch to
+    // panic_blink (not panic) so the banner is not reprinted mid-cascade.
+    mov w0, #8
+    b panic_blink
 
 // Return from a guarded peek/poke that faulted.
 fault_recover:

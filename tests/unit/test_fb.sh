@@ -90,6 +90,10 @@ send "$log" 3 "$(peek_at 1000 1120)"       || true
 send "$log" 3 "$(peek_at 900 1990)"       || true
 send "$log" 3 "$(peek_at 34 1570)"       || true
 send "$log" 3 "$(peek_at 500 2280)"       || true
+# Phone status strip (#124): SIM1 crossed-out slash + signal bars, battery.
+send "$log" 3 "$(peek_at 1177 31)"       || true
+send "$log" 3 "$(peek_at 1158 47)"       || true
+send "$log" 3 "$(peek_at 1364 33)"       || true
 
 exec 3>&-
 kill "$qpid" 2>/dev/null || true
@@ -117,6 +121,9 @@ expect "peek 0x0000000048627FA0 = 0xFF1E1E1EFF1E1E1E" "dark eMMC tile (#1E1E1E)"
 expect "peek 0x0000000048AEF510 = 0xFF1E1E1EFF1E1E1E" "dark Console tile (#1E1E1E)"
 expect "peek 0x000000004889FD88 = 0xFFE8F0F3FFE8F0F3" "console PAPER header glyph pixel"
 expect "peek 0x0000000048C86BD0 = 0xFF1E1E1EFF1E1E1E" "dark Settings tile (#1E1E1E)"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 31*FB_STRIDE + 1177*4))) = 0xFF2B6AFFFF2B6AFF" "SIM1 crossed-out slash orange (#124)"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 47*FB_STRIDE + 1158*4))) = 0xFFBCC5C9FFBCC5C9" "SIM1 signal bars muted (#124)"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 33*FB_STRIDE + 1364*4))) = 0xFFBCC5C9FFBCC5C9" "battery outline muted (#124)"
 
 if [ "$fail" -eq 0 ]; then
     echo "RESULT: PASS (Slab-Metro tiles, harness bar, console buffer, RGBA8888 verified)"

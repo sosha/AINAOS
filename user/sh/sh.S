@@ -11,7 +11,19 @@
 // the shell loops until `exit`, then init reaps it and advances to the
 // next table entry — exactly like any other supervised service.
 //
-// Commands: help, echo <text>, uptime, pid, exit, reboot, poweroff.
+// Commands: help, echo <text>, uptime, pid, exit, reboot, poweroff,
+// mount, ls [path], cat <path>, stat <path>, rm <path>, mkdir <path>,
+// write <path> <text> (one-line create/truncate write) (#35),
+// cp <src> <dst>, mv <src> <dst>, clock (T+ h:m:s, no RTC), kill <pid>,
+// df (AINA-FS usage via SYS_AINA_STATFS 32), ps (task table via
+// SYS_TASK_LIST 33) (#55).
+// Not yet: edit (needs a second line-reader loop), calc (needs an
+// expression evaluator); pipes/redirection need fork/pipe syscalls.
+// The FS commands use the SYS_AINA_* surface (open 20 / read 21 /
+// write 22 / close 23 / fstat 25 / unlink 26 / mkdir 29 / readdir 31);
+// init (PID 1) owns SYS_AINA_MOUNT, so `mount` here only probes the
+// root open (-EISDIR proves the mount). `ls` defaults to "/" and marks
+// directories with a trailing '/'.
 // Unknown commands are rejected by name. Line editing: CR/LF ends the line, backspace/DEL
 // erase, printable ASCII is echoed, lines cap at 127 chars, and ESC
 // sequences (arrow keys etc.) are swallowed — history recall is not
@@ -162,6 +174,58 @@ sh_arg_done:
     mov x1, #8
     bl tok_eq
     cbnz x0, sh_do_poweroff
+    adr x0, cmd_mount
+    mov x1, #5
+    bl tok_eq
+    cbnz x0, sh_do_mount
+    adr x0, cmd_ls
+    mov x1, #2
+    bl tok_eq
+    cbnz x0, sh_do_ls
+    adr x0, cmd_cat
+    mov x1, #3
+    bl tok_eq
+    cbnz x0, sh_do_cat
+    adr x0, cmd_stat
+    mov x1, #4
+    bl tok_eq
+    cbnz x0, sh_do_stat
+    adr x0, cmd_rm
+    mov x1, #2
+    bl tok_eq
+    cbnz x0, sh_do_rm
+    adr x0, cmd_mkdir
+    mov x1, #5
+    bl tok_eq
+    cbnz x0, sh_do_mkdir
+    adr x0, cmd_write
+    mov x1, #5
+    bl tok_eq
+    cbnz x0, sh_do_write
+    adr x0, cmd_cp
+    mov x1, #2
+    bl tok_eq
+    cbnz x0, sh_do_cp
+    adr x0, cmd_mv
+    mov x1, #2
+    bl tok_eq
+    cbnz x0, sh_do_mv
+    adr x0, cmd_clock
+    mov x1, #5
+    bl tok_eq
+    cbnz x0, sh_do_clock
+    adr x0, cmd_kill
+    mov x1, #4
+    bl tok_eq
+    cbnz x0, sh_do_kill
+    adr x0, cmd_df
+    mov x1, #2
+    bl tok_eq
+    cbnz x0, sh_do_df
+    adr x0, cmd_ps
+    mov x1, #2
+    bl tok_eq
+    cbnz x0, sh_do_ps
     b sh_do_unknown
 
 // tok_eq(x0 = cmd string, x1 = cmd length) -> x0 = 1 if token1 matches.
@@ -259,6 +323,801 @@ sh_poweroff_ipc_fail:
     adr x0, msg_ipc_fail
     bl u_print
     b sh_prompt
+
+// ---- AINA-FS commands (#35) -------------------------------------------
+// All take the rest of the line (arg at linebuf+x23, NUL-terminated) as
+// the path (no quoting; spaces in names unsupported). Errors print
+// "<cmd>: <path>: err=<signed errno>". Register use: x25-x28 locals,
+// preserved across the u_* helpers and syscalls.
+
+// sh_err_report(x0 = "cmd: " prefix, x1 = path, x2 = -errno)
+// Prints prefix + path + ": err=" + signed value + CRLF. Returns.
+sh_err_report:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    sub sp, sp, #16
+    str x2, [sp]                     // errno survives the u_print calls
+    mov x19, x0
+    mov x20, x1
+    mov x0, x19
+    bl u_print
+    mov x0, x20
+    bl u_print
+    adr x0, msg_err_mid
+    bl u_print
+    ldr x0, [sp]
+    cmp x0, #0
+    b.ge sh_err_pos
+    mov w9, #'-'
+    mov x10, x0
+    mov w0, w9
+    bl u_putc
+    neg x0, x10
+    bl u_putdec
+    b sh_err_done
+sh_err_pos:
+    bl u_putdec
+sh_err_done:
+    adr x0, msg_crlf
+    bl u_print
+    add sp, sp, #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// close(fd in x26) — tiny local wrapper (clobbers x0-x2, x8 only).
+sh_fs_close:
+    mov x0, x26
+    mov x8, #23                      // SYS_AINA_CLOSE
+    svc #0
+    ret
+
+sh_do_mount:
+    // Probe: open("/") on a mounted FS fails with -EISDIR (the root
+    // resolved but directories cannot be opened) — that proves the
+    // mount. -ENODEV means no FS/mount; PID 1 owns SYS_AINA_MOUNT.
+    adr x0, str_root
+    mov x1, #0                       // O_RDONLY
+    mov x8, #20                      // SYS_AINA_OPEN
+    svc #0
+    cmp x0, #0
+    b.ge sh_mount_open_ok
+    mov x10, #21
+    neg x10, x10                     // -EISDIR
+    cmp x0, x10
+    b.eq sh_mount_ok
+    b sh_mount_fail
+sh_mount_open_ok:
+    mov x26, x0
+    bl sh_fs_close
+sh_mount_ok:
+    adr x0, msg_mount_ok
+    bl u_print
+    b sh_prompt
+sh_mount_fail:
+    mov x27, x0
+    adr x0, msg_mount_fail
+    adr x1, str_root
+    mov x2, x27
+    bl sh_err_report
+    b sh_prompt
+
+sh_do_ls:
+    cmp x23, x21
+    b.hs sh_ls_root
+    add x25, x24, x23                // path arg
+    b sh_ls_go
+sh_ls_root:
+    adr x25, str_root                // default: "/"
+sh_ls_go:
+    mov x0, x25
+    adr x1, fs_dirbuf
+    mov x2, #4096
+    mov x8, #31                      // SYS_AINA_READDIR
+    svc #0
+    cmp x0, #0
+    b.lt sh_ls_fail
+    mov x26, x0                      // bytes of 64-byte records
+    cbz x26, sh_ls_empty
+    mov x27, #0                      // record offset
+sh_ls_loop:
+    cmp x27, x26
+    b.hs sh_prompt
+    adr x9, fs_dirbuf
+    add x28, x9, x27                 // record ptr (name is NUL-padded)
+    mov x0, x28
+    bl u_print
+    adr x9, fs_dirbuf                // reload: u_print clobbers x9
+    add x10, x27, #60
+    ldr w10, [x9, x10]               // file_type (2 = dir)
+    cmp w10, #2
+    b.ne sh_ls_no_slash
+    mov w0, #0x2F                    // '/'
+    bl u_putc
+sh_ls_no_slash:
+    adr x0, msg_crlf
+    bl u_print
+    add x27, x27, #64
+    b sh_ls_loop
+sh_ls_empty:
+    adr x0, msg_ls_empty
+    bl u_print
+    b sh_prompt
+sh_ls_fail:
+    mov x27, x0
+    adr x0, msg_ls1
+    mov x1, x25
+    mov x2, x27
+    bl sh_err_report
+    b sh_prompt
+
+sh_do_cat:
+    cmp x23, x21
+    b.hs sh_cat_usage
+    add x25, x24, x23                // path
+    mov x0, x25
+    mov x1, #0                       // O_RDONLY
+    mov x8, #20
+    svc #0
+    cmp x0, #0
+    b.lt sh_cat_open_fail
+    mov x26, x0                      // fd
+    mov w28, #10                     // last byte seen (LF: none yet)
+sh_cat_loop:
+    mov x0, x26
+    adr x1, fs_iobuf
+    mov x2, #256
+    mov x8, #21                      // SYS_AINA_READ
+    svc #0
+    cmp x0, #0
+    b.lt sh_cat_read_fail
+    cbz x0, sh_cat_done
+    mov x27, x0                      // n
+    mov x0, #1
+    adr x1, fs_iobuf
+    mov x2, x27
+    mov x8, #1                       // SYS_WRITE to stdout
+    svc #0
+    adr x9, fs_iobuf
+    sub x10, x27, #1
+    ldrb w28, [x9, x10]
+    b sh_cat_loop
+sh_cat_done:
+    bl sh_fs_close
+    cmp w28, #0x0A
+    b.eq sh_prompt
+    adr x0, msg_crlf
+    bl u_print
+    b sh_prompt
+sh_cat_open_fail:
+    mov x27, x0
+    adr x0, msg_cat1
+    mov x1, x25
+    mov x2, x27
+    bl sh_err_report
+    b sh_prompt
+sh_cat_read_fail:
+    mov x27, x0
+    bl sh_fs_close
+    adr x0, msg_cat1
+    mov x1, x25
+    mov x2, x27
+    bl sh_err_report
+    b sh_prompt
+sh_cat_usage:
+    adr x0, msg_cat_usage
+    bl u_print
+    b sh_prompt
+
+sh_do_stat:
+    cmp x23, x21
+    b.hs sh_stat_usage
+    add x25, x24, x23                // path
+    mov x0, x25
+    mov x1, #0
+    mov x8, #20
+    svc #0
+    cmp x0, #0
+    b.lt sh_stat_open_fail
+    mov x26, x0                      // fd
+    mov x0, x26
+    adr x1, fs_statbuf
+    mov x8, #25                      // SYS_AINA_FSTAT
+    svc #0
+    cmp x0, #0
+    b.lt sh_stat_fstat_fail
+    bl sh_fs_close
+    adr x0, msg_stat1
+    bl u_print
+    mov x0, x25
+    bl u_print
+    adr x0, msg_stat_inode
+    bl u_print
+    adr x9, fs_statbuf
+    ldr x0, [x9]                     // inode
+    bl u_putdec
+    adr x0, msg_stat_size
+    bl u_print
+    adr x9, fs_statbuf               // reload: u_print clobbers x9
+    ldr x0, [x9, #8]                 // size
+    bl u_putdec
+    adr x9, fs_statbuf
+    ldrh w10, [x9, #20]              // flags (1 = directory)
+    cmp w10, #1
+    b.eq sh_stat_dir
+    adr x0, msg_stat_file
+    bl u_print
+    b sh_prompt
+sh_stat_dir:
+    adr x0, msg_stat_dir
+    bl u_print
+    b sh_prompt
+sh_stat_open_fail:
+    mov x27, x0
+    adr x0, msg_stat1
+    mov x1, x25
+    mov x2, x27
+    bl sh_err_report
+    b sh_prompt
+sh_stat_fstat_fail:
+    mov x27, x0
+    bl sh_fs_close
+    adr x0, msg_stat1
+    mov x1, x25
+    mov x2, x27
+    bl sh_err_report
+    b sh_prompt
+sh_stat_usage:
+    adr x0, msg_stat_usage
+    bl u_print
+    b sh_prompt
+
+sh_do_rm:
+    cmp x23, x21
+    b.hs sh_rm_usage
+    add x25, x24, x23                // path
+    mov x0, x25
+    mov x8, #26                      // SYS_AINA_UNLINK
+    svc #0
+    cmp x0, #0
+    b.lt sh_rm_fail
+    adr x0, msg_rm1
+    bl u_print
+    mov x0, x25
+    bl u_print
+    adr x0, msg_rm_tail
+    bl u_print
+    b sh_prompt
+sh_rm_fail:
+    mov x27, x0
+    adr x0, msg_rm1
+    mov x1, x25
+    mov x2, x27
+    bl sh_err_report
+    b sh_prompt
+sh_rm_usage:
+    adr x0, msg_rm_usage
+    bl u_print
+    b sh_prompt
+
+sh_do_mkdir:
+    cmp x23, x21
+    b.hs sh_mkdir_usage
+    add x25, x24, x23                // path
+    mov x0, x25
+    mov x1, #0                       // mode 0 -> kernel default 0755|IFDIR
+    mov x8, #29                      // SYS_AINA_MKDIR
+    svc #0
+    cmp x0, #0
+    b.lt sh_mkdir_fail
+    adr x0, msg_mkdir1
+    bl u_print
+    mov x0, x25
+    bl u_print
+    adr x0, msg_mkdir_tail
+    bl u_print
+    b sh_prompt
+sh_mkdir_fail:
+    mov x27, x0
+    adr x0, msg_mkdir1
+    mov x1, x25
+    mov x2, x27
+    bl sh_err_report
+    b sh_prompt
+sh_mkdir_usage:
+    adr x0, msg_mkdir_usage
+    bl u_print
+    b sh_prompt
+
+sh_do_write:
+    cmp x23, x21
+    b.hs sh_write_usage
+    mov x25, x23
+sh_wr_scan:
+    cmp x25, x21
+    b.hs sh_wr_textstart
+    ldrb w9, [x24, x25]
+    cmp w9, #0x20
+    b.eq sh_wr_split
+    cmp w9, #0x09
+    b.eq sh_wr_split
+    add x25, x25, #1
+    b sh_wr_scan
+sh_wr_split:
+    strb wzr, [x24, x25]             // terminate the path token
+    add x25, x25, #1
+sh_wr_skip:
+    cmp x25, x21
+    b.hs sh_wr_textstart
+    ldrb w9, [x24, x25]
+    cmp w9, #0x20
+    b.eq sh_wr_skip_adv
+    cmp w9, #0x09
+    b.ne sh_wr_textstart
+sh_wr_skip_adv:
+    add x25, x25, #1
+    b sh_wr_skip
+sh_wr_textstart:
+    add x26, x24, x23                // path (NUL-terminated at split or EOL)
+    add x27, x24, x25                // text (may be empty)
+    mov x0, x26
+    mov x1, #0x241                   // O_WRONLY|O_CREAT|O_TRUNC
+    mov x8, #20
+    svc #0
+    cmp x0, #0
+    b.lt sh_wr_open_fail
+    mov x28, x0                      // fd
+    mov x9, #0                       // strlen(text)
+sh_wr_len:
+    ldrb w10, [x27, x9]
+    cbz w10, sh_wr_have_len
+    add x9, x9, #1
+    b sh_wr_len
+sh_wr_have_len:
+    mov x0, x28
+    mov x1, x27
+    mov x2, x9
+    mov x8, #22                      // SYS_AINA_WRITE
+    svc #0
+    cmp x0, #0
+    b.lt sh_wr_write_fail
+    mov x26, x28
+    bl sh_fs_close
+    adr x0, msg_write1
+    bl u_print
+    add x0, x24, x23
+    bl u_print
+    adr x0, msg_ok_tail
+    bl u_print
+    b sh_prompt
+sh_wr_open_fail:
+    mov x27, x0
+    adr x0, msg_write1
+    add x1, x24, x23
+    mov x2, x27
+    bl sh_err_report
+    b sh_prompt
+sh_wr_write_fail:
+    mov x27, x0
+    mov x26, x28
+    bl sh_fs_close
+    adr x0, msg_write1
+    add x1, x24, x23
+    mov x2, x27
+    bl sh_err_report
+    b sh_prompt
+sh_write_usage:
+    adr x0, msg_write_usage
+    bl u_print
+    b sh_prompt
+
+// ---- cp/mv/clock/kill (#55) --------------------------------------------
+
+// sh_split_two: split the arg (linebuf+x23) into two whitespace tokens.
+// NUL-terminates token1 in place. Returns x26 = tok1 ptr, x27 = tok2 ptr
+// (rest of line), x28 = 1 if tok2 is non-empty else 0. Clobbers x9-x11, x25;
+// preserves x21-x24 (x23 read-only). Caller ensures the arg is non-empty.
+sh_split_two:
+    mov x25, x23
+1:
+    cmp x25, x21
+    b.hs 2f
+    ldrb w9, [x24, x25]
+    cmp w9, #0x20
+    b.eq 3f
+    cmp w9, #0x09
+    b.eq 3f
+    add x25, x25, #1
+    b 1b
+3:
+    strb wzr, [x24, x25]
+    add x25, x25, #1
+4:
+    cmp x25, x21
+    b.hs 2f
+    ldrb w9, [x24, x25]
+    cmp w9, #0x20
+    b.eq 5f
+    cmp w9, #0x09
+    b.ne 2f
+5:
+    add x25, x25, #1
+    b 4b
+2:
+    add x26, x24, x23
+    add x27, x24, x25
+    mov x28, #0
+    cmp x25, x21
+    b.hs 6f
+    ldrb w9, [x27]
+    cbz w9, 6f
+    mov x28, #1
+6:
+    ret
+
+sh_do_cp:
+    cmp x23, x21
+    b.hs sh_cp_usage
+    bl sh_split_two
+    cbz x28, sh_cp_usage
+    mov x0, x26
+    mov x1, #0                       // O_RDONLY
+    mov x8, #20
+    svc #0
+    cmp x0, #0
+    b.lt sh_cp_src_fail
+    mov x28, x0                      // src fd
+    mov x0, x27
+    mov x1, #0x241                   // O_WRONLY|O_CREAT|O_TRUNC
+    mov x8, #20
+    svc #0
+    cmp x0, #0
+    b.lt sh_cp_dst_fail
+    mov x25, x0                      // dst fd
+sh_cp_loop:
+    mov x0, x28
+    adr x1, fs_iobuf
+    mov x2, #256
+    mov x8, #21                      // SYS_AINA_READ
+    svc #0
+    cmp x0, #0
+    b.lt sh_cp_read_fail
+    cbz x0, sh_cp_done
+    mov x23, x0                      // n (x23 free after the split)
+    mov x0, x25
+    adr x1, fs_iobuf
+    mov x2, x23
+    mov x8, #22                      // SYS_AINA_WRITE
+    svc #0
+    cmp x0, #0
+    b.lt sh_cp_write_fail
+    cmp x0, x23
+    b.ne sh_cp_short_write
+    b sh_cp_loop
+sh_cp_done:
+    mov x0, x28
+    mov x8, #23
+    svc #0
+    mov x0, x25
+    mov x8, #23
+    svc #0
+    adr x0, msg_cp1
+    bl u_print
+    mov x0, x26
+    bl u_print
+    adr x0, msg_arrow
+    bl u_print
+    mov x0, x27
+    bl u_print
+    adr x0, msg_ok_tail
+    bl u_print
+    b sh_prompt
+sh_cp_src_fail:
+    mov x23, x0
+    adr x0, msg_cp1
+    mov x1, x26
+    mov x2, x23
+    bl sh_err_report
+    b sh_prompt
+sh_cp_dst_fail:
+    mov x23, x0
+    mov x0, x28
+    mov x8, #23
+    svc #0
+    adr x0, msg_cp1
+    mov x1, x27
+    mov x2, x23
+    bl sh_err_report
+    b sh_prompt
+sh_cp_read_fail:
+    mov x23, x0
+    mov x0, x28
+    mov x8, #23
+    svc #0
+    mov x0, x25
+    mov x8, #23
+    svc #0
+    adr x0, msg_cp1
+    mov x1, x26
+    mov x2, x23
+    bl sh_err_report
+    b sh_prompt
+sh_cp_write_fail:
+    mov x23, x0
+    b sh_cp_write_report
+sh_cp_short_write:
+    mov x23, #-5                     // -EIO: short write
+sh_cp_write_report:
+    mov x0, x28
+    mov x8, #23
+    svc #0
+    mov x0, x25
+    mov x8, #23
+    svc #0
+    adr x0, msg_cp1
+    mov x1, x27
+    mov x2, x23
+    bl sh_err_report
+    b sh_prompt
+sh_cp_usage:
+    adr x0, msg_cp_usage
+    bl u_print
+    b sh_prompt
+
+sh_do_mv:
+    cmp x23, x21
+    b.hs sh_mv_usage
+    bl sh_split_two
+    cbz x28, sh_mv_usage
+    mov x0, x26
+    mov x1, x27
+    mov x8, #30                      // SYS_AINA_RENAME
+    svc #0
+    cmp x0, #0
+    b.lt sh_mv_fail
+    adr x0, msg_mv1
+    bl u_print
+    mov x0, x26
+    bl u_print
+    adr x0, msg_arrow
+    bl u_print
+    mov x0, x27
+    bl u_print
+    adr x0, msg_ok_tail
+    bl u_print
+    b sh_prompt
+sh_mv_fail:
+    mov x23, x0
+    adr x0, msg_mv1
+    mov x1, x26
+    mov x2, x23
+    bl sh_err_report
+    b sh_prompt
+sh_mv_usage:
+    adr x0, msg_mv_usage
+    bl u_print
+    b sh_prompt
+
+sh_do_clock:
+    mov x8, #8                       // SYS_TIME: monotonic ns
+    svc #0
+    movz x9, #0xCA00                 // 1e9 ns per second (0x3B9ACA00)
+    movk x9, #0x3B9A, lsl #16
+    udiv x25, x0, x9                 // total seconds since boot
+    mov x9, #3600
+    udiv x26, x25, x9                // hours
+    msub x27, x26, x9, x25           // remainder seconds
+    mov x9, #60
+    udiv x28, x27, x9                // minutes (temp)
+    msub x10, x28, x9, x27           // seconds remainder
+    mov x27, x28                     // minutes
+    mov x28, x10                     // seconds
+    adr x0, msg_clock1
+    bl u_print
+    mov x0, x26
+    bl u_putdec
+    adr x0, msg_colon
+    bl u_print
+    mov x0, x27
+    bl u_putdec
+    adr x0, msg_colon
+    bl u_print
+    mov x0, x28
+    bl u_putdec
+    adr x0, msg_clock_tail
+    bl u_print
+    b sh_prompt
+
+sh_do_kill:
+    cmp x23, x21
+    b.hs sh_kill_usage
+    mov x25, x23
+    mov x26, #0                      // pid value
+    mov x27, #0                      // digits consumed
+sh_kill_parse:
+    cmp x25, x21
+    b.hs sh_kill_have
+    ldrb w9, [x24, x25]
+    sub w10, w9, #48
+    cmp w10, #9
+    b.hi sh_kill_have
+    cmp x26, #999
+    b.hi sh_kill_have                // clamp: stop accumulating
+    mov x11, #10
+    mul x26, x26, x11
+    add x26, x26, x10
+    add x27, x27, #1
+    add x25, x25, #1
+    b sh_kill_parse
+sh_kill_have:
+    cbz x27, sh_kill_usage
+    mov x0, x26
+    mov x8, #17                      // SYS_KILL (pid only; no signal)
+    svc #0
+    cmp x0, #0
+    b.lt sh_kill_fail
+    adr x0, msg_kill1
+    bl u_print
+    add x0, x24, x23
+    bl u_print
+    adr x0, msg_ok_tail
+    bl u_print
+    b sh_prompt
+sh_kill_fail:
+    mov x2, x0
+    add x1, x24, x23
+    adr x0, msg_kill1
+    bl sh_err_report
+    b sh_prompt
+sh_kill_usage:
+    adr x0, msg_kill_usage
+    bl u_print
+    b sh_prompt
+
+// ---- df/ps (#55) -----------------------------------------------------------
+// df: SYS_AINA_STATFS (32) into fs_statfsbuf (64 bytes):
+//   +16 f_blocks, +24 f_bfree, +32 f_files, +40 f_ffree (u64 each).
+// ps: SYS_TASK_LIST (33) into fs_taskbuf (8 x {pid,state,ppid} u32 = 96
+// bytes); returns the number of non-UNUSED tasks. State names follow
+// kernel/sched/sched.S (0 unused, 1 running, 2 ready, 3 idle, 4 exited,
+// 5 sleeping).
+
+sh_do_df:
+    adr x0, fs_statfsbuf
+    mov x8, #32                      // SYS_AINA_STATFS
+    svc #0
+    cmp x0, #0
+    b.lt sh_df_fail
+    adr x0, msg_df1
+    bl u_print
+    adr x9, fs_statfsbuf
+    ldr x0, [x9, #16]                // f_blocks
+    bl u_putdec
+    adr x0, msg_df_free
+    bl u_print
+    adr x9, fs_statfsbuf             // reload: u_print clobbers x9
+    ldr x0, [x9, #24]                // f_bfree
+    bl u_putdec
+    adr x0, msg_df_inodes
+    bl u_print
+    adr x9, fs_statfsbuf
+    ldr x0, [x9, #32]                // f_files
+    bl u_putdec
+    adr x0, msg_df_freeino
+    bl u_print
+    adr x9, fs_statfsbuf
+    ldr x0, [x9, #40]                // f_ffree
+    bl u_putdec
+    adr x0, msg_crlf
+    bl u_print
+    b sh_prompt
+sh_df_fail:
+    mov x2, x0
+    adr x1, str_empty
+    adr x0, msg_dferr
+    bl sh_err_report
+    b sh_prompt
+
+sh_do_ps:
+    // x23/x24 are live across dispatch (arg offset / linebuf ptr): save them.
+    stp x23, x24, [sp, #-16]!
+    adr x0, fs_taskbuf
+    mov x8, #33                      // SYS_TASK_LIST
+    svc #0
+    cmp x0, #0
+    b.lt sh_ps_fail
+    mov x23, x0                      // task count (x19-x24 survive svc;
+                                     // x25-x28 are kernel scratch)
+    adr x0, msg_ps_header
+    bl u_print
+    mov x24, #0                      // i
+sh_ps_loop:
+    cmp x24, x23
+    b.hs sh_ps_done
+    // Record offset 12*i recomputed before every field: x9/x10 are
+    // clobbered by the helpers, and no register above x24 survives svc.
+    mov x9, x24
+    add x9, x9, x24                  // 2i
+    add x9, x9, x24                  // 3i
+    lsl x9, x9, #2                   // 12i
+    adr x10, fs_taskbuf
+    add x10, x10, x9
+    ldr w0, [x10]                    // pid
+    bl u_putdec
+    adr x0, msg_ps_sep
+    bl u_print
+    mov x9, x24
+    add x9, x9, x24
+    add x9, x9, x24
+    lsl x9, x9, #2
+    adr x10, fs_taskbuf
+    add x10, x10, x9
+    ldr w0, [x10, #8]                // ppid
+    bl u_putdec
+    adr x0, msg_ps_sep
+    bl u_print
+    mov x9, x24
+    add x9, x9, x24
+    add x9, x9, x24
+    lsl x9, x9, #2
+    adr x10, fs_taskbuf
+    add x10, x10, x9
+    ldr w0, [x10, #4]                // state
+    bl sh_ps_state
+    adr x0, msg_crlf
+    bl u_print
+    add x24, x24, #1
+    b sh_ps_loop
+sh_ps_done:
+    ldp x23, x24, [sp], #16
+    b sh_prompt
+sh_ps_fail:
+    mov x2, x0
+    adr x1, str_empty
+    adr x0, msg_pserr
+    bl sh_err_report
+    ldp x23, x24, [sp], #16
+    b sh_prompt
+
+// sh_ps_state(w0 = TCB state) — print the state name; returns via u_print.
+sh_ps_state:
+    cmp w0, #0
+    b.eq 1f
+    cmp w0, #1
+    b.eq 2f
+    cmp w0, #2
+    b.eq 3f
+    cmp w0, #3
+    b.eq 4f
+    cmp w0, #4
+    b.eq 5f
+    cmp w0, #5
+    b.eq 6f
+    adr x0, msg_ps_st_unknown
+    b sh_ps_print_ret
+1:
+    adr x0, msg_ps_st_unused
+    b sh_ps_print_ret
+2:
+    adr x0, msg_ps_st_running
+    b sh_ps_print_ret
+3:
+    adr x0, msg_ps_st_ready
+    b sh_ps_print_ret
+4:
+    adr x0, msg_ps_st_idle
+    b sh_ps_print_ret
+5:
+    adr x0, msg_ps_st_exited
+    b sh_ps_print_ret
+6:
+    adr x0, msg_ps_st_sleeping
+sh_ps_print_ret:
+    // Tail-call (not bl+ret): x30 still holds sh_ps_state's return address;
+    // a bl here would overwrite it with the address of the following ret,
+    // making that ret branch to itself forever.
+    b u_print
 
 // sh_ipc_send_req(x1 = magic, x2 = len) -> x0 = SYS_IPC_SEND result.
 // Sends to PID 1 (init). Preserves x21-x28 (x19/x20 locals only).
@@ -382,7 +1241,7 @@ msg_crlf:
 msg_backspace:
     .asciz "\010 \010"
 msg_help:
-    .asciz "commands: help echo uptime pid exit reboot poweroff\r\n"
+    .asciz "commands: help echo uptime pid exit reboot poweroff mount ls cat stat rm mkdir write cp mv clock kill df ps\r\n"
 msg_uptime1:
     .asciz "uptime: "
 msg_uptime2:
@@ -415,11 +1274,145 @@ cmd_reboot:
     .asciz "reboot"
 cmd_poweroff:
     .asciz "poweroff"
+cmd_mount:
+    .asciz "mount"
+cmd_ls:
+    .asciz "ls"
+cmd_cat:
+    .asciz "cat"
+cmd_stat:
+    .asciz "stat"
+cmd_rm:
+    .asciz "rm"
+cmd_mkdir:
+    .asciz "mkdir"
+cmd_write:
+    .asciz "write"
+cmd_cp:
+    .asciz "cp"
+cmd_mv:
+    .asciz "mv"
+cmd_clock:
+    .asciz "clock"
+cmd_kill:
+    .asciz "kill"
+cmd_df:
+    .asciz "df"
+cmd_ps:
+    .asciz "ps"
+str_root:
+    .asciz "/"
+msg_mount_ok:
+    .asciz "mount: aina-fs mounted at / (owned by init)\r\n"
+msg_mount_fail:
+    .asciz "mount: "
+msg_err_mid:
+    .asciz ": err="
+msg_ls1:
+    .asciz "ls: "
+msg_ls_empty:
+    .asciz "(empty)\r\n"
+msg_cat1:
+    .asciz "cat: "
+msg_cat_usage:
+    .asciz "cat: usage: cat <path>\r\n"
+msg_stat1:
+    .asciz "stat: "
+msg_stat_inode:
+    .asciz " inode="
+msg_stat_size:
+    .asciz " size="
+msg_stat_dir:
+    .asciz " dir\r\n"
+msg_stat_file:
+    .asciz " file\r\n"
+msg_stat_usage:
+    .asciz "stat: usage: stat <path>\r\n"
+msg_rm1:
+    .asciz "rm: "
+msg_rm_tail:
+    .asciz " removed\r\n"
+msg_rm_usage:
+    .asciz "rm: usage: rm <path>\r\n"
+msg_mkdir1:
+    .asciz "mkdir: "
+msg_mkdir_tail:
+    .asciz " created\r\n"
+msg_mkdir_usage:
+    .asciz "mkdir: usage: mkdir <path>\r\n"
+msg_write1:
+    .asciz "write: "
+msg_ok_tail:
+    .asciz " ok\r\n"
+msg_write_usage:
+    .asciz "write: usage: write <path> <text>\r\n"
+msg_cp1:
+    .asciz "cp: "
+msg_cp_usage:
+    .asciz "cp: usage: cp <src> <dst>\r\n"
+msg_mv1:
+    .asciz "mv: "
+msg_mv_usage:
+    .asciz "mv: usage: mv <src> <dst>\r\n"
+msg_arrow:
+    .asciz " -> "
+msg_clock1:
+    .asciz "clock: "
+msg_colon:
+    .asciz ":"
+msg_clock_tail:
+    .asciz " (since boot)\r\n"
+msg_kill1:
+    .asciz "kill: "
+msg_kill_usage:
+    .asciz "kill: usage: kill <pid>\r\n"
+msg_df1:
+    .asciz "df: blocks="
+msg_df_free:
+    .asciz " free="
+msg_df_inodes:
+    .asciz " inodes="
+msg_df_freeino:
+    .asciz " free_inodes="
+msg_dferr:
+    .asciz "df"
+msg_pserr:
+    .asciz "ps"
+str_empty:
+    .asciz ""
+msg_ps_header:
+    .asciz "pid ppid state\r\n"
+msg_ps_sep:
+    .asciz " "
+msg_ps_st_unused:
+    .asciz "unused"
+msg_ps_st_running:
+    .asciz "running"
+msg_ps_st_ready:
+    .asciz "ready"
+msg_ps_st_idle:
+    .asciz "idle"
+msg_ps_st_exited:
+    .asciz "exited"
+msg_ps_st_sleeping:
+    .asciz "sleeping"
+msg_ps_st_unknown:
+    .asciz "?"
 
 .section .bss
 .balign 8
 linebuf:
     .skip 128
+fs_iobuf:
+    .skip 256
+fs_statbuf:
+    .skip 32
+fs_dirbuf:
+    .skip 4096
+fs_statfsbuf:
+    .skip 64
+fs_taskbuf:
+    .skip 96
 sh_len:
     .quad 0
 sh_esc:

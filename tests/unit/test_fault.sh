@@ -28,7 +28,7 @@ timeout 5 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
     </dev/null >"$log" 2>&1
 code=$?
 set -e
-# 124 = timeout: expected, the payload panics into a wfi loop.
+# 124 = timeout: expected, the payload panics into its blink loop (#18).
 
 fail=0
 check() {
@@ -59,6 +59,9 @@ check "STACK:"
 check "pc   fault_selftest_trigger"
 check "  #1  fault_selftest"
 check "AINAOS PANIC"
+# Coded panic (#18): the real trigger is a data abort (EC 0x25), so the
+# panic must classify it as P01 before entering the blink loop.
+check "code P01 data abort"
 
 if [ "$fail" -ne 0 ]; then
     echo "--- serial log (code=$code) ---"
