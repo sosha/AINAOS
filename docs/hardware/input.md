@@ -67,3 +67,31 @@ sourced from the DTB.
   the #45 touch driver work will need it from the vendor board files.
 - Framebuffer stride/format recorded; base not exposed by stock.
 - Panel confirmed as `gn_smd_s6e3ha0_wqhd`.
+
+## AINAOS driver status (#44 I2C, #45 touch — QEMU-first)
+
+Implemented in `hal/i2c_hal.S`, exercised on QEMU by
+`tests/unit/test_touch_home.sh` + `test_gui.sh`; **not yet run on the
+device** (next flashing session).
+
+- **I2C (`#44`):** all five MT6795 buses (I2C0 `0x11007000`, I2C1
+  `0x11008000`, I2C2 `0x11009000`, I2C3 `0x11010000`, I2C4 `0x11011000`,
+  MT65xx v1 register map). PIO transfers through the DATA_PORT FIFO
+  (wr/rd ≤ 8 bytes), combined write+read via WRRD mode, every poll
+  bounded; timeout/ACK errors soft-reset and re-initialise the bus
+  (`i2c_recover`, counted in `g_i2c_recover_count`) instead of hanging.
+  Shell: `i2c scan [<bus>]` prints ACKing slaves. On QEMU the stock
+  device map ACKs from a mock bitmap.
+- **Touch (`#45`):** `touch_probe` selects RMI4 page 0 (`[0xFF,0x00]`)
+  and reads F01 Query0 (manufacturer id) + product id from slave `0x20`
+  on I2C2. `touch_poll` reads the F11-style packet (2 finger-status
+  bytes + finger-0 record) and decodes 12-bit coords clamped to
+  `ABS_MT_POSITION_X/Y` 0..1439 / 0..2559; the shell `touch poll` and
+  `touch inject …` forms feed the existing `ui_tap` path. On QEMU a
+  mock regfile serves the F01 queries and an injectable packet.
+- **Remaining for device verification:** confirm the real F11 data
+  register address (PDT-derived; the driver currently uses `0x12`,
+  the common DSX layout — verify against the on-device PDT), wire
+  EINT6, find the reset GPIO in the vendor board files, then check
+  `i2c scan 2` finds `0x20`, probe prints mfr `0x01`, and physical taps
+  land on the right tiles with no phantom touches.
