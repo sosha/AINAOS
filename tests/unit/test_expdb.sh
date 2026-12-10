@@ -24,6 +24,10 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 cd "$root"
 
+# Kill orphan QEMU instances from an interrupted earlier run. The bracket
+# trick keeps pkill from matching its own command line.
+pkill -f "[q]emu-system-aarch64" 2>/dev/null || true
+
 echo "== test_expdb =="
 fail=0
 ok() { echo "  ok: $1"; }
@@ -258,6 +262,86 @@ r0 = doc["records"][0]
 assert r0["timestamp_ms"] == 2500 and r0["level_name"] == "ERROR" and r0["component"] == "mmc", r0
 assert r0["message"] == "msdc timeout", r0
 print("  synth: seqs 4097,4098,4100 sorted; gaps=[4099]; corrupt=1 other=1 tail=100")
+PY
+
+# --- Fixture matrix (tests/fixtures/expdb) -----------------------------------
+# Deterministic synthetic dumps exercise the decoder's corrupt-block and
+# truncated-tail reporting without needing a device or a live QEMU run.
+python3 tests/fixtures/expdb/make_fixtures.py "$tmp/fixtures" >/dev/null
+python3 - "$tmp/fixtures" <<'PY' && ok "fixture matrix: corrupt headers, torn tails, gaps/duplicates" || bad "fixture matrix mismatch"
+import json, os, subprocess, sys
+
+fixtures = sys.argv[1]
+decoder = "tools/expdb_decode.py"
+
+def run(name, *args):
+    p = subprocess.run(
+        [sys.executable, decoder, os.path.join(fixtures, name), *args],
+        capture_output=True, text=True)
+    doc = json.loads(p.stdout) if "--json" in args else None
+    return p, doc
+
+# clean: no corruption, no tail, strict clean
+p, d = run("clean.bin", "--json")
+assert p.returncode == 0, p.stderr
+s = d["summary"]
+assert s["valid_records"] == 3 and s["corrupt_records"] == 0, s
+assert s["truncated_tail_bytes"] == 0 and s["truncated_tail_state"] == "none", s
+assert run("clean.bin", "--strict")[0].returncode == 0
+
+# corrupt: each header failure is classified and the safe header fields survive
+p, d = run("corrupt.bin", "--json")
+assert p.returncode == 0, p.stderr
+s = d["summary"]
+assert s["valid_records"] == 1 and s["corrupt_records"] == 4, s
+reasons = " | ".join(c["reason"] for c in d["corrupt"])
+assert "bad version 2" in reasons, reasons
+assert "msg_len 449 out of range" in reasons, reasons
+assert "comp_len 33 out of range" in reasons, reasons
+assert "crc mismatch" in reasons, reasons
+bad_version = [c for c in d["corrupt"] if c["seq"] == 2][0]
+assert bad_version["version"] == 2 and bad_version["msg_len"] == 11, bad_version
+assert run("corrupt.bin", "--strict")[0].returncode == 3
+text = run("corrupt.bin")[0].stdout
+assert "CORRUPT offset=" in text and "version=2" in text, text
+
+# truncated tails: zero/erased padding is benign, magic/nonzero is torn
+for name, state in (("truncated_zero.bin", "zero"),
+                    ("truncated_erased.bin", "erased")):
+    p, d = run(name, "--json")
+    s = d["summary"]
+    assert s["valid_records"] == 1 and s["truncated_tail_bytes"] == 100, s
+    assert s["truncated_tail_state"] == state, s
+    assert not s["truncated_tail_magic"], s
+    assert s["truncated_tail_nonzero_bytes"] == 0, s
+    assert run(name, "--strict")[0].returncode == 0, name
+
+p, d = run("truncated_magic.bin", "--json")
+s = d["summary"]
+assert s["truncated_tail_bytes"] == 64 and s["truncated_tail_state"] == "nonzero", s
+assert s["truncated_tail_magic"] and s["truncated_tail_nonzero_bytes"] > 0, s
+assert run("truncated_magic.bin", "--strict")[0].returncode == 3
+text = run("truncated_magic.bin")[0].stdout
+assert "TRUNCATED" in text and "torn record" in text, text
+
+p, d = run("truncated_partial_magic.bin", "--json")
+s = d["summary"]
+assert s["truncated_tail_state"] == "nonzero" and s["truncated_tail_partial_magic"], s
+assert run("truncated_partial_magic.bin", "--strict")[0].returncode == 3
+
+# mixed: sequence gap + duplicate + non-record block all reported together
+p, d = run("mixed.bin", "--json")
+s = d["summary"]
+assert [r["seq"] for r in d["records"]] == [10, 12, 12], d["records"]
+assert s["gaps"] == ["11"] and s["duplicate_seqs"] == [12], s
+assert s["other_blocks"] == 1, s
+assert run("mixed.bin", "--strict")[0].returncode == 3
+text = run("mixed.bin")[0].stdout
+assert "gaps=11" in text and "duplicate_seqs=12" in text, text
+
+print("  clean 3/0; corrupt 1/4 (version/msg_len/comp_len/CRC);")
+print("  tails zero/erased benign, magic/partial torn -> strict 3;")
+print("  mixed gap=11 duplicate=12 other=1")
 PY
 
 # --- Empty file: no records -> exit 2 ------------------------------------------

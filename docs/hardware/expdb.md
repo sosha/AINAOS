@@ -135,13 +135,14 @@ persistent to put them yet.
 ```
 python3 tools/expdb_decode.py <dump>            # text lines + summary
 python3 tools/expdb_decode.py <dump> --json     # {"summary","records","corrupt"}
-python3 tools/expdb_decode.py <dump> --strict   # exit 3 on corruption/gaps
+python3 tools/expdb_decode.py <dump> --strict   # exit 3 on corruption/gaps/torn tail
 make log EXPDB_DUMP=expdb.bin                   # same, via the Makefile
 ```
 
 Exit codes: 0 = ≥1 valid record (and clean under `--strict`);
 1 = I/O/usage error; 2 = no valid records; 3 = `--strict` found
-corruption or sequence gaps. Text lines look like:
+corruption, sequence gaps/duplicates, or a torn truncated tail. Text
+lines look like:
 
 ```
 seq=1 ts=2500ms level=ERROR comp=mmc offset=0x800000 msg="msdc timeout"
@@ -150,8 +151,23 @@ seq=1 ts=2500ms level=ERROR comp=mmc offset=0x800000 msg="msdc timeout"
 Records are emitted sorted by `seq`; sequence gaps and duplicate
 seqs are reported in the summary. Non-record blocks are skipped
 (so a whole-partition dump works), magic-matching blocks that
-fail validation are reported as `CORRUPT … reason=…`, and a
-trailing partial block is counted in `truncated_tail`.
+fail validation are reported as `CORRUPT offset=. seq=. version=.
+msg_len=. comp_len=. reason=. crc=.` - the safe header fields are
+kept so a bad version/length/CRC can be diagnosed without
+re-reading the raw bytes. A bad block never contributes a sequence
+number.
+
+A trailing partial block (< 512 B) is reported as `TRUNCATED` with
+its size, character and nonzero byte count. `summary` adds
+`tail_state=none|zero|erased|nonzero`, plus
+`truncated_tail_magic` / `truncated_tail_partial_magic` when the
+tail begins with the `AXL1` magic (or a short magic prefix) - the
+signature of a capture cut mid-record. Zero and `0xFF` padding are
+benign; a magic-prefixed or otherwise nonzero tail is a torn record
+and makes `--strict` exit 3, so a truncated dump cannot be mistaken
+for a clean log. `tests/fixtures/expdb/` generates the host fixture
+matrix used by `tests/unit/test_expdb.sh` (clean, corrupt header
+variants, zero/erased/torn tails, gap + duplicate).
 
 Getting a dump off the phone (read-only; do not write `expdb`
 from the host):
