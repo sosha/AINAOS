@@ -97,3 +97,44 @@ image that matches `reference/firmware/preloader_gionee6795_lwt_l1.bin`
 (payload after its 512-byte FILE_INFO header) byte-for-byte until one build
 string byte near the end, i.e. same platform, different build. `boot0.img` is
 therefore a complete copy of the preloader as shipped on this device.
+
+## Partition offsets (GPT, for the #2 boot-chain set)
+
+Offsets are `linear_start_addr` from `device/blu-pure-xl/scatter.txt`, whose
+layout is verified against the device GPT (`pgpt.img` in this backup); sizes
+cross-check `/proc/partitions` (`docs/hardware/stock-runtime/partitions.txt`).
+sha256 and byte sizes for each file are in the table above.
+
+| Partition | GPT | Offset | Size |
+|---|---|---:|---:|
+| proinfo | p1 | 0x080000 | 0x300000 |
+| protect1 | p3 | 0x880000 | 0xA00000 |
+| protect2 | p4 | 0x1280000 | 0xA00000 |
+| seccfg | p5 | 0x1C80000 | 0x40000 |
+| lk | p6 | 0x1CC0000 | 0x60000 |
+| boot | p7 | 0x1D20000 | 0x1000000 |
+| recovery | p8 | 0x2D20000 | 0x1000000 |
+| secro | p9 | 0x3D20000 | 0x600000 |
+| para | p10 | 0x4320000 | 0x80000 |
+| logo | p11 | 0x43A0000 | 0x800000 |
+| frp | p12 | 0x4BA0000 | 0x100000 |
+| expdb | p13 | 0x4CA0000 | 0xA00000 |
+| tee1 | p14 | 0x56A0000 | 0x500000 |
+| tee2 | p15 | 0x5BA0000 | 0xC60000 |
+
+## Restore proof (issue #2)
+
+At least one restore from these dumps is proven, not assumed:
+
+- Stock `boot.img` (sha256 `cf2b71c1…`) has been written to `boot` (p7) via
+  TWRP `dd` and read back byte-exact (sha256 match) repeatedly; the most
+  recent restore (2026-12-11) was followed by a stock Android boot verified
+  with `sys.boot_completed=1`.
+- The `logo` write path is proven by the AINAOS charge-logo flash + exact
+  readback; the stock logo itself (`dbef6882…`) was deliberately left
+  unrestored by owner decision (device copies remain in
+  `/sdcard/ainaos-stock/`).
+- All 14 dumps above were re-hashed on 2026-12-11 and match
+  `backups/stock-20261130/MANIFEST.sha256` exactly. No dump is tracked in
+  git (`backups/` is git-ignored). The preloader (`boot0`) has never been
+  written.
