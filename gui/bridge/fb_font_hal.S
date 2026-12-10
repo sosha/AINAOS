@@ -159,6 +159,235 @@ text_done:
     ldp x29, x30, [sp], #16
     ret
 
+// fb_draw_char_aa(x0 = x, x1 = y, w2 = ch, w3 = fg, w4 = size_px)
+// Anti-aliased glyph (HOME only; Diagnostics keeps blocky fb_draw_char):
+// true scale = max(size_px/8, 2). Core pixels are solid fg; transparent
+// pixels touching a core pixel get a 50% fg/dst edge blend. Transparent bg.
+.global fb_draw_char_aa
+.type fb_draw_char_aa, @function
+fb_draw_char_aa:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    sub sp, sp, #24                      // [sp,0]=origin_x [sp,8]=origin_y [sp,16]=coverage
+    str x0, [sp, #0]
+    str x1, [sp, #8]
+    mov w24, w3                          // fg
+    lsr w25, w4, #3                      // scale = size/8
+    cmp w25, #2
+    b.hs 1f
+    mov w25, #2
+1:
+    adrp x9, g_fb_base
+    add x9, x9, :lo12:g_fb_base
+    ldr x19, [x9]
+    cbz x19, caa_done
+    adrp x9, g_fb_width
+    add x9, x9, :lo12:g_fb_width
+    ldr w20, [x9]
+    adrp x9, g_fb_height
+    add x9, x9, :lo12:g_fb_height
+    ldr w21, [x9]
+    adrp x9, g_fb_stride
+    add x9, x9, :lo12:g_fb_stride
+    ldr w22, [x9]
+    and w2, w2, #0x7f
+    cmp w2, #0x20
+    b.lo caa_space
+    cmp w2, #0x7e
+    b.ls 2f
+caa_space:
+    mov w2, #0x20
+2:
+    sub w2, w2, #0x20
+    adrp x23, fb_font_8x8
+    add x23, x23, :lo12:fb_font_8x8
+    add x23, x23, x2, lsl #3
+    mov x26, #0                          // row
+caa_row:
+    cmp x26, #8
+    b.hs caa_done
+    ldrb w11, [x23, x26]                 // row byte
+    mov x27, #0                          // col
+caa_col:
+    cmp x27, #8
+    b.hs caa_next_row
+    // coverage (w15): 2 = core, 1 = edge, 0 = skip
+    mov w15, #0
+    mov w17, #7
+    sub w17, w17, w27                    // shift = 7-col
+    lsr w12, w11, w17
+    and w12, w12, #1
+    cbnz w12, caa_core
+    cbz x27, 3f
+    add w17, w17, #1
+    lsr w12, w11, w17
+    and w12, w12, #1
+    cbnz w12, caa_edge
+3:
+    cmp x27, #7
+    b.hs 4f
+    mov w17, #7
+    sub w17, w17, w27
+    sub w17, w17, #1
+    lsr w12, w11, w17
+    and w12, w12, #1
+    cbnz w12, caa_edge
+4:
+    cbz x26, 5f
+    sub x13, x26, #1
+    ldrb w13, [x23, x13]
+    mov w17, #7
+    sub w17, w17, w27
+    lsr w12, w13, w17
+    and w12, w12, #1
+    cbnz w12, caa_edge
+5:
+    cmp x26, #7
+    b.hs caa_none
+    add x13, x26, #1
+    ldrb w13, [x23, x13]
+    mov w17, #7
+    sub w17, w17, w27
+    lsr w12, w13, w17
+    and w12, w12, #1
+    cbnz w12, caa_edge
+    b caa_none
+caa_core:
+    mov w15, #2
+    b caa_paint
+caa_edge:
+    mov w15, #1
+caa_paint:
+    str w15, [sp, #16]
+    mov x9, #0                           // sy
+caa_sy:
+    cmp x9, x25
+    b.hs caa_next_col
+    mul x10, x26, x25                      // py = oy + row*scale + sy
+    add x10, x10, x9
+    ldr x12, [sp, #8]
+    add x10, x10, x12
+    cmp x10, x21
+    b.hs caa_next_sy
+    mul x13, x10, x22                      // row_ptr -> x28
+    add x28, x19, x13
+    mov x11, #0                          // sx
+caa_sx:
+    cmp x11, x25
+    b.hs caa_next_sy
+    mul x14, x27, x25
+    add x14, x14, x11
+    ldr x15, [sp, #0]
+    add x14, x14, x15                    // px
+    cmp x14, x20
+    b.hs caa_next_sx
+    ldr w15, [sp, #16]
+    cmp w15, #2
+    b.eq caa_store_core
+    // edge: 50% blend fg with dst (inline; w11 = sx preserved)
+    ldr w12, [x28, x14, lsl #2]
+    lsr w13, w24, #16
+    and w13, w13, #255
+    lsr w14, w12, #16
+    and w14, w14, #255
+    add w16, w13, w14
+    lsr w16, w16, #1
+    lsr w13, w24, #8
+    and w13, w13, #255
+    lsr w14, w12, #8
+    and w14, w14, #255
+    add w17, w13, w14
+    lsr w17, w17, #1
+    and w13, w24, #255
+    and w14, w12, #255
+    add w18, w13, w14
+    lsr w18, w18, #1
+    movz w13, #0xFF00, lsl #16
+    orr w13, w13, w16, lsl #16
+    orr w13, w13, w17, lsl #8
+    orr w13, w13, w18
+    str w13, [x28, x14, lsl #2]
+    b caa_next_sx
+caa_store_core:
+    str w24, [x28, x14, lsl #2]
+caa_next_sx:
+    add x11, x11, #1
+    b caa_sx
+caa_next_sy:
+    add x9, x9, #1
+    b caa_sy
+caa_next_col:
+    add x27, x27, #1
+    b caa_col
+caa_none:
+    add x27, x27, #1
+    b caa_col
+caa_next_row:
+    add x26, x26, #1
+    b caa_row
+caa_done:
+    add sp, sp, #24
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// fb_draw_text_aa(x0 = x, x1 = y, x2 = cstr, w3 = fg, w4 = size_px)
+// AA text (HOME only). Advance = max(size/8,2)*8 per char.
+.global fb_draw_text_aa
+.type fb_draw_text_aa, @function
+fb_draw_text_aa:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, xzr, [sp, #-16]!
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov w22, w3
+    mov w23, w4
+    cbz x21, caat_done
+    lsr w25, w23, #3
+    cmp w25, #2
+    b.hs 1f
+    mov w25, #2
+1:
+    lsl x25, x25, #3                     // advance per char
+    adrp x9, g_fb_width
+    add x9, x9, :lo12:g_fb_width
+    ldr w24, [x9]
+caat_loop:
+    ldrb w2, [x21], #1
+    cbz w2, caat_done
+    cmp x19, x24
+    b.hs caat_done
+    mov x0, x19
+    mov x1, x20
+    mov w3, w22
+    mov w4, w23
+    stp x24, xzr, [sp, #-16]!
+    bl fb_draw_char_aa
+    ldp x24, xzr, [sp], #16
+    add x19, x19, x25
+    b caat_loop
+caat_done:
+    ldp x25, xzr, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
 // fb_draw_hex(x0 = x, x1 = y, x2 = value, w3 = fg, w4 = bg, w5 = scale, w6 = digits)
 .global fb_draw_hex
 .type fb_draw_hex, @function
