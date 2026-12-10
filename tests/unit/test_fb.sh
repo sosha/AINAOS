@@ -82,6 +82,7 @@ send "$log" 3 "ui"                    || true
 send "$log" 3 "ui xyz"                || true
 send "$log" 3 "echo fb-console-probe" || true
 send "$log" 3 "ui 48000000"           || true
+send "$log" 3 "screen diagnostics"  || true   # Phase 3: boot default is Lumen HOME; dashboard is Diagnostics
 # Verify background ink (#141414 -> 0xFF141414), Harness tile orange (#FF6A2B),
 # Core tile orange, the flat #1E1E1E telemetry tiles (IRQ/Memory/eMMC), the
 # console tile + its PAPER header glyph, and the dark Settings tile (#125).
@@ -109,7 +110,7 @@ send "$log" 3 "ui"              || true
 send "$log" 3 "$(peek_at 60 60)"     || true
 send "$log" 3 "$(peek_at 100 300)"   || true
 send "$log" 3 "$(peek_at 60 800)"    || true
-send "$log" 3 "screen home"     || true
+send "$log" 3 "screen diagnostics" || true   # Phase 3: screen home = Lumen HOME now
 send "$log" 3 "drawer capture"  || true
 send "$log" 3 "ui"              || true
 send "$log" 3 "$(peek_at 450 1020)"  || true
