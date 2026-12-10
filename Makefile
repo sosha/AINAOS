@@ -152,6 +152,18 @@ endif
 ifeq ($(UART_MT6795),1)
     AARCH64_FLAGS += -DUART_MT6795 -DPLATFORM_MT6795
 endif
+# Direct-to-frontbuffer stage markers (MMC hang bisection, #105/#137).
+# OFF by default: marker draws fight the normal backbuffer repaint and
+# corrupt the dashboard capture on device. Enable with S2_MARKERS=1.
+ifeq ($(S2_MARKERS),1)
+    AARCH64_FLAGS += -DS2_MARKERS
+endif
+# Ring-visible MMC/loader stage notes with dashboard repaint after each
+# stage (MMC hang bisection, #105/#137). OFF by default; enable with
+# MMC_STAGE_NOTES=1 on the MT6795 diag build only.
+ifeq ($(MMC_STAGE_NOTES),1)
+    AARCH64_FLAGS += -DMMC_STAGE_NOTES
+endif
 
 .PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll kernshell irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
 

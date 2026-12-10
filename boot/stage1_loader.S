@@ -167,21 +167,55 @@ load_stage2_from_cache:
     mov x29, sp
     stp x19, x20, [sp, #-16]!
 
+    // Fail-stage diag (0=none yet, 1=mmc_init, 2=gpt_init, 3=cache
+    // lookup, 4=header read/bounds, 5=payload read, 6=validate):
+    // printed to the FB boot console by start.S on device (#105).
+    adrp x9, g_s2_fail_stage
+    add x9, x9, :lo12:g_s2_fail_stage
+    str xzr, [x9]
+#if defined(PLATFORM_MT6795) && defined(MMC_STAGE_NOTES)
+    adr x0, s2n_in
+    bl uart_puts
+    bl fb_ui_render
+#endif
+
     // Same bring-up pattern as expdb_init: probe eMMC (or QEMU stub),
     // then parse GPT, before any partition lookup.
     bl mmc_init
     cmp x0, #0
-    b.lt cache_fail
+    b.ge 1f
+    mov x9, #1
+    adrp x10, g_s2_fail_stage
+    add x10, x10, :lo12:g_s2_fail_stage
+    str x9, [x10]
+    b cache_fail
+1:
     bl gpt_init
     cmp x0, #0
-    b.lt cache_fail
-
+    b.ge 2f
+    mov x9, #2
+    adrp x10, g_s2_fail_stage
+    add x10, x10, :lo12:g_s2_fail_stage
+    str x9, [x10]
+    b cache_fail
+2:
     adr x0, cache_name
     mov x1, #5
     bl gpt_find_partition
     cmp x0, #0
-    b.lt cache_fail
+    b.ge 3f
+    mov x9, #3
+    adrp x10, g_s2_fail_stage
+    add x10, x10, :lo12:g_s2_fail_stage
+    str x9, [x10]
+    b cache_fail
+3:
     mov x19, x0                      // cache_first_lba
+#if defined(PLATFORM_MT6795) && defined(MMC_STAGE_NOTES)
+    adr x0, s2n_gpt
+    bl uart_puts
+    bl fb_ui_render
+#endif
 
     // Read header sector (512B) into S2_CACHE_SCRATCH
     movz x20, #(S2_CACHE_SCRATCH >> 16), lsl #16
@@ -190,8 +224,22 @@ load_stage2_from_cache:
     mov x2, #1
     bl mmc_read_block
     cmp x0, #1
-    b.ne cache_fail
-
+    b.eq 4f
+    mov x9, #4
+    adrp x10, g_s2_fail_stage
+    add x10, x10, :lo12:g_s2_fail_stage
+    str x9, [x10]
+    b cache_fail
+4:
+    mov x9, #4                       // bounds failures keep stage 4
+    adrp x10, g_s2_fail_stage
+    add x10, x10, :lo12:g_s2_fail_stage
+    str x9, [x10]
+#if defined(PLATFORM_MT6795) && defined(MMC_STAGE_NOTES)
+    adr x0, s2n_hdr
+    bl uart_puts
+    bl fb_ui_render
+#endif
     // Compute sector count from header payload size (capped at 1 MiB = 2048 sectors)
     ldr w9, [x20, #S2_OFF_TEXT]
     ldr w10, [x20, #S2_OFF_DATA]
@@ -209,16 +257,23 @@ load_stage2_from_cache:
     bl mmc_read_block
     ldp x11, xzr, [sp], #16
     cmp x0, x11
-    b.ne cache_fail
-
+    b.eq 5f
+    mov x9, #5
+    adrp x10, g_s2_fail_stage
+    add x10, x10, :lo12:g_s2_fail_stage
+    str x9, [x10]
+    b cache_fail
+5:
     mov x0, x20
     lsl x1, x11, #9
     movz x2, #(S2_LOAD_ADDR >> 16), lsl #16
     bl stage2_validate_and_load
     cmp x0, #0
-    b.lt cache_fail
-    b cache_ret
-
+    b.ge cache_ret
+    mov x9, #6
+    adrp x10, g_s2_fail_stage
+    add x10, x10, :lo12:g_s2_fail_stage
+    str x9, [x10]
 cache_fail:
     mov x0, #-1
 cache_ret:
@@ -226,6 +281,18 @@ cache_ret:
     ldp x29, x30, [sp], #16
     ret
 
+.section .bss
+.align 8
+.global g_s2_fail_stage
+g_s2_fail_stage:
+    .zero 8
+
 .section .rodata
 cache_name:
     .asciz "cache"
+s2n_in:
+    .asciz "S2 IN\r\n"
+s2n_gpt:
+    .asciz "S2 GPT\r\n"
+s2n_hdr:
+    .asciz "S2 HDR\r\n"

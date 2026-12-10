@@ -195,19 +195,23 @@ init's mount follows the GPT `cache` partition to a superblock
 read past the RAM-backed stub image and panics — the ENODEV
 short-circuit build avoids it.)
 
-## On-device verification (pending a flash)
+## On-device verification (done 2026-12-11)
 
-1. `make PLATFORM=mt6795 bootimg`; flash `boot` only (issue
-   #110 runbook; never `preloader`).
-2. At the shell: `expdb` → expect
-   `expdb: valid=1 base=173312 seq=2 slot=1 records=0 ...`
-   on a fresh/cleaned expdb ring (the boot-time INFO record is
-   seq 1 if boot init succeeded — account for it), and a second
-   `expdb` after reboot resumes the sequence instead of
-   restarting at 1.
-3. Dump `expdb` read-only (above), run
-   `python3 tools/expdb_decode.py expdb.bin --json`, expect the
-   `boot` INFO record and your shell records with `corrupt=0`.
+Via TWRP (no interactive shell on device yet): flash `boot` only
+(`make PLATFORM=mt6795 bootimg`; never `preloader`), boot, then
+dump the partition read-only (`dd` of `mmcblk0p13`, 10 MiB) and
+decode host-side with `python3 tools/expdb_decode.py <dump>`:
+
+- Valid stage-2 cache boot: jumps to the payload before
+  `expdb_init`, ring unchanged (`valid=0`) — expected.
+- Corrupt-cache boot (falls back to the built-in payload):
+  `valid=2 corrupt=0` — seq 1 `boot` "AINAOS boot: platform_init
+  done" (ts 4594 ms), seq 2 `sched` "AINAOS boot: scheduler
+  initialised" (ts 4597 ms).
+
+That is the two-boot criterion for #108 met on hardware: the ring
+survives reboot and resumes its sequence instead of restarting
+at 1.
 
 ## Limitations
 

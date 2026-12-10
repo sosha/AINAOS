@@ -35,6 +35,29 @@ g_tick_counter:
 g_timer_next_cmp:
     .zero 8
 
+// PMCCNTR fallback time source (#105/#137, 2026-12-10): on MT6795
+// hardware CNTPCT_EL0 stays exactly 0 under AINAOS (arch-timer counter
+// clock apparently left gated by LK; UDELTA=0/PCT=0 probes), which
+// wedged every udelay poll in mmc_init. timer_init detects the frozen
+// counter and switches udelay/uptime to the PMU cycle counter
+// (PMCCNTR_EL0, measured ticking ~1/iteration on device). Assumed
+// PMU rate 1.5 GHz (LK boot PLL; PMCR.DP=0 => 1 tick/core cycle):
+// waits land within ~±30% of nominal, ample for MMC timeouts.
+// g_timer_use_pmu: 1 = CNTPCT frozen, use PMCCNTR. Epoch = PMCCNTR at
+// timer_init for uptime conversion when in PMU mode.
+.align 8
+.global g_timer_use_pmu
+g_timer_use_pmu:
+    .zero 8
+
+.align 8
+g_timer_pmu_epoch:
+    .zero 8
+
+.align 8
+g_timer_pmu_freq:
+    .zero 8                          // set to 1.5 GHz in timer_use_pmu
+
 .section .text
 .align 4
 
@@ -74,6 +97,40 @@ timer_start:
     mov x1, #0x40
     bl gic_route
 
+    // Frozen-CNTPCT detection (#105/#137): spin ~200k iterations and
+    // check whether CNTPCT_EL0 advanced. On MT6795 hardware it reads
+    // exactly 0 delta (counter clock gated by LK); on QEMU it ticks.
+    // Frozen => enable PMU cycle counter (PMCR.E=1, DP=0;
+    // PMCNTENSET.C) and record epoch for the udelay/uptime fallback.
+    mrs x9, cntpct_el0
+    movz x10, #0x0D40
+    movk x10, #0x0003, lsl #16        // ~200,000 spin
+timer_probe_spin:
+    subs x10, x10, #1
+    b.ne timer_probe_spin
+    mrs x10, cntpct_el0
+    sub x10, x10, x9
+    cbz x10, timer_use_pmu
+    b timer_init_done
+timer_use_pmu:
+    mov x0, #1
+    msr pmcr_el0, x0                 // PMCR_EL0.E (DP=0: 1 tick/cycle)
+    movz x0, #0x8000, lsl #16
+    msr pmcntenset_el0, x0           // PMCNTENSET_EL0.C: cycle counter
+    mrs x9, pmccntr_el0
+    adrp x10, g_timer_use_pmu
+    add x10, x10, :lo12:g_timer_use_pmu
+    mov x11, #1
+    str x11, [x10]
+    adrp x10, g_timer_pmu_epoch
+    add x10, x10, :lo12:g_timer_pmu_epoch
+    str x9, [x10]
+    adrp x10, g_timer_pmu_freq
+    add x10, x10, :lo12:g_timer_pmu_freq
+    movz x9, #0x2F00
+    movk x9, #0x5968, lsl #16        // 1,500,000,000 Hz (assumed)
+    str x9, [x10]
+timer_init_done:
     ldp x29, x30, [sp], #16
     ret
 
@@ -116,10 +173,25 @@ timer_uptime_ns:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
 
+    adrp x9, g_timer_use_pmu
+    add x9, x9, :lo12:g_timer_use_pmu
+    ldr x9, [x9]
+    cbz x9, uptime_cntpct
+    mrs x0, pmccntr_el0
+    adrp x9, g_timer_pmu_epoch
+    add x9, x9, :lo12:g_timer_pmu_epoch
+    ldr x9, [x9]
+    sub x0, x0, x9                   // PMU ticks since timer_init
+    adrp x9, g_timer_pmu_freq
+    add x9, x9, :lo12:g_timer_pmu_freq
+    ldr x1, [x9]                     // x1 = PMU freq (Hz, assumed)
+    b uptime_convert
+uptime_cntpct:
     bl timer_ticks                   // x0 = ticks
     adrp x9, g_timer_freq
     add x9, x9, :lo12:g_timer_freq
     ldr x1, [x9]                     // x1 = freq (Hz)
+uptime_convert:
     udiv x2, x0, x1                  // x2 = ticks / freq (whole seconds)
     msub x3, x2, x1, x0              // x3 = ticks % freq
     movz x4, #0xCA00
@@ -148,6 +220,36 @@ timer_uptime_ms:
 .global udelay
 .type udelay, @function
 udelay:
+    // PMCCNTR fallback (#105/#137): if CNTPCT_EL0 froze at timer_init
+    // (MT6795 hardware), time waits on the PMU cycle counter instead.
+    // target = us * pmu_freq / 1e6 ticks; spin-capped like the CNTPCT
+    // path so a frozen PMU also degrades to a bounded spin.
+    adrp x9, g_timer_use_pmu
+    add x9, x9, :lo12:g_timer_use_pmu
+    ldr x9, [x9]
+    cbz x9, udelay_cntpct
+    adrp x9, g_timer_pmu_freq
+    add x9, x9, :lo12:g_timer_pmu_freq
+    ldr x1, [x9]                      // x1 = PMU freq (Hz, assumed)
+    movz x2, #0x4240
+    movk x2, #0x000F, lsl #16        // x2 = 1,000,000
+    mul x3, x0, x1                    // x3 = us * freq
+    udiv x3, x3, x2                   // x3 = target PMU ticks
+    mrs x4, pmccntr_el0               // start
+    mov x7, x3, lsl #2                // cap = ticks*4 iterations
+    movz x6, #0x86A0
+    movk x6, #0x0001, lsl #16        // + 100,000 slack
+    add x7, x7, x6
+udelay_pmu_loop:
+    mrs x5, pmccntr_el0
+    sub x6, x5, x4
+    cmp x6, x3
+    b.hs udelay_pmu_done
+    subs x7, x7, #1
+    b.ne udelay_pmu_loop
+udelay_pmu_done:
+    ret
+udelay_cntpct:
     // cycles = us * freq / 1e6
     adrp x9, g_timer_freq
     add x9, x9, :lo12:g_timer_freq
@@ -156,12 +258,28 @@ udelay:
     movk x2, #0x000F, lsl #16        // x2 = 1,000,000
     mul x3, x0, x1                    // x3 = us * freq
     udiv x3, x3, x2                   // x3 = cycles
+    // Bounded wait (#105/#137 on-device fix): CNTPCT_EL0 does not
+    // advance on MT6795 under AINAOS (UDELTA=0 probe, 2026-12-10;
+    // arch-timer clock apparently left gated by LK), so a pure
+    // counter wait hangs forever — it wedged mmc_init at the first
+    // poll loop. Cap the spin at ~128 counter-reads per target
+    // cycle (+slack): with a ticking counter the delta check exits
+    // long before the cap (real HW needs ~30-45 reads/cycle); with
+    // a frozen counter the wait degrades to a bounded spin and
+    // callers' timeouts still classify correctly (shorter waits).
     mrs x4, cntpct_el0                // start
-    add x4, x4, x3                    // target
+    mov x7, x3, lsl #7                // cap = cycles*128
+    movz x6, #0x86A0
+    movk x6, #0x0001, lsl #16        // + 100,000 slack reads
+    add x7, x7, x6
 1:
     mrs x5, cntpct_el0
-    cmp x5, x4
-    b.lo 1b
+    sub x6, x5, x4
+    cmp x6, x3
+    b.hs 2f
+    subs x7, x7, #1
+    b.ne 1b
+2:
     ret
 
 // msleep — busy-wait x0 milliseconds.

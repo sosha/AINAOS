@@ -254,6 +254,30 @@ g_mmc_last_error:
 g_mmc_retry_count:
     .zero 8
 
+// Init-stage diagnostics (device bring-up 2026-12-10): mmc_init stores
+// the step it is about to attempt (1=CMD0, 2=CMD1 loop, 3=CMD2, 4=CMD3,
+// 5=CMD9, 6=CMD7, 7=clock-25MHz, 8=CMD16, 9=OK) so the boot console can
+// show exactly where identification died on real hardware (there is no
+// UART on the device; the FB console tile is the only channel).
+.global g_mmc_init_stage
+g_mmc_init_stage:
+    .zero 8
+.global g_mmc_diag_hclk            // source clock returned by topckgen
+g_mmc_diag_hclk:
+    .zero 8
+.global g_mmc_diag_aux             // last OCR value seen in the CMD1 loop
+g_mmc_diag_aux:
+    .zero 8
+.global g_mmc_diag_cfg             // MSDC_CFG snapshot at init_fail
+g_mmc_diag_cfg:
+    .zero 8
+.global g_mmc_diag_sts             // SDC_STS snapshot at init_fail
+g_mmc_diag_sts:
+    .zero 8
+.global g_mmc_markers_on           // 1 = mmc_stage_marker draws (S2_MARKERS builds)
+g_mmc_markers_on:
+    .zero 8
+
 .section .text
 .align 4
 
@@ -926,8 +950,14 @@ mmc_clock_set_div:
     sub x22, x22, #1
     udiv x22, x22, x21
     cmp x22, #0
-    csinc x22, xzr, x22, eq          // div==0 -> 1 (ceil already >=1
-                                     // for hclk>=1, kept for safety)
+    b.ne 5f
+    mov x22, #1                      // div==0 -> 1 (ceil is >=1 whenever
+5:                                   // hclk >= target; safety clamp only)
+    // NOTE: the previous csinc x22, xzr, x22, eq was wrong: on the
+    // non-zero path CSINC takes the Rn operand (xzr), zeroing the
+    // divider — identification then ran at hclk/4 (~50 MHz) and real
+    // eMMC never answered (found on-device via #105/#108, 2026-12-10;
+    // QEMU stub/fake-MMIO tests cannot see a clock value).
     mov x21, #255
     cmp x22, x21
     csel x22, x22, x21, ls           // div>255 -> 255
@@ -1263,6 +1293,113 @@ mmc_topckgen_hclk:
 #endif
 .size mmc_topckgen_hclk, . - mmc_topckgen_hclk
 
+// Record the mmc_init step about to run (see g_mmc_init_stage).
+// On MT6795 the marker also draws the step code direct-to-frontbuffer
+// (panel is the only output channel on hardware; #105/#137 diag).
+#if defined(PLATFORM_MT6795) && defined(MMC_STAGE_NOTES)
+.macro MMC_SET_STAGE n
+    adrp x9, g_mmc_init_stage
+    add x9, x9, :lo12:g_mmc_init_stage
+    mov x10, #\n
+    str x10, [x9]
+    mov x0, #(0x100 + \n)
+    bl mmc_stage_note
+.endm
+#elif defined(PLATFORM_MT6795)
+.macro MMC_SET_STAGE n
+    adrp x9, g_mmc_init_stage
+    add x9, x9, :lo12:g_mmc_init_stage
+    mov x10, #\n
+    str x10, [x9]
+    mov x0, #(0x100 + \n)
+    bl mmc_stage_marker
+.endm
+#else
+.macro MMC_SET_STAGE n
+    adrp x9, g_mmc_init_stage
+    add x9, x9, :lo12:g_mmc_init_stage
+    mov x10, #\n
+    str x10, [x9]
+.endm
+#endif
+
+#ifdef PLATFORM_MT6795
+// mmc_stage_marker(x0 = code) — magenta strip direct-to-frontbuffer:
+// "MMC=" + 3 hex digits of code. Preserves x19-x24 (AAPCS callees).
+.type mmc_stage_marker, @function
+mmc_stage_marker:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    adrp x9, g_mmc_markers_on        // clean builds: markers off (no draws,
+    add x9, x9, :lo12:g_mmc_markers_on
+    ldr x9, [x9]
+    cbz x9, 9f                       // direct-to-front draws corrupt the
+    mov x19, x0                      // dashboard capture; see Makefile note
+    mov x0, #0
+    bl gui_fb_init
+    mov x20, x0
+    cbz x20, 9f
+    mov x0, x20
+    bl gui_fb_set_base
+    mov x0, #24
+    mov x1, #2040
+    mov x2, #920
+    mov x3, #120
+    movz w4, #0x00FF
+    movk w4, #0xFFFF, lsl #16        // magenta 0xFFFF00FF
+    bl gui_fb_draw_rect
+    mov x0, #40
+    mov x1, #2070
+    adr x2, msg_mmc_stage
+    movz w3, #0
+    movk w3, #0xFF00, lsl #16        // black text
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    mov x0, #250
+    mov x1, #2070
+    mov x2, x19
+    movz w3, #0
+    movk w3, #0xFF00, lsl #16
+    mov w4, #0
+    mov w5, #3
+    mov w6, #3
+    bl gui_fb_draw_hex
+    bl gui_fb_flush
+9:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size mmc_stage_marker, . - mmc_stage_marker
+msg_mmc_stage:
+    .asciz "MMC="
+msg_mmc_note_nl:
+    .asciz "\r\n"
+
+// mmc_stage_note(x0 = code) — ring-visible stage note (MMC_STAGE_NOTES
+// diag builds): appends "MMC=<hex>\r\n" to the FB boot console and
+// repaints the dashboard so the note is visible even if the next
+// mmc_init step hangs. Preserves x19-x24 (AAPCS callees).
+.type mmc_stage_note, @function
+mmc_stage_note:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0                      // stage code (0xE1.., 0x100+n)
+    adr x0, msg_mmc_stage
+    bl uart_puts
+    mov x0, x19
+    bl uart_puthex_min
+    adr x0, msg_mmc_note_nl
+    bl uart_puts
+    bl fb_ui_render
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size mmc_stage_note, . - mmc_stage_note
+#endif
+
 // ------------------------------------------------------------
 // mmc_init() -> x0 (0=ok, <0=error)
 // ------------------------------------------------------------
@@ -1290,6 +1427,17 @@ mmc_init:
     // in mmc_topckgen_hclk — LK already enabled the MSDC0 gate.
     bl mmc_topckgen_hclk
     mov x23, x0                      // hclk_hz (preserved across calls)
+    adrp x9, g_mmc_diag_hclk
+    add x9, x9, :lo12:g_mmc_diag_hclk
+    str x0, [x9]
+#ifdef PLATFORM_MT6795
+    mov x0, #0xE1                    // topckgen returned
+    bl mmc_stage_marker
+#endif
+#if defined(PLATFORM_MT6795) && defined(MMC_STAGE_NOTES)
+    mov x0, #0xE1
+    bl mmc_stage_note
+#endif
 
     // MSDC_CFG: MODE=1 (SD/MMC), PIO=1, START_BIT=3 (RMW; other
     // fields — CKPDN=0 auto-gated clock — preserved).
@@ -1301,9 +1449,25 @@ mmc_init:
     orr w1, w1, #CFG_START_BIT
     mov x0, #0x00
     bl mmc_reg_write
+#ifdef PLATFORM_MT6795
+    mov x0, #0xE2                    // MSDC_CFG programmed
+    bl mmc_stage_marker
+#endif
+#if defined(PLATFORM_MT6795) && defined(MMC_STAGE_NOTES)
+    mov x0, #0xE2
+    bl mmc_stage_note
+#endif
 
     // Soft-reset controller+FIFO and clear latched events.
     bl mmc_hw_reset
+#ifdef PLATFORM_MT6795
+    mov x0, #0xE3                    // hw_reset returned
+    bl mmc_stage_marker
+#endif
+#if defined(PLATFORM_MT6795) && defined(MMC_STAGE_NOTES)
+    mov x0, #0xE3
+    bl mmc_stage_note
+#endif
 
     // Disable card detection (eMMC is fixed media).
     mov x0, #0x08                    // MSDC_PS
@@ -1358,6 +1522,7 @@ mmc_init:
     bl mmc_clock_set_div
     cbnz x0, init_fail
 
+    MMC_SET_STAGE 1
     // CMD0: GO_IDLE_STATE
     mov x0, #CMD0
     mov x1, #0
@@ -1389,8 +1554,15 @@ mmc_init:
     // Actually for eMMC we use CMD1, not ACMD41. Try CMD1 first.
     // Standard eMMC initialization uses CMD1 (SEND_OP_COND)
 
+    MMC_SET_STAGE 2
     mov w24, #100                    // bounded 100 * 10 ms = 1 s timeout
 1:  // CMD1 loop: send OCR until card is ready (bit 31 = 1)
+#ifdef PLATFORM_MT6795
+    mov w9, #100
+    sub w9, w9, w24                  // iterations done (0..99)
+    orr x0, x9, #0x200               // progress code 0x200+iter
+    bl mmc_stage_marker
+#endif
     mov x0, #CMD1
     movz w1, #0x8000
     movk w1, #0x40FF, lsl #16        // HCS (bit30) | voltage window
@@ -1403,6 +1575,9 @@ mmc_init:
 
     mov x0, #0x40                    // SDC_RESP0 (OCR)
     bl mmc_reg_read
+    adrp x9, g_mmc_diag_aux
+    add x9, x9, :lo12:g_mmc_diag_aux
+    str x0, [x9]                     // diag: keep last OCR seen
     tbnz w0, #31, 2f                 // busy bit set = card ready
     mov x0, #10000                   // 10 ms
     bl udelay
@@ -1416,6 +1591,7 @@ mmc_init:
     add x19, x19, :lo12:g_mmc_cid
     // Not storing OCR yet
 
+    MMC_SET_STAGE 3
     // CMD2: ALL_SEND_CID
     mov x0, #CMD2
     mov x1, #0
@@ -1433,6 +1609,7 @@ mmc_init:
     str x1, [x19, #16]               // RESP1 -> CID[63:32]
     str x0, [x19, #24]               // RESP0 -> CID[31:0]
 
+    MMC_SET_STAGE 4
     // CMD3: SET_RELATIVE_ADDR (assign RCA=1)
     mov x0, #CMD3
     mov x1, #0x00010000              // RCA = 1 << 16
@@ -1450,6 +1627,7 @@ mmc_init:
     mov w20, #1
     str w20, [x19]
 
+    MMC_SET_STAGE 5
     // CMD9: SEND_CSD
     mov x0, #CMD9
     mov x1, #0x00010000              // RCA = 1
@@ -1498,6 +1676,7 @@ mmc_init:
     add x19, x19, :lo12:g_mmc_capacity_blocks
     str x21, [x19]
 
+    MMC_SET_STAGE 6
     // CMD7: SELECT_CARD (RCA=1)
     mov x0, #CMD7
     mov x1, #0x00010000
@@ -1507,6 +1686,7 @@ mmc_init:
     bl mmc_send_cmd
     cbnz x0, init_fail
 
+    MMC_SET_STAGE 7
     // Raise the bus clock to 25 MHz (legacy SDR maximum) now that
     // identification is done at 400 kHz (vendor msdc_set_mclk on
     // ios.clock change; data transfers never exceed this here).
@@ -1516,6 +1696,7 @@ mmc_init:
     bl mmc_clock_set_div
     cbnz x0, init_fail
 
+    MMC_SET_STAGE 8
     // CMD16: SET_BLOCKLEN (512)
     mov x0, #CMD16
     mov x1, #MMC_BLOCK_SIZE
@@ -1532,6 +1713,7 @@ mmc_init:
     mov x20, #1
     str x20, [x19]
 
+    MMC_SET_STAGE 9
     mov x0, #0
     b init_done
 
@@ -1543,9 +1725,22 @@ init_fail:
     b.lt 1f
     mov x0, #ETIMEDOUT
 1:
+    mov x19, x0                      // rc (x19 is dead by here)
+    // Snapshot controller state for the boot console diag (#105 on-device):
+    // MSDC_CFG (clock/divider state) + SDC_STS (busy flags at death).
+    mov x0, #0x00                    // MSDC_CFG
+    bl mmc_reg_read
+    adrp x9, g_mmc_diag_cfg
+    add x9, x9, :lo12:g_mmc_diag_cfg
+    str x0, [x9]
+    mov x0, #0x3C                    // SDC_STS
+    bl mmc_reg_read
+    adrp x9, g_mmc_diag_sts
+    add x9, x9, :lo12:g_mmc_diag_sts
+    str x0, [x9]
     adrp x9, g_mmc_last_error
     add x9, x9, :lo12:g_mmc_last_error
-    str x0, [x9]
+    str x19, [x9]
     b init_fail_epilogue
 
 init_done:

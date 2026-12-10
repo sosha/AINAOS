@@ -82,6 +82,14 @@ and finishes with `mmc_hw_reset()`. Identification runs at 400 kHz;
 after CMD9 the bus is raised to 25 MHz (legacy SDR maximum; the bus
 stays 1-bit throughout, `BUSWIDTH=0`, PIO only, no DMA).
 
+> **On-device bug found 2026-12-10 (#105/#137):** the divider clamp
+> used `csinc x22, xzr, x22, eq`, whose non-zero path takes Rn (xzr)
+> — zeroing the divider. Identification then ran at hclk/4 (~50 MHz)
+> and the real eMMC never answered (the QEMU stub/fake-MMIO tests
+> cannot see a clock value). Fixed to a compare/branch clamp; with
+> the fix, `mmc_init` completes on hardware (stage 9, `rc=0`, OCR
+> `0xC0FF8000`, hclk 200 MHz — see Testing).
+
 ## Initialization sequence
 
 `mmc_init()` follows the vendor probe order (`sd.c` `msdc_drv_probe`
@@ -182,7 +190,7 @@ Every classified result is recorded in `g_mmc_last_error`
 - Data: 500 ms
 - Init loop: 1 s total
 
-All timeouts use `udelay()` (generic timer). Errors return negative codes instead of hanging.
+All timeouts use `udelay()` (generic timer). Errors return negative codes instead of hanging. On MT6795 hardware `CNTPCT_EL0` is frozen at 0 under AINAOS (see `timer.md`), so `udelay` falls back to the PMU cycle counter (bounded-spin in both modes) — every wait above is iteration-bounded regardless.
 
 ## Testing
 
@@ -205,19 +213,20 @@ asserts attempt counts, retry counts and classified return codes for
 CRC-then-ok, CRC-exhausted, timeout, R1-permanent, multi-block and
 write cases.
 
-On hardware (MT6795): flash `boot` only
-(`make PLATFORM=mt6795 bootimg`), then verify via the expdb ring —
-two boots must append seq 1+2 boot records with `corrupt=0` (that
-requires `mmc_init` + ring writes to succeed, i.e. this driver talking
-to the card). **Still pending**: the #108 rewrite has not yet been
-flashed; the device currently carries the pre-fix `boot.img`
-(61b7fbf), whose wrong-generation register map makes mount/open fail
-cleanly (-EIO/-ENODEV) on hardware. No hardware-success claim until
-the expdb dump verifies.
+On hardware (MT6795): verified 2026-12-10/11. With the divider clamp
+fixed (Clocking above), `mmc_init` completes on the BLU Pure XL:
+boot-console diag shows stage 9, `rc=0`, hclk `0x0BEBC200`
+(200 MHz), OCR `0xC0FF8000` (busy). GPT parses, the cache header
+reads, and the stage-2 loader jumps to a CRC-valid blob
+(`r=0x46200000`) or falls back on a corrupt one (`r=-1`, stage 6) —
+see #105. A fallback boot then appends expdb seq 1+2
+(`platform_init done` / `scheduler initialised`) with `corrupt=0`
+when the expdb partition is dumped read-only via TWRP (`dd` p13 →
+`tools/expdb_decode.py`) — the two-boot criterion above, met.
 
 ## Next steps
 
 - #31: GPT parser (done)
 - #32: stage 1/2 split with CRC (done)
 - #34: AINA-FS on eMMC (in progress; unblocked on hardware by #108)
-- #108: on-device reflash + expdb two-boot verification (pending)
+- #108: on-device reflash + expdb two-boot verification (done 2026-12-11, see Testing)

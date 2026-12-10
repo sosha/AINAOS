@@ -153,3 +153,17 @@ design changes; do not hand-edit it.
   tagline) generated, sha256 `4aae10e4…`; charge image regenerated with
   BGRA + black frames, sha256 `e873ba14…`. Flashed boot (Metro tranche 1
   dashboard, #125) and charge logo; on-device photos pending.
+- 2026-12-10: #120 verified on device — orange bolt/colours correct
+  after the BGRA emit swap (photo evidence). #122 verified: charge
+  digit glyphs re-rendered on matched backgrounds — no grey edge,
+  wave frames animate. Charge logo flashed to `logo` (p11),
+  sha256 `63c70dcc50a460792a0dc46358190399d5c059f2c4ca7a1ea51a7cea17752fb6`,
+  write + readback exact.
+- 2026-12-10: v3 splash (#121) flashed and accepted as-is by the
+  owner (no further geometry/colour changes).
+- 2026-12-11 session end: stock boot restored to `boot` (p7,
+  readback sha256 `cf2b71c1…`) and Android verified booting
+  (`sys.boot_completed=1`). The AINAOS charge logo was deliberately
+  left on `logo` (owner decision — do not restore the stock logo);
+  readback verified `63c70dcc…`. Stock copies remain on-device at
+  `/sdcard/ainaos-stock/` and host-side in `backups/device-verify/`.

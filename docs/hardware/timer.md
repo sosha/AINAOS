@@ -109,6 +109,38 @@ the next `task_yield`.
 - `make timer-soak` runs the opt-in 10-minute stability soak
   (`tests/soak/timer_soak.sh`), the acceptance criterion for #23.
 
+## MT6795 hardware: CNTPCT_EL0 frozen, PMU fallback (#105/#137)
+
+On the BLU Pure XL, `CNTFRQ_EL0` reads 13 MHz but `CNTPCT_EL0` never
+advances under AINAOS: probes read exactly 0 (`PCT=0`, delta 0 over a
+2M-iteration spin), i.e. the arch-timer counter clock is left gated
+by LK. The stock DTB's `arm,armv8-timer` node carries no clock
+provider, and the `APXGPT` block at `0x10008000` (13 MHz in the DTB)
+also never counted in probes, so there is no usable free-running
+counter to re-enable from EL1 today.
+
+Driver behaviour (`hal/timer_hal.S`):
+
+- `timer_init` measures the CNTPCT delta over a ~200k spin; a zero
+  delta selects the PMU fallback: `PMCR_EL0.E=1` (DP=0, one tick per
+  core cycle), `PMCNTENSET_EL0.C` set, epoch recorded in
+  `g_timer_pmu_epoch`, assumed rate 1.5 GHz in `g_timer_pmu_freq`
+  (`g_timer_use_pmu=1`). PMCCNTR was probed ticking (~1 tick per
+  2-instruction spin iteration).
+- `udelay`/`timer_uptime_ns` use PMCCNTR when selected; both paths
+  are spin-capped (`ticks*4 + 100k` PMU reads; `cycles*128 + 100k`
+  CNTPCT reads) so a frozen counter degrades to a bounded spin
+  instead of hanging — this cap is what un-wedged `mmc_init`.
+- Waits are therefore approximate (±~30% at the assumed PMU rate),
+  which is ample for the MMC timeout budgets that consume them.
+
+On-device status (2026-12-10/11): `mmc_init` completes on hardware
+with these builds (all command/data waits return). Honest caveat:
+the on-screen `TMODE=` readout added for this check scrolled off
+the dashboard tile before capture, so PMU *engagement* specifically
+on device was not directly confirmed — capture it if timer work
+resumes.
+
 ## References
 
 - `hal/timer_hal.S` — implementation

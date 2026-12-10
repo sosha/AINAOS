@@ -23,6 +23,31 @@
 g_mmc_stub_base:
     .zero 8
 
+// mmc_init diagnostic globals (defined by hal/mmc_hal.S on MT6795):
+// start.S's stage-2 boot diagnostics (#105) reference them on every
+// platform, so the stub provides zeroed stand-ins. Excluded under
+// MMC_SELFTEST, whose link uses the real hal definitions.
+#ifndef MMC_SELFTEST
+    .global g_mmc_init_stage
+g_mmc_init_stage:
+    .zero 8
+    .global g_mmc_last_error
+g_mmc_last_error:
+    .zero 8
+    .global g_mmc_diag_hclk
+g_mmc_diag_hclk:
+    .zero 8
+    .global g_mmc_diag_aux
+g_mmc_diag_aux:
+    .zero 8
+    .global g_mmc_diag_cfg
+g_mmc_diag_cfg:
+    .zero 8
+    .global g_mmc_diag_sts
+g_mmc_diag_sts:
+    .zero 8
+#endif
+
 // The stub functions are excluded from MMC_SELFTEST builds: the
 // fault-injection image links the real hal/mmc_hal.S (fake MMIO)
 // instead. The BSS symbol above stays defined because kernel/shell/

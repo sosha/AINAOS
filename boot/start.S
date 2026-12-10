@@ -293,7 +293,77 @@ bl timer_init
 // Platform-specific init (both boards publish their board tables here;
 // MT6795 additionally probes the LK framebuffer and renders, QEMU is a
 // no-MMIO stub preserving the fb_set_mode fake-FB path).
+// Time-source selection happens in timer_init (hal/timer_hal.S):
+// CNTPCT_EL0 is frozen on MT6795 hardware (UDELTA=0 probes,
+// 2026-12-10), so udelay/uptime fall back to PMCCNTR there. The
+// APGPT probe series (0x10008000; CUR never counted, TVAL write
+// read back 0x10) was removed once PMD proved the PMU counter ticks.
 bl platform_init
+
+#if defined(PLATFORM_MT6795) && defined(MMC_STAGE_NOTES)
+    // TMODE diag (#105/#137): prove timer source selection + PMU
+    // liveness in situ before the loader runs. PMD = PMCCNTR delta
+    // and CD = CNTPCT delta over the same ~2M-iteration spin. The
+    // repaint makes the line visible even if the loader then hangs.
+    adr x0, msg_tmode
+    bl uart_puts
+    adrp x0, g_timer_use_pmu
+    add x0, x0, :lo12:g_timer_use_pmu
+    ldr x0, [x0]
+    bl uart_puthex_min
+    adr x0, msg_tmode_pmd
+    bl uart_puts
+    mrs x9, pmccntr_el0
+    mrs x11, cntpct_el0
+    movz x10, #0x8480
+    movk x10, #0x001E, lsl #16        // 2,000,000 spin iterations
+tmode_spin:
+    subs x10, x10, #1
+    b.ne tmode_spin
+    mrs x0, pmccntr_el0
+    sub x0, x0, x9
+    bl uart_puthex_min
+    adr x0, msg_tmode_cd
+    bl uart_puts
+    mrs x0, cntpct_el0
+    sub x0, x0, x11
+    bl uart_puthex_min
+    adr x0, msg_stage2_crlf
+    bl uart_puts
+    bl fb_ui_render                   // repaint so the tile shows it live
+#endif
+
+// --- S2_MARK: direct-to-frontbuffer stage marker (MT6795 diag #105) ---
+// Draws a magenta strip + label straight into the LK front buffer and
+// pulses the display, bypassing both the console ring capture and the
+// backbuffer repaint. Used to localise on-device hangs/failures in the
+// stage-2 loader path (no UART on hardware; panel is the only channel).
+// Clobbers x0-x6, x9-x11, x20; preserves x19 (loader result).
+.macro S2_MARK label, yy
+    mov x0, #0
+    bl gui_fb_init
+    mov x20, x0
+    cbz x20, 991f
+    mov x0, x20
+    bl gui_fb_set_base
+    mov x0, #24
+    mov x1, #\yy
+    mov x2, #920
+    mov x3, #120
+    movz w4, #0x00FF
+    movk w4, #0xFFFF, lsl #16        // magenta strip 0xFFFF00FF
+    bl gui_fb_draw_rect
+    mov x0, #40
+    mov x1, #\yy + 30
+    adr x2, \label
+    movz w3, #0
+    movk w3, #0xFF00, lsl #16        // black text 0xFF000000
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    bl gui_fb_flush
+991:
+.endm
 
 // Stage-2 load attempt (#105): locate 'cache' via GPT (mmc_init +
 // gpt_init inside), CRC-verify the blob, and jump to its entry on
@@ -305,10 +375,210 @@ bl platform_init
 // image has a 'cache' entry millions of sectors past the loaded file,
 // and a stub read there computes an address beyond RAM and aborts).
 #if defined(PLATFORM_MT6795) || defined(STAGE2_BOOT_SELFTEST)
+#if defined(PLATFORM_MT6795) && defined(S2_MARKERS)
+    adrp x0, g_mmc_markers_on        // enable mmc_stage_marker draws
+    add x0, x0, :lo12:g_mmc_markers_on
+    mov x1, #1
+    str x1, [x0]
+    S2_MARK msg_m1, 2040             // strip: if this never shows, the
+#endif                               // loader call itself hung (mmc_init)
 bl load_stage2_from_cache
-cmp x0, #0
+mov x19, x0                        // result: entry PC or -1 (x19 free here)
+#if defined(PLATFORM_MT6795) && defined(S2_MARKERS)
+    S2_MARK msg_m2, 2040             // strip: loader returned; if this
+#endif                               // shows but M3 never does, fb_ui_render hung
+// Boot-console diagnostics (#105 on-device): hardware has no UART
+// console access, and the dashboard first paints inside
+// platform_init — so print the failing loader/MMC stage here and
+// force a repaint (MT6795 only) to make the tile show it.
+adr x0, msg_s2diag_r
+bl uart_puts
+mov x0, x19
+bl uart_puthex_min
+adr x0, msg_s2diag_f
+bl uart_puts
+adrp x0, g_s2_fail_stage
+add x0, x0, :lo12:g_s2_fail_stage
+ldr x0, [x0]
+bl uart_puthex_min
+adr x0, msg_stage2_crlf
+bl uart_puts
+adr x0, msg_mmcdiag_1
+bl uart_puts
+adrp x0, g_mmc_init_stage
+add x0, x0, :lo12:g_mmc_init_stage
+ldr x0, [x0]
+bl uart_puthex_min
+adr x0, msg_mmcdiag_2
+bl uart_puts
+adrp x0, g_mmc_last_error
+add x0, x0, :lo12:g_mmc_last_error
+ldr x0, [x0]
+and x0, x0, #0xFFFF                // errno as e.g. ff92 (-110 ETIMEDOUT)
+bl uart_puthex_min
+adr x0, msg_stage2_crlf
+bl uart_puts
+adr x0, msg_mmcdiag_3
+bl uart_puts
+adrp x0, g_mmc_diag_hclk
+add x0, x0, :lo12:g_mmc_diag_hclk
+ldr x0, [x0]
+bl uart_puthex_min
+adr x0, msg_mmcdiag_4
+bl uart_puts
+adrp x0, g_mmc_diag_aux
+add x0, x0, :lo12:g_mmc_diag_aux
+ldr x0, [x0]
+bl uart_puthex_min
+adr x0, msg_stage2_crlf
+bl uart_puts
+adr x0, msg_mmcdiag_5
+bl uart_puts
+adrp x0, g_mmc_diag_cfg
+add x0, x0, :lo12:g_mmc_diag_cfg
+ldr x0, [x0]
+bl uart_puthex_min
+adr x0, msg_mmcdiag_6
+bl uart_puts
+adrp x0, g_mmc_diag_sts
+add x0, x0, :lo12:g_mmc_diag_sts
+ldr x0, [x0]
+bl uart_puthex_min
+adr x0, msg_stage2_crlf
+bl uart_puts
+#ifdef PLATFORM_MT6795
+bl fb_ui_render                    // repaint dashboard incl. console tile
+#endif
+#if defined(PLATFORM_MT6795) && defined(S2_MARKERS)
+    // M3: render returned. Redraw result + diag values direct-to-front
+    // (independent of console capture) so one photo shows everything.
+    S2_MARK msg_m3, 2040
+    mov x0, #460
+    mov x1, #2070
+    mov x2, x19
+    movz w3, #0
+    movk w3, #0xFF00, lsl #16
+    mov w4, #0
+    mov w5, #3
+    mov w6, #16
+    bl gui_fb_draw_hex
+    S2_MARK msg_v_f, 2180
+    mov x0, #100
+    mov x1, #2210
+    adrp x2, g_s2_fail_stage
+    add x2, x2, :lo12:g_s2_fail_stage
+    ldr x2, [x2]
+    movz w3, #0
+    movk w3, #0xFF00, lsl #16
+    mov w4, #0
+    mov w5, #3
+    mov w6, #2
+    bl gui_fb_draw_hex
+    mov x0, #200
+    mov x1, #2210
+    adr x2, msg_v_st
+    movz w3, #0
+    movk w3, #0xFF00, lsl #16
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    mov x0, #290
+    mov x1, #2210
+    adrp x2, g_mmc_init_stage
+    add x2, x2, :lo12:g_mmc_init_stage
+    ldr x2, [x2]
+    movz w3, #0
+    movk w3, #0xFF00, lsl #16
+    mov w4, #0
+    mov w5, #3
+    mov w6, #2
+    bl gui_fb_draw_hex
+    mov x0, #390
+    mov x1, #2210
+    adr x2, msg_v_rc
+    movz w3, #0
+    movk w3, #0xFF00, lsl #16
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    mov x0, #470
+    mov x1, #2210
+    adrp x2, g_mmc_last_error
+    add x2, x2, :lo12:g_mmc_last_error
+    ldr x2, [x2]
+    and x2, x2, #0xFFFF
+    movz w3, #0
+    movk w3, #0xFF00, lsl #16
+    mov w4, #0
+    mov w5, #3
+    mov w6, #4
+    bl gui_fb_draw_hex
+    S2_MARK msg_v_clk, 2320
+    mov x0, #140
+    mov x1, #2350
+    adrp x2, g_mmc_diag_hclk
+    add x2, x2, :lo12:g_mmc_diag_hclk
+    ldr x2, [x2]
+    movz w3, #0
+    movk w3, #0xFF00, lsl #16
+    mov w4, #0
+    mov w5, #3
+    mov w6, #8
+    bl gui_fb_draw_hex
+    mov x0, #360
+    mov x1, #2350
+    adr x2, msg_v_aux
+    movz w3, #0
+    movk w3, #0xFF00, lsl #16
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    mov x0, #460
+    mov x1, #2350
+    adrp x2, g_mmc_diag_aux
+    add x2, x2, :lo12:g_mmc_diag_aux
+    ldr x2, [x2]
+    movz w3, #0
+    movk w3, #0xFF00, lsl #16
+    mov w4, #0
+    mov w5, #3
+    mov w6, #8
+    bl gui_fb_draw_hex
+    S2_MARK msg_v_cfg, 2460
+    mov x0, #140
+    mov x1, #2490
+    adrp x2, g_mmc_diag_cfg
+    add x2, x2, :lo12:g_mmc_diag_cfg
+    ldr x2, [x2]
+    movz w3, #0
+    movk w3, #0xFF00, lsl #16
+    mov w4, #0
+    mov w5, #3
+    mov w6, #8
+    bl gui_fb_draw_hex
+    mov x0, #360
+    mov x1, #2490
+    adr x2, msg_v_sts
+    movz w3, #0
+    movk w3, #0xFF00, lsl #16
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    mov x0, #460
+    mov x1, #2490
+    adrp x2, g_mmc_diag_sts
+    add x2, x2, :lo12:g_mmc_diag_sts
+    ldr x2, [x2]
+    movz w3, #0
+    movk w3, #0xFF00, lsl #16
+    mov w4, #0
+    mov w5, #3
+    mov w6, #8
+    bl gui_fb_draw_hex
+    bl gui_fb_flush
+#endif
+cmp x19, #0
 b.lt stage2_boot_fallback
-mov x19, x0                        // entry PC (x19 is free here)
 adr x0, msg_stage2_jump
 bl uart_puts
 mov x0, x19
@@ -556,6 +826,74 @@ msg_stage2_fb:
 .asciz "AINAOS stage2: fallback to built-in payload\r\n"
 msg_stage2_crlf:
 .asciz "\r\n"
+msg_s2diag_r:
+.asciz "S2DIAG r="
+msg_udelta:
+.asciz "UDELTA="
+msg_pmd:
+.asciz "PMD="
+msg_g0:
+.asciz "G0="
+msg_g4:
+.asciz "G4="
+msg_g8:
+.asciz "G8="
+msg_gd:
+.asciz "GD="
+msg_vt:
+.asciz "VT="
+msg_va:
+.asciz "VA="
+msg_vb:
+.asciz "VB="
+msg_vd:
+.asciz "VD="
+msg_pct:
+.asciz "PCT="
+msg_pcfg:
+.asciz "PCFG="
+msg_psts:
+.asciz "PSTS="
+msg_s2diag_f:
+.asciz " f="
+msg_mmcdiag_1:
+.asciz "MMCD st="
+msg_mmcdiag_2:
+.asciz " rc="
+msg_mmcdiag_3:
+.asciz "MMC2 clk="
+msg_mmcdiag_4:
+.asciz " aux="
+msg_mmcdiag_5:
+.asciz "MMC3 cfg="
+msg_mmcdiag_6:
+.asciz " sts="
+msg_tmode:
+.asciz "TMODE="
+msg_tmode_pmd:
+.asciz " PMD="
+msg_tmode_cd:
+.asciz " CD="
+msg_m1:
+.asciz "M1 pre-loader"
+msg_m2:
+.asciz "M2 post-loader"
+msg_m3:
+.asciz "M3 post-render r="
+msg_v_f:
+.asciz "F="
+msg_v_st:
+.asciz "ST="
+msg_v_rc:
+.asciz "RC="
+msg_v_clk:
+.asciz "CLK="
+msg_v_aux:
+.asciz "AUX="
+msg_v_cfg:
+.asciz "CFG="
+msg_v_sts:
+.asciz "STS="
 
 .section .bss
 .align 12
