@@ -11,7 +11,14 @@ magic but a bad CRC/length/version are reported as corrupt, and
 valid records are emitted sorted by sequence number with any
 sequence gaps called out.
 
-Record layout (512 bytes, little-endian) — mirror of kernel/expdb.S:
+A dump may end mid-record. The trailing partial block (< 512 B) is
+reported with its size and character: `zero` (sparse padding),
+`erased` (all 0xFF), or `nonzero` (data, possibly a torn record).
+A tail that begins with the AXL1 magic is flagged explicitly and,
+like any nonzero torn tail, makes `--strict` exit 3 so a truncated
+capture cannot masquerade as a clean log.
+
+Record layout (512 bytes, little-endian) - mirror of kernel/expdb.S:
   0x00 u32 magic       "AXL1" (0x314C5841)
   0x04 u32 seq         monotonic record sequence (resumes after reboot)
   0x08 u64 timestamp_ns  timer_uptime_ns() at log time
@@ -33,8 +40,9 @@ Examples:
                                            # see docs/hardware/expdb.md)
 
 Exit codes: 0 = at least one valid record (and, with --strict, no
-corrupt records and no sequence gaps); 1 = I/O or usage error;
-2 = no valid records found; 3 = --strict found corruption/gaps.
+corrupt records, no sequence gaps/duplicates, and no torn tail);
+1 = I/O or usage error; 2 = no valid records found; 3 = --strict
+found corruption/gaps/duplicates/a torn tail.
 """
 
 import argparse
@@ -90,10 +98,17 @@ def parse_record(chunk: bytes, offset: int):
     assert magic == MAGIC  # caller already matched the magic
 
     def corrupt(reason: str):
+        # Keep the header fields that are safe to read even when the
+        # lengths/version/CRC are wrong: they make a corrupt block
+        # diagnosable without guessing from raw bytes.
         return None, {
             "offset": offset,
             "reason": reason,
             "seq": seq,
+            "version": version,
+            "level": level,
+            "msg_len": msg_len,
+            "comp_len": comp_len,
             "crc32": "0x%08x" % crc,
         }
 
@@ -148,12 +163,32 @@ def scan(data: bytes, start: int = 0):
         off += REC_SIZE
 
     truncated = len(data) - off  # trailing partial block (<512 B)
+    tail = data[off:] if truncated else b""
+    if not truncated:
+        tail_state = "none"
+    elif all(b == 0x00 for b in tail):
+        tail_state = "zero"
+    elif all(b == 0xFF for b in tail):
+        tail_state = "erased"
+    else:
+        tail_state = "nonzero"
+    # A torn record is most obvious when the magic is present but the
+    # block is short. Also catch a <4-byte prefix of the magic.
+    magic_le = struct.pack("<I", MAGIC)
+    tail_magic = truncated >= 4 and tail[:4] == magic_le
+    tail_partial_magic = 0 < truncated < 4 and tail == magic_le[:truncated]
+    tail_nonzero_bytes = sum(1 for b in tail if b not in (0x00, 0xFF))
+
     valid.sort(key=lambda r: (r["seq"], r["offset"]))
     stats = {
         "bytes_scanned": len(data) - start if start <= len(data) else 0,
         "blocks_scanned": scanned,
         "other_blocks": other_blocks,
         "truncated_tail_bytes": truncated,
+        "truncated_tail_state": tail_state,
+        "truncated_tail_magic": tail_magic,
+        "truncated_tail_partial_magic": tail_partial_magic,
+        "truncated_tail_nonzero_bytes": tail_nonzero_bytes,
         "valid_records": len(valid),
         "corrupt_records": len(corrupt),
     }
@@ -198,12 +233,34 @@ def format_text(valid, corrupt, stats) -> str:
         )
     for c in corrupt:
         lines.append(
-            "CORRUPT offset=0x%x seq=%d reason=%s crc=%s"
-            % (c["offset"], c["seq"], c["reason"], c["crc32"])
+            "CORRUPT offset=0x%x seq=%d version=%d msg_len=%d comp_len=%d "
+            "reason=%s crc=%s"
+            % (
+                c["offset"],
+                c["seq"],
+                c["version"],
+                c["msg_len"],
+                c["comp_len"],
+                c["reason"],
+                c["crc32"],
+            )
+        )
+    if stats["truncated_tail_bytes"]:
+        torn = stats["truncated_tail_magic"] or stats["truncated_tail_partial_magic"]
+        lines.append(
+            "TRUNCATED tail=%d state=%s magic_prefix=%d nonzero_bytes=%d%s"
+            % (
+                stats["truncated_tail_bytes"],
+                stats["truncated_tail_state"],
+                1 if torn else 0,
+                stats["truncated_tail_nonzero_bytes"],
+                " (torn record)" if torn else "",
+            )
         )
     summary = (
         "expdb_decode: valid=%(valid_records)d corrupt=%(corrupt_records)d "
-        "other_blocks=%(other_blocks)d truncated_tail=%(truncated_tail_bytes)d"
+        "other_blocks=%(other_blocks)d truncated_tail=%(truncated_tail_bytes)d "
+        "tail_state=%(truncated_tail_state)s"
         % stats
     )
     if "seq_min" in stats:
@@ -241,7 +298,8 @@ def main(argv=None) -> int:
     ap.add_argument(
         "--strict",
         action="store_true",
-        help="exit 3 if any corrupt record or sequence gap is found",
+        help="exit 3 on corrupt records, sequence gaps/duplicates, or a "
+        "torn (magic-prefixed / nonzero) truncated tail",
     )
     args = ap.parse_args(argv)
 
@@ -278,7 +336,14 @@ def main(argv=None) -> int:
 
     if not valid:
         return 2
-    if args.strict and (corrupt or stats["gaps"] or stats["duplicate_seqs"]):
+    torn_tail = bool(
+        stats["truncated_tail_magic"]
+        or stats["truncated_tail_partial_magic"]
+        or stats["truncated_tail_nonzero_bytes"]
+    )
+    if args.strict and (
+        corrupt or stats["gaps"] or stats["duplicate_seqs"] or torn_tail
+    ):
         return 3
     return 0
 

@@ -10,6 +10,10 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 cd "$root"
 
+# Kill orphan QEMU instances from an interrupted earlier run. The bracket
+# trick keeps pkill from matching its own command line.
+pkill -f "[q]emu-system-aarch64" 2>/dev/null || true
+
 echo "== test_stage2_boot =="
 fail=0
 ok()   { echo "  ok: $1"; }

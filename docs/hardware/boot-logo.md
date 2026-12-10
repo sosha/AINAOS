@@ -167,3 +167,32 @@ design changes; do not hand-edit it.
   left on `logo` (owner decision — do not restore the stock logo);
   readback verified `63c70dcc…`. Stock copies remain on-device at
   `/sdcard/ainaos-stock/` and host-side in `backups/device-verify/`.
+
+## Device verification - charge UI and splash (#120, #122, #137)
+
+Device: BLU Pure XL (`logo` = `mmcblk0p11`, 8192 KiB). This section records
+what was observed on the phone; it does not replace the host-side stream
+checks above.
+
+- **Flashed image:** the branded charge partition (`tools/make_logo_charge.py`)
+  is on the device, sha256 `63c70dcc...` (the `e873ba14...` build above was
+  regenerated after the BGRA/black-frame fixes). `boot` (`mmcblk0p7`) carried
+  the PMU-udelay build (`72241782...`) during the bisect; stock boot was
+  restored afterwards (see the session-end bullet above).
+- **Off-mode charge screen:** verified on device. The bolt screen renders
+  **orange**, on a **pure-black** 856x856 frame with no visible grey square.
+  The charging wave frames fill in orange and the percentage digits composite
+  over the wave. This confirms the R/B swap fix from #120 (the earlier
+  blue-bolt capture) and the pure-black backgrounds from #122.
+- **Boot splash:** the v3 splash (`o` + wordmark + tagline) is accepted
+  **as-is** for #121. As with v1/v2 it flashes briefly at power-on; LK does
+  not linger, so there is no stable frame to photograph.
+- **Decision:** the branded logo **stays** - it is not a temporary test
+  image. Do **not** restore the stock BLU splash.
+- **Stock copies:** the device keeps its own untouched copies at
+  `/sdcard/ainaos-stock/stock-logo.img` and
+  `/sdcard/ainaos-stock/stock-boot.img`. The host-side reference remains
+  `backups/stock-20261130/{logo,boot}.img` with the hashes in
+  `backups/stock-20261130/MANIFEST.sha256`. These are recovery copies only;
+  flashing them back is an explicit owner decision, not a routine step.
+- No logo/partition writes were performed while recording this evidence.

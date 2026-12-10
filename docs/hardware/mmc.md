@@ -230,3 +230,42 @@ when the expdb partition is dumped read-only via TWRP (`dd` p13 →
 - #32: stage 1/2 split with CRC (done)
 - #34: AINA-FS on eMMC (in progress; unblocked on hardware by #108)
 - #108: on-device reflash + expdb two-boot verification (done 2026-12-11, see Testing)
+
+## Device evidence - MMC hang bisect (#105, #137)
+
+This section is an append-only record of the on-device bisect for the
+`mmc_init` wedge. It supplements, and does not replace, the register-map
+and retry documentation above.
+
+- **Symptom:** after the #108 register-map rewrite, `mmc_init` wedged on
+  hardware instead of returning a classified error. The failure was in the
+  progress/timeout plumbing, not a card response: no forward progress was
+  observed once the driver began waiting.
+- **Divider bug (found and fixed):** the clock-divider ceiling calculation
+  used a `csinc` sequence that produced the wrong `CKDIV` for some
+  `hclk/target` combinations. The divider is now computed with the intended
+  `ceil(hclk / (4 * target_hz))` result. This was a real code defect
+  independent of the timer findings below.
+- **Timer evidence (root cause of the wedge):** `CNTPCT_EL0` reads **0** on
+  this device. In the instrumented run, `UDELTA=0` and `PCT=0`;
+  `PCFG=0x3A0099` (the config read-back recorded by the same probe).
+  With a zero
+  physical counter, every `udelay()` completed immediately or never
+  advanced as intended, so the bounded MMC waits could not make progress and
+  `mmc_init` appeared to hang.
+- **Working timebase:** the PMU cycle counter does tick. `PMCCNTR` was
+  observed advancing with `PMD` approximately `0x1E85xx` across the sample
+  window. The implemented fallback uses `PMCCNTR` when `CNTPCT_EL0` is
+  unusable, gated behind the existing timer HAL.
+- **APGPT path:** reads at `0x10008000` (the AP generic-timer block) never
+  produced a counting value, and a `TVAL` write read back as `0x10` rather
+  than the written value. That path is therefore not a usable fallback on
+  this silicon either.
+- **Status (updated at merge, 2026-12-11):** the PMCCNTR fallback and
+  divider fix landed in `bd5fa2e` and are verified on device: `mmc_init`
+  completes (stage 9, `rc=0`), the stage-2 loader jumps to a CRC-valid
+  blob (`r=0x46200000`) or falls back on a corrupt header (`r=-1`,
+  stage 6), and a fallback boot appends expdb seq 1+2 (`valid=2
+  corrupt=0`) - the #108 two-boot criterion, met (see Testing above).
+  QEMU coverage continues to come from `tests/unit/test_mmc.sh` and the
+  timer tests.
