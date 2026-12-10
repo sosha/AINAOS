@@ -21,6 +21,17 @@
 .equ COL_SKY,        0xFFFFD47F      // #7FD4FF
 .equ COL_CARD,       0xFF1E1E1E      // #1E1E1E
 
+// HOME / START tokens (#138): clean-blue Metro on cool white. Diagnostics
+// tokens above are unchanged and remain in use on screen 0 only.
+.equ COL_HOME_BG,    0xFFFDFAF7      // #F7FAFD cool-white canvas
+.equ COL_HOME_CARD,  0xFFFFFFFF      // #FFFFFF white app tile
+.equ COL_BLUE,       0xFFD47800      // #0078D4 primary accent / live tiles
+.equ COL_BLUE_DEEP,  0xFF9E5A00      // #005A9E pressed/focus outline, small text
+.equ COL_BLUE_SOFT,  0xFFFBF2E6      // #E6F2FB focus fill (reserved)
+.equ COL_HOME_INK,   0xFF141414      // #141414 text on white tiles
+.equ COL_HOME_MUTED, 0xFF7B6B5B      // #5B6B7B secondary labels / status strip
+.equ COL_HAIRLINE,   0xFFEFE4D9      // #D9E4EF status rule / card border
+
 .macro LOAD_U32 reg, val
     movz \reg, #((\val) >> 16) & 0xFFFF, lsl #16
     movk \reg, #(\val) & 0xFFFF
@@ -52,6 +63,12 @@ g_ui_drawer:
 .global g_ui_focus_p1
 g_ui_focus_p1:
     .zero 4                          // 0=none, 1..6 = focus index + 1
+.global g_home_focus
+g_home_focus:
+    .zero 4                          // HOME (screen 5) keypad focus tile 0..13 (#138)
+.global g_home_focus_set
+g_home_focus_set:
+    .zero 4                          // 1 once HOME focus has been moved/shown
 .global g_con_row_col
 g_con_row_col:
     .zero (CON_ROWS * 4)             // per-row RGBA8888 ANSI SGR color (0 = default COL_PAPER)
@@ -488,6 +505,78 @@ ui_tile_icon:
     mov w5, #4
     bl gui_fb_draw_text
 
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// ui_tile_app(x0=x, x1=y, x2=w, x3=h, w4=fill, w5=icon_id (-1 = none),
+//             w6=icon_col, x7=label, w8=label_col) — HOME/START tile (#138).
+// Sibling of ui_tile_icon (Diagnostics uses that one unchanged): flat fill,
+// optional centred 4x icon, hairline border on non-blue fills, and a
+// lower-left label in the caller's colour (white cards take ink labels,
+// which ui_tile_icon's hard-coded COL_PAPER cannot express).
+.type ui_tile_app, @function
+ui_tile_app:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, xzr, [sp, #-16]!
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov w23, w4
+    mov w24, w5
+    mov w25, w6
+    mov x26, x7
+    mov w27, w8
+
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    mov w4, w23
+    bl gui_fb_draw_rect
+
+    LOAD_U32 w9, COL_BLUE
+    cmp w23, w9
+    b.eq 1f
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    mov x3, x22
+    mov w4, #2
+    LOAD_U32 w5, COL_HAIRLINE
+    bl gui_fb_draw_rect_outline
+1:
+    cmn w24, #1
+    b.eq 2f
+    sub x0, x21, #112
+    lsr x0, x0, #1
+    add x0, x0, x19
+    add x1, x20, #50
+    mov x2, x24
+    mov w3, w25
+    mov w4, #4
+    mov w5, w23
+    bl gui_fb_draw_icon_scaled
+2:
+    add x0, x19, #16
+    add x1, x20, x22
+    sub x1, x1, #56
+    mov x2, x26
+    mov w3, w27
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    ldp x27, xzr, [sp], #16
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
@@ -1073,6 +1162,8 @@ fb_ui_render:
     b.eq ui_screen_console
     cmp w10, #4
     b.eq ui_screen_demo
+    cmp w10, #5
+    b.eq ui_screen_start
 
     // Screen 0: HOME (Metro Panorama + Accordion Drawers)
     LOAD_U32 w0, COL_INK
@@ -2167,6 +2258,259 @@ ui_screen_demo:
     bl gui_fb_draw_text
     b ui_blit_backbuf
 
+// ---- Screen 5: START — clean-blue Metro HOME (#138, under #125) --------
+// Additive sibling of screen 0: cool-white canvas, blue live tiles (AINA +
+// Phone/Messages/People), white app cards, hairline status rule. No debug
+// content (no console, counters, build string). The screen-0 Diagnostics
+// path above is untouched. Grid metrics match Diagnostics (10px margin,
+// 238px column pitch, 240px row pitch) so hit-testing is shared.
+ui_screen_start:
+    LOAD_U32 w0, COL_HOME_BG
+    bl gui_fb_clear
+
+    // Status strip: wordmark left; clock slot (declarative "--:--") and
+    // battery outline right; unavailable indicators are hidden. Hairline
+    // rule at y=82..84, no accent fill.
+    mov x0, #48
+    mov x1, #28
+    adr x2, ui_home_wordmark
+    LOAD_U32 w3, COL_HOME_MUTED
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    mov x0, #1156
+    mov x1, #30
+    adr x2, ui_home_clock
+    LOAD_U32 w3, COL_HOME_MUTED
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    mov x0, #1352
+    mov x1, #26
+    mov x2, #6                      // battery outline glyph (unfilled)
+    LOAD_U32 w3, COL_HOME_MUTED
+    bl gui_fb_draw_icon
+    mov x0, #0
+    mov x1, #82
+    adrp x2, g_ui_fb_width
+    add x2, x2, :lo12:g_ui_fb_width
+    ldr w2, [x2]
+    mov x3, #3
+    LOAD_U32 w4, COL_HAIRLINE
+    bl gui_fb_draw_rect
+
+    // AINA live tile (cols 0-3, rows 0-1): blue anchor tile. Secondary
+    // line is the live assistant action when the LLM SHM is up, else the
+    // static invitation — never mailbox addresses or tok/s.
+    mov x0, #10
+    mov x1, #100
+    mov x2, #944
+    mov x3, #472
+    LOAD_U32 w4, COL_BLUE
+    bl gui_fb_draw_rect
+    mov x0, #34
+    mov x1, #132
+    adr x2, ui_home_aina_t
+    LOAD_U32 w3, COL_HOME_CARD
+    mov w4, #0
+    mov w5, #6
+    bl gui_fb_draw_text
+    movz x24, #0x5800, lsl #16
+    ldr w9, [x24, #0x00]
+    movz w10, #0x4E41
+    movk w10, #0x4149, lsl #16
+    cmp w9, w10
+    b.ne hs_ask
+    ldr w9, [x24, #0x1C]
+    cbz w9, hs_ask
+    mov x0, #34
+    mov x1, #260
+    add x2, x24, #0xC0               // shm_action (user-facing line only)
+    LOAD_U32 w3, COL_HOME_CARD
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    b hs_aina_done
+hs_ask:
+    mov x0, #34
+    mov x1, #260
+    adr x2, ui_home_ask
+    LOAD_U32 w3, COL_HOME_CARD
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+hs_aina_done:
+
+    // All apps (cols 4-5, rows 0-1): white card, capability stub for now
+    mov x0, #962
+    mov x1, #100
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_HOME_CARD
+    mov w5, #0
+    LOAD_U32 w6, COL_BLUE
+    adr x7, ui_home_allapps
+    LOAD_U32 w8, COL_HOME_INK
+    bl ui_tile_app
+
+    // Phone / Messages / People (rows 2-3): blue live tiles
+    mov x0, #10
+    mov x1, #580
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_BLUE
+    mov w5, #8
+    LOAD_U32 w6, COL_HOME_CARD
+    adr x7, ui_home_phone
+    LOAD_U32 w8, COL_HOME_CARD
+    bl ui_tile_app
+
+    mov x0, #486
+    mov x1, #580
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_BLUE
+    mov w5, #-1
+    LOAD_U32 w6, COL_HOME_CARD
+    adr x7, ui_home_messages
+    LOAD_U32 w8, COL_HOME_CARD
+    bl ui_tile_app
+
+    mov x0, #962
+    mov x1, #580
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_BLUE
+    mov w5, #-1
+    LOAD_U32 w6, COL_HOME_CARD
+    adr x7, ui_home_people
+    LOAD_U32 w8, COL_HOME_CARD
+    bl ui_tile_app
+    // Camera / Photos / Music (rows 4-5): white cards
+    mov x0, #10
+    mov x1, #1060
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_HOME_CARD
+    mov w5, #9
+    LOAD_U32 w6, COL_BLUE
+    adr x7, ui_home_camera
+    LOAD_U32 w8, COL_HOME_INK
+    bl ui_tile_app
+
+    mov x0, #486
+    mov x1, #1060
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_HOME_CARD
+    mov w5, #10
+    LOAD_U32 w6, COL_BLUE
+    adr x7, ui_home_photos
+    LOAD_U32 w8, COL_HOME_INK
+    bl ui_tile_app
+
+    mov x0, #962
+    mov x1, #1060
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_HOME_CARD
+    mov w5, #-1
+    LOAD_U32 w6, COL_BLUE
+    adr x7, ui_home_music
+    LOAD_U32 w8, COL_HOME_INK
+    bl ui_tile_app
+
+    // Browser / Mail / Calendar (rows 6-7): white cards
+    mov x0, #10
+    mov x1, #1540
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_HOME_CARD
+    mov w5, #-1
+    LOAD_U32 w6, COL_BLUE
+    adr x7, ui_home_browser
+    LOAD_U32 w8, COL_HOME_INK
+    bl ui_tile_app
+
+    mov x0, #486
+    mov x1, #1540
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_HOME_CARD
+    mov w5, #-1
+    LOAD_U32 w6, COL_BLUE
+    adr x7, ui_home_mail
+    LOAD_U32 w8, COL_HOME_INK
+    bl ui_tile_app
+
+    mov x0, #962
+    mov x1, #1540
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_HOME_CARD
+    mov w5, #-1
+    LOAD_U32 w6, COL_BLUE
+    adr x7, ui_home_calendar
+    LOAD_U32 w8, COL_HOME_INK
+    bl ui_tile_app
+
+    // Maps / Weather / Settings (rows 8-9): white cards
+    mov x0, #10
+    mov x1, #2020
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_HOME_CARD
+    mov w5, #-1
+    LOAD_U32 w6, COL_BLUE
+    adr x7, ui_home_maps
+    LOAD_U32 w8, COL_HOME_INK
+    bl ui_tile_app
+
+    mov x0, #486
+    mov x1, #2020
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_HOME_CARD
+    mov w5, #-1
+    LOAD_U32 w6, COL_BLUE
+    adr x7, ui_home_weather
+    LOAD_U32 w8, COL_HOME_INK
+    bl ui_tile_app
+
+    mov x0, #962
+    mov x1, #2020
+    mov x2, #468
+    mov x3, #472
+    LOAD_U32 w4, COL_HOME_CARD
+    mov w5, #12
+    LOAD_U32 w6, COL_BLUE
+    adr x7, ui_home_settings
+    LOAD_U32 w8, COL_HOME_INK
+    bl ui_tile_app
+
+    // HOME keypad-focus outline (blue deep, drawn only on screen 5)
+    adrp x9, g_home_focus_set
+    add x9, x9, :lo12:g_home_focus_set
+    ldr w9, [x9]
+    cbz w9, hs_blit
+    adrp x9, g_home_focus
+    add x9, x9, :lo12:g_home_focus
+    ldr w9, [x9]
+    cmp w9, #13
+    b.hi hs_blit
+    adr x10, ui_home_boxes
+    lsl x9, x9, #4
+    add x10, x10, x9
+    ldr w0, [x10, #0]
+    ldr w1, [x10, #4]
+    ldr w2, [x10, #8]
+    ldr w3, [x10, #12]
+    mov w4, #5
+    LOAD_U32 w5, COL_BLUE_DEEP
+    bl gui_fb_draw_rect_outline
+hs_blit:
+    b ui_blit_backbuf
+
 // ---- Public UI State & Touch/Hit-Test Controls (#56, #117) -------------
 .global ui_set_screen
 .type ui_set_screen, @function
@@ -2230,6 +2574,8 @@ ui_tap:
     adrp x9, g_ui_screen
     add x9, x9, :lo12:g_ui_screen
     ldr w10, [x9]
+    cmp w10, #5
+    b.eq tap_start
     cbz w10, tap_home
 
     // On Lock or Harness screen, tapping unlocks / returns Home
@@ -2431,6 +2777,127 @@ tap_set_drawer:
     csel w10, wzr, w0, eq
     str w10, [x9]
     ret
+
+// ---- Screen 5 (START/HOME) hit-test (#138) ------------------------------
+// Same grid formula as tap_grid. Tile index 0..13 (0=AINA, 1=All apps,
+// 2=Phone, 3=Messages, 4=People, 5=Camera, 6=Photos, 7=Music, 8=Browser,
+// 9=Mail, 10=Calendar, 11=Maps, 12=Weather, 13=Settings); hit id = idx+11
+// (11..24), status strip = 10, miss = -1. Existing ids 0..8 untouched.
+// x19=hit id is stashed in callee-saved x19 across llm_host_query calls.
+tap_start:
+    cmp x20, #84
+    b.hs ts_tiles
+    mov x0, #10                      // status strip tap (long-press is separate)
+    b tap_done
+ts_tiles:
+    cmp x19, #10
+    b.lo tap_miss
+    cmp x19, #1430
+    b.hs tap_miss
+    cmp x20, #100
+    b.lo tap_miss
+    cmp x20, #2492
+    b.hs tap_miss
+    sub x9, x19, #10
+    mov x10, #238
+    udiv x9, x9, x10                 // col 0..5
+    sub x10, x20, #100
+    mov x11, #240
+    udiv x10, x10, x11               // row 0..9
+    lsr w11, w10, #1                 // tile row 0..4
+    lsr w12, w9, #1                  // col pair 0..2
+    cbz w11, ts_row0
+    sub w13, w11, #1
+    mov w14, #3
+    mul w13, w13, w14
+    add w13, w13, w12
+    add w13, w13, #2                 // idx = 2 + (trow-1)*3 + cpairs
+    b ts_have_idx
+ts_row0:
+    cmp w12, #2
+    b.hs ts_allapps
+    mov w13, #0                      // AINA spans col pairs 0-1
+    b ts_have_idx
+ts_allapps:
+    mov w13, #1
+ts_have_idx:
+    add w14, w13, #11                // hit id 11..24
+    mov x19, x14
+    adrp x9, g_home_focus
+    add x9, x9, :lo12:g_home_focus
+    str w13, [x9]
+    adrp x9, g_home_focus_set
+    add x9, x9, :lo12:g_home_focus_set
+    mov w9, #1
+    str w9, [x9]
+    bl fb_ui_render                  // show focus on the tapped tile
+    adrp x9, g_home_focus            // w13 is caller-saved: reload the index
+    add x9, x9, :lo12:g_home_focus
+    ldr w13, [x9]
+    cmp w13, #0
+    b.eq ts_by_llm_status
+    cmp w13, #2
+    b.eq ts_by_llm_phone
+    cmp w13, #5
+    b.eq ts_by_llm_cam
+    cmp w13, #13
+    b.eq ts_by_llm_status
+    mov x0, x19                      // stub tiles: focus + hit id only
+    b tap_done
+ts_by_llm_status:
+    adr x0, ui_tap_p_status
+    bl llm_host_query
+    mov x0, x19
+    b tap_done
+ts_by_llm_phone:
+    adr x0, ui_tap_p_phone
+    bl llm_host_query
+    mov x0, x19
+    b tap_done
+ts_by_llm_cam:
+    adr x0, ui_tap_p_cam
+    bl llm_host_query
+    mov x0, x19
+    b tap_done
+
+// ui_status_long_press(x0 = x, x1 = y) -> x0 = resulting screen id
+// HOME<->Diagnostics gesture (#138): long-press on the status strip.
+// Screen 5 -> 0 anywhere on the strip (y<84); screen 0 -> 5 only from
+// the strip (y<84); elsewhere returns -1 and changes nothing. The keypad
+// LONG path on screen 5 calls ui_set_screen(0) directly (it has no y).
+.global ui_status_long_press
+.type ui_status_long_press, @function
+ui_status_long_press:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0
+    mov x20, x1
+    adrp x9, g_ui_screen
+    add x9, x9, :lo12:g_ui_screen
+    ldr w10, [x9]
+    cmp w10, #5
+    b.eq slp_to_diag
+    cbnz w10, slp_none
+    cmp x20, #84                     // screen 0: strip only
+    b.hs slp_none
+    mov w0, #5
+    bl ui_set_screen
+    mov x0, #5
+    b slp_done
+slp_to_diag:
+    cmp x20, #84
+    b.hs slp_none
+    mov w0, #0
+    bl ui_set_screen
+    mov x0, #0
+    b slp_done
+slp_none:
+    mov x0, #-1
+slp_done:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
 .section .rodata
 ui_top_left:   .asciz "ainaos v0.1"
 ui_sim1:       .asciz "SIM1"
@@ -2530,3 +2997,38 @@ ui_demo_tile:  .asciz "DEMO TILE"
 ui_demo_focus: .asciz "FOCUS"
 ui_demo_base:  .asciz "FB BASE"
 ui_demo_foot:  .asciz "gui_fb_* PRIMITIVES ONLY"
+ui_home_wordmark: .asciz "ainaos"
+ui_home_clock:    .asciz "--:--"
+ui_home_aina_t:   .asciz "AINA"
+ui_home_ask:      .asciz "Ask me anything"
+ui_home_allapps:  .asciz "All apps"
+ui_home_phone:    .asciz "Phone"
+ui_home_messages: .asciz "Messages"
+ui_home_people:   .asciz "People"
+ui_home_camera:   .asciz "Camera"
+ui_home_photos:   .asciz "Photos"
+ui_home_music:    .asciz "Music"
+ui_home_browser:  .asciz "Browser"
+ui_home_mail:     .asciz "Mail"
+ui_home_calendar: .asciz "Calendar"
+ui_home_maps:     .asciz "Maps"
+ui_home_weather:  .asciz "Weather"
+ui_home_settings: .asciz "Settings"
+
+.balign 4
+.global ui_home_boxes
+ui_home_boxes:
+    .word 10,   100,  944, 472        // 0: AINA (4x2)
+    .word 962,  100,  468, 472        // 1: All apps
+    .word 10,   580,  468, 472        // 2: Phone
+    .word 486,  580,  468, 472        // 3: Messages
+    .word 962,  580,  468, 472        // 4: People
+    .word 10,   1060, 468, 472        // 5: Camera
+    .word 486,  1060, 468, 472        // 6: Photos
+    .word 962,  1060, 468, 472        // 7: Music
+    .word 10,   1540, 468, 472        // 8: Browser
+    .word 486,  1540, 468, 472        // 9: Mail
+    .word 962,  1540, 468, 472        // 10: Calendar
+    .word 10,   2020, 468, 472        // 11: Maps
+    .word 486,  2020, 468, 472        // 12: Weather
+    .word 962,  2020, 468, 472        // 13: Settings

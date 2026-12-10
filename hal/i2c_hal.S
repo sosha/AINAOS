@@ -1,9 +1,30 @@
-// hal/i2c_hal.S — Bounded MT6795 I2C2 driver and Synaptics DSX touch probe (#44, #45).
+// hal/i2c_hal.S — Bounded MT6795 I2C driver (5 buses) + Synaptics DSX touch (#44, #45).
 //
-// Targets I2C2@0x11009000 (MT6795 mt_i2c.h) and slave 0x20 (synaptics_dsx_i2c).
-// Every MMIO poll loop has a strict iteration bound so hardware bring-up never stalls.
+// Register map: MT65xx v1 (upstream i2c-mt65xx.c mt_i2c_regs_v1), which the
+// MT6795 vendor controller follows:
+//   DATA_PORT 0x00  SLAVE_ADDR 0x04  INTR_MASK 0x08  INTR_STAT 0x0C
+//   CONTROL   0x10  TRANSFER_LEN 0x14  TRANSAC_LEN 0x18  DELAY_LEN 0x1C
+//   TIMING    0x20  START        0x24  EXT_CONF    0x28  FIFO_ADDR_CLR 0x38
+//   IO_CONFIG 0x40  HS           0x48  SOFTRESET   0x50
+// CONTROL bits: RS=0x02 CLK_EXT_EN=0x08 DIR_CHANGE=0x10 ACKERR_DET_EN=0x20.
+// INTR_STAT bits: TRANSAC_COMP=0x01 ACKERR=0x02 HS_NACKERR=0x04 ARB_LOST=0x08.
+// Combined write+read uses the WRRD mode the vendor (auto_restart=0) path
+// uses: CONTROL=DIR_CHANGE|RS, TRANSFER_LEN=wr|(rd<<8), TRANSAC_LEN=2,
+// START=TRANSAC_START. Transfers are PIO through the DATA_PORT FIFO, so
+// wr_len and rd_len are capped at 8 (FIFO depth); every poll is bounded and
+// a timeout/ACK error soft-resets and re-initialises the bus (recovery
+// without a reboot, #44 acceptance) instead of stalling.
+//
+// Bus bases from stock /proc/iomem (docs/hardware/stock-runtime.md):
+// I2C0 0x11007000, I2C1 0x11008000, I2C2 0x11009000 (touch, slave 0x20),
+// I2C3 0x11010000, I2C4 0x11011000.
+//
+// QEMU (PLATFORM_MT6795 unset): no MLIO block exists on virt, so transfers
+// are served by a scripted mock: the stock device map (i2c-devices.txt)
+// ACKs, and slave 0x20 exposes an RMI4-ish regfile (F01 query regs + an
+// injectable F11-style touch packet at reg 0x12) for deterministic tests,
+// mirroring the kpd_inject pattern in hal/kpd_hal.S.
 
-.equ MT_I2C2_BASE,      0x11009000
 .equ I2C_DATA_PORT,     0x00
 .equ I2C_SLAVE_ADDR,    0x04
 .equ I2C_INTR_MASK,     0x08
@@ -14,49 +35,392 @@
 .equ I2C_DELAY_LEN,     0x1C
 .equ I2C_TIMING,        0x20
 .equ I2C_START,         0x24
+.equ I2C_EXT_CONF,      0x28
 .equ I2C_FIFO_ADDR_CLR, 0x38
+.equ I2C_IO_CONFIG,     0x40
+.equ I2C_HS,            0x48
 .equ I2C_SOFTRESET,     0x50
 
-.equ SYN_I2C_ADDR,      0x20
-.equ I2C_POLL_LIMIT,    20000
+.equ I2C_CTRL_BASE,     0x28              // ACKERR_DET_EN | CLK_EXT_EN (PIO, no DMA_EN)
+.equ I2C_CTRL_WRRD,     0x3A              // base | DIR_CHANGE | RS
+.equ I2C_INTR_ERR,      0x0E              // ACKERR | HS_NACKERR | ARB_LOST
+.equ I2C_INTR_ALL,      0x0F
+.equ I2C_POLL_LIMIT,    0xFFFF
+.equ I2C_FIFO_MAX,      8
 .equ ETIMEDOUT_I2C,     -110
 .equ EIO_ACKERR,        -121
+.equ EINVAL_I2C,        -22
+
+.equ SYN_I2C_ADDR,      0x20
+.equ SYN_I2C_BUS,       2
+.equ TOUCH_F11_REG,     0x12              // F11 data reg (mock; PDT-derived on device later)
+.equ TOUCH_PKT_LEN,     8                 // status2 + finger0(5) + pad
 
 .section .bss
 .balign 8
 .global g_i2c_probe_rc
-g_i2c_probe_rc:  .zero 8
+g_i2c_probe_rc:     .zero 8
+.global g_i2c_recover_count
+g_i2c_recover_count: .zero 8               // soft-reset recoveries performed (#44)
+.global g_i2c_scan_count
+g_i2c_scan_count:   .zero 8
 .global g_touch_last_x
-g_touch_last_x:  .zero 4
+g_touch_last_x:     .zero 4
 .global g_touch_last_y
-g_touch_last_y:  .zero 4
-g_touch_mock_id: .zero 4
+g_touch_last_y:     .zero 4
+.global g_touch_mock_id
+g_touch_mock_id:    .zero 4               // QEMU: F01 Query0 mfr id (0 -> 0x01 Synaptics)
+.global g_touch_mock_page
+g_touch_mock_page:  .zero 4               // QEMU: last RMI4 page selected via reg 0xFF
+.global g_touch_poll_rc
+g_touch_poll_rc:    .zero 8
+.global g_touch_mock_packet
+g_touch_mock_packet: .zero 32             // QEMU: F11 packet bytes served from reg 0x12
+g_i2c_mock_reg:     .zero 4
+g_i2c_last_bus:     .zero 4
 
 .section .text
 .align 4
 
-// i2c2_init() — reset & prepare MT6795 I2C2 controller safely
+// i2c_bus_base(w0 = bus 0..4) -> x0 = MMIO base or 0
+.global i2c_bus_base
+.type i2c_bus_base, @function
+i2c_bus_base:
+    cmp w0, #5
+    b.hs 1f
+    adr x9, i2c_bus_bases
+    ldr w0, [x9, x0, lsl #2]
+    ret
+1:
+    mov x0, #0
+    ret
+
+// i2c_init(w0 = bus) -> x0 = 0 (or -22 for a bad bus)
+// MT6795: upstream mtk_i2c_init_hw sequence (PIO flavour): clear START,
+// writeback-clear INTR_STAT, SOFT_RST, open-drain IO_CONFIG, TIMING for
+// ~100 kHz at a 26 MHz source (sample_cnt=5, step_cnt=26 -> 0x051A), HS
+// default, EXT_CONF standard-mode start condition 0x8001, CONTROL base.
+// Clobbers only x0,x9-x12 (and udelay's own caller-saved set).
+.global i2c_init
+.type i2c_init, @function
+i2c_init:
+    cmp w0, #5
+    b.hs 9f
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, xzr, [sp, #-16]!
+    mov w19, w0
+    adrp x9, g_i2c_last_bus
+    add x9, x9, :lo12:g_i2c_last_bus
+    str w19, [x9]
+#ifdef PLATFORM_MT6795
+    mov w0, w19
+    bl i2c_bus_base
+    mov x19, x0                           // base (callee-saved across udelay)
+    mov w10, #0
+    str w10, [x19, #I2C_START]            // CHN_CLR_FLAG
+    ldr w10, [x19, #I2C_INTR_STAT]
+    str w10, [x19, #I2C_INTR_STAT]        // writeback clears latched status
+    mov w10, #1
+    str w10, [x19, #I2C_SOFTRESET]        // SOFT_RST
+    dsb sy
+    mov x0, #50
+    bl udelay
+    mov w10, #3
+    str w10, [x19, #I2C_IO_CONFIG]        // open-drain
+    mov w10, #0x051A
+    str w10, [x19, #I2C_TIMING]
+    mov w10, #3
+    str w10, [x19, #I2C_HS]               // TIME_DEFAULT_VALUE
+    mov w10, #0x8001
+    str w10, [x19, #I2C_EXT_CONF]         // standard-mode start condition
+    mov w10, #I2C_CTRL_BASE
+    str w10, [x19, #I2C_CONTROL]
+    mov w10, #2
+    str w10, [x19, #I2C_DELAY_LEN]
+    mov w10, #0
+    str w10, [x19, #I2C_INTR_MASK]        // polling mode
+    dsb sy
+#endif
+    ldp x19, xzr, [sp], #16
+    ldp x29, x30, [sp], #16
+    mov x0, #0
+    ret
+9:
+    mov x0, #EINVAL_I2C
+    ret
+
+// i2c2_init() — backwards-compatible wrapper (touch bus)
 .global i2c2_init
 .type i2c2_init, @function
 i2c2_init:
+    mov w0, #SYN_I2C_BUS
+    b i2c_init
+
+// i2c_recover(w0 = bus) — soft-reset + re-init the controller; bumping
+// g_i2c_recover_count. Safe to call after a timeout or bus wedge (#44).
+.global i2c_recover
+.type i2c_recover, @function
+i2c_recover:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov w19, w0
+    adrp x9, g_i2c_recover_count
+    add x9, x9, :lo12:g_i2c_recover_count
+    ldr x10, [x9]
+    add x10, x10, #1
+    str x10, [x9]
 #ifdef PLATFORM_MT6795
-    movz x9, #(MT_I2C2_BASE >> 16), lsl #16
-    movk x9, #(MT_I2C2_BASE & 0xFFFF)
+    mov w0, w19
+    bl i2c_bus_base
+    cbz x0, 1f
     mov w10, #1
-    str w10, [x9, #I2C_SOFTRESET]
+    str w10, [x0, #I2C_SOFTRESET]
+    mov w10, #0
+    str w10, [x0, #I2C_START]
     dsb sy
-    str wzr, [x9, #I2C_INTR_MASK]
-    mov w10, #0x07
-    str w10, [x9, #I2C_INTR_STAT]
-    mov w10, #0x1303                 // ~100 kHz safe timing divider
-    str w10, [x9, #I2C_TIMING]
-    mov w10, #2
-    str w10, [x9, #I2C_DELAY_LEN]
-    dsb sy
+1:
 #endif
+    mov w0, w19
+    bl i2c_init
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
     ret
 
-// i2c2_write_read(w0 = addr7, x1 = wr_buf, w2 = wr_len, x3 = rd_buf, w4 = rd_len) -> x0 = 0 or -errno
+// i2c_xfer(w0 = bus, w1 = addr7, x2 = wr_buf, x3 = wr_len,
+//          x4 = rd_buf, x5 = rd_len) -> x0 = 0 or -errno
+// wr_len/rd_len must each be <= I2C_FIFO_MAX (PIO FIFO depth); one of them
+// may be 0 (pure write / pure read). A NULL buffer with a nonzero length
+// is -22.
+.global i2c_xfer
+.type i2c_xfer, @function
+i2c_xfer:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+
+    mov w19, w0                           // bus
+    mov w20, w1                           // addr7
+    mov x21, x2                           // wr buf
+    mov x22, x3                           // wr len
+    mov x23, x4                           // rd buf
+    mov x24, x5                           // rd len
+
+    cmp w19, #5
+    b.hs xfer_einval
+    cmp x22, #I2C_FIFO_MAX
+    b.hi xfer_einval
+    cmp x24, #I2C_FIFO_MAX
+    b.hi xfer_einval
+    cbz x22, 1f
+    cbz x21, xfer_einval
+1:
+    cbz x24, 2f
+    cbz x23, xfer_einval
+2:
+#ifdef PLATFORM_MT6795
+    mov w0, w19
+    bl i2c_bus_base
+    mov x25, x0                           // base
+    mov w10, #1
+    str w10, [x25, #I2C_FIFO_ADDR_CLR]
+    mov w10, #I2C_INTR_ALL
+    str w10, [x25, #I2C_INTR_STAT]        // clear latched status
+    mov w10, #0
+    str w10, [x25, #I2C_INTR_MASK]
+
+    mov w11, #0                           // push write bytes into FIFO
+3:
+    cmp x11, x22
+    b.hs 4f
+    ldrb w12, [x21, x11]
+    str w12, [x25, #I2C_DATA_PORT]
+    add w11, w11, #1
+    b 3b
+4:
+    lsl w10, w20, #1
+    str w10, [x25, #I2C_SLAVE_ADDR]
+
+    cbz x24, wr_only
+    mov w10, #I2C_CTRL_WRRD               // combined WRRD
+    str w10, [x25, #I2C_CONTROL]
+    lsl w10, w24, #8
+    orr w10, w10, w22
+    str w10, [x25, #I2C_TRANSFER_LEN]
+    mov w10, #2
+    str w10, [x25, #I2C_TRANSAC_LEN]
+    b start_xfer
+wr_only:
+    mov w10, #I2C_CTRL_BASE
+    str w10, [x25, #I2C_CONTROL]
+    str w22, [x25, #I2C_TRANSFER_LEN]
+    mov w10, #1
+    str w10, [x25, #I2C_TRANSAC_LEN]
+start_xfer:
+    dsb sy
+    mov w10, #1                           // TRANSAC_START
+    str w10, [x25, #I2C_START]
+
+    mov w26, #0                           // error bits seen
+    mov w11, #I2C_POLL_LIMIT
+poll_loop:
+    ldr w12, [x25, #I2C_INTR_STAT]
+    tst w12, #I2C_INTR_ERR
+    b.eq 5f
+    orr w26, w26, #1                      // ACK error precedes COMP; latch it
+5:
+    tst w12, #1
+    b.ne xfer_comp
+    subs w11, w11, #1
+    b.ne poll_loop
+    mov w10, #I2C_INTR_ALL
+    str w10, [x25, #I2C_INTR_STAT]
+    mov w0, w19
+    bl i2c_recover                        // stuck bus: recover, never hang
+    mov x0, #ETIMEDOUT_I2C
+    b xfer_done
+xfer_comp:
+    mov w10, #I2C_INTR_ALL
+    str w10, [x25, #I2C_INTR_STAT]
+    cbz w26, 6f
+    mov w0, w19
+    bl i2c_recover
+    mov x0, #EIO_ACKERR
+    b xfer_done
+6:
+    mov w11, #0                           // drain read bytes from FIFO
+7:
+    cmp x11, x24
+    b.hs 8f
+    ldr w12, [x25, #I2C_DATA_PORT]
+    and w12, w12, #0xFF
+    strb w12, [x23, x11]
+    add w11, w11, #1
+    b 7b
+8:
+    mov x0, #0
+#else
+    // QEMU mock: stock device map ACKs; slave 0x20 gets the RMI4 regfile.
+    mov w0, w19
+    bl mock_present                       // w0 = 1 if addr present on bus
+    cbz w0, xfer_enack
+    cbz x22, 3f
+    ldrb w10, [x21]                       // first wr byte = register address
+    adrp x9, g_i2c_mock_reg
+    add x9, x9, :lo12:g_i2c_mock_reg
+    str w10, [x9]
+    cmp x22, #2
+    b.lo 3f
+    cmp w10, #0xFF                        // RMI4 page select [0xFF, page]
+    b.ne 3f
+    ldrb w10, [x21, #1]
+    adrp x9, g_touch_mock_page
+    add x9, x9, :lo12:g_touch_mock_page
+    str w10, [x9]
+3:
+    cbz x24, xfer_ok_qemu
+    adrp x9, g_i2c_mock_reg
+    add x9, x9, :lo12:g_i2c_mock_reg
+    ldr w10, [x9]                         // reg base
+    mov w11, #0                           // i
+4:
+    cmp w11, w24
+    b.hs xfer_ok_qemu
+    add w12, w10, w11                     // reg = base + i
+    mov x26, x23
+    add x26, x26, x11                     // dst ptr (x23 kept for loop)
+    bl mock_reg_byte                      // w0 = byte for reg w12 (w20=addr,w19=bus)
+    strb w0, [x26]
+    add w11, w11, #1
+    b 4b
+xfer_ok_qemu:
+    mov x0, #0
+    b xfer_done
+xfer_enack:
+    mov x0, #EIO_ACKERR
+#endif
+    b xfer_done
+
+xfer_einval:
+    mov x0, #EINVAL_I2C
+xfer_done:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+#ifndef PLATFORM_MT6795
+// mock_present(w0 = bus) -> w0 = 1 if w20 (addr7) is in the stock map.
+// Clobbers x9-x11 only; preserves x19-x26.
+.type mock_present, @function
+mock_present:
+    cmp w20, #64
+    b.lo 1f
+    adr x9, i2c_mock_hi
+    ldr x10, [x9, x0, lsl #3]
+    sub w11, w20, #64
+    lsr x10, x10, x11
+    and w0, w10, #1
+    ret
+1:
+    adr x9, i2c_mock_lo
+    ldr x10, [x9, x0, lsl #3]
+    lsr x10, x10, x20
+    and w0, w10, #1
+    ret
+
+// mock_reg_byte(w12 = reg) -> w0 = byte. Synaptics (bus2/0x20) regfile:
+//   0x01      F01 Query0 manufacturer id (g_touch_mock_id, 0 -> 0x01)
+//   0x02..0x0B F01 product id "DSX-MOCK\0\0"
+//   0x12..    injected F11 packet (g_touch_mock_packet)
+// other slaves read back 0x00. Clobbers x9-x13.
+.type mock_reg_byte, @function
+mock_reg_byte:
+    cmp w19, #SYN_I2C_BUS
+    b.ne 9f
+    cmp w20, #SYN_I2C_ADDR
+    b.ne 9f
+    cmp w12, #1
+    b.ne 2f
+    adrp x9, g_touch_mock_id
+    add x9, x9, :lo12:g_touch_mock_id
+    ldr w0, [x9]
+    cbnz w0, 1f
+    mov w0, #1
+1:
+    ret
+2:
+    cmp w12, #2
+    b.lo 9f
+    cmp w12, #11
+    b.hi 3f
+    adr x9, touch_mock_prod
+    sub w11, w12, #2
+    ldrb w0, [x9, x11]
+    ret
+3:
+    cmp w12, #TOUCH_F11_REG
+    b.lo 9f
+    sub w11, w12, #TOUCH_F11_REG
+    cmp w11, #32
+    b.hs 9f
+    adrp x9, g_touch_mock_packet
+    add x9, x9, :lo12:g_touch_mock_packet
+    ldrb w0, [x9, x11]
+    ret
+9:
+    mov w0, #0
+    ret
+#endif
+
+// i2c2_write_read(w0 = addr7, x1 = wr_buf, w2 = wr_len, x3 = rd_buf,
+//                 w4 = rd_len) -> x0 = 0 or -errno  (compat wrapper)
 .global i2c2_write_read
 .type i2c2_write_read, @function
 i2c2_write_read:
@@ -64,126 +428,128 @@ i2c2_write_read:
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
-
-    mov w19, w0                      // addr7
-    mov x20, x1                      // wr_buf
-    mov w21, w2                      // wr_len
-    mov x22, x3                      // rd_buf
-
-#ifdef PLATFORM_MT6795
-    movz x9, #(MT_I2C2_BASE >> 16), lsl #16
-    movk x9, #(MT_I2C2_BASE & 0xFFFF)
-
-    mov w10, #1
-    str w10, [x9, #I2C_FIFO_ADDR_CLR]
-    mov w10, #0x07
-    str w10, [x9, #I2C_INTR_STAT]
-
-    // Write bytes into DATA_PORT
-    mov w11, #0
-1:
-    cmp w11, w21
-    b.hs 2f
-    ldrb w12, [x20, x11]
-    str w12, [x9, #I2C_DATA_PORT]
-    add w11, w11, #1
-    b 1b
-2:
-    lsl w10, w19, #1                 // write phase slave addr
-    str w10, [x9, #I2C_SLAVE_ADDR]
-
-    cbz w4, wr_only
-    // Combined write + read (DIR_CHANGE + RS_MUL_CNFG)
-    mov w10, #0x16                   // DIR_CHANGE(4) | CLK_EXT_EN(2) | RS_MUL_CNFG(16)
-    str w10, [x9, #I2C_CONTROL]
-    lsl w10, w4, #8
-    orr w10, w10, w21
-    str w10, [x9, #I2C_TRANSFER_LEN]
-    mov w10, #2
-    str w10, [x9, #I2C_TRANSAC_LEN]
-    b start_xfer
-
-wr_only:
-    mov w10, #0x02                   // CLK_EXT_EN
-    str w10, [x9, #I2C_CONTROL]
-    str w21, [x9, #I2C_TRANSFER_LEN]
-    mov w10, #1
-    str w10, [x9, #I2C_TRANSAC_LEN]
-
-start_xfer:
-    dsb sy
-    mov w10, #1
-    str w10, [x9, #I2C_START]
-
-    mov w11, #I2C_POLL_LIMIT
-poll_loop:
-    ldr w12, [x9, #I2C_INTR_STAT]
-    tst w12, #0x06                   // ACKERR / HS_NACKERR
-    b.ne ack_err
-    tst w12, #0x01                   // TRANSAC_COMP
-    b.ne xfer_ok
-    subs w11, w11, #1
-    b.ne poll_loop
-    mov x0, #ETIMEDOUT_I2C
-    b xfer_done
-
-ack_err:
-    mov w10, #0x07
-    str w10, [x9, #I2C_INTR_STAT]
-    mov x0, #EIO_ACKERR
-    b xfer_done
-
-xfer_ok:
-    mov w10, #0x07
-    str w10, [x9, #I2C_INTR_STAT]
-    mov w11, #0
-3:
-    cmp w11, w4
-    b.hs 4f
-    ldr w12, [x9, #I2C_DATA_PORT]
-    and w12, w12, #0xFF
-    strb w12, [x22, x11]
-    add w11, w11, #1
-    b 3b
-4:
-    mov x0, #0
-#else
-    // QEMU virt host simulation for Synaptics 0x20 read tests
-    cmp w19, #SYN_I2C_ADDR
-    b.ne qemu_nack
-    cbz w4, 5f
-    adrp x9, g_touch_mock_id
-    add x9, x9, :lo12:g_touch_mock_id
-    ldr w10, [x9]
-    cbnz w10, 45f
-    mov w10, #1                      // Synaptics RMI4 Mfr ID = 0x01
-45:
-    strb w10, [x22]
-5:
-    mov x0, #0
-    b xfer_done
-qemu_nack:
-    mov x0, #EIO_ACKERR
-#endif
-
-xfer_done:
+    stp x23, xzr, [sp, #-16]!
+    mov w19, w0
+    mov x20, x1
+    mov x21, x2
+    mov x22, x3
+    mov w23, w4
+    mov w0, #SYN_I2C_BUS
+    mov w1, w19
+    mov x2, x20
+    mov x3, x21
+    mov x4, x22
+    mov x5, x23
+    bl i2c_xfer
+    ldp x23, xzr, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
 
-// touch_decode_rmi(w0 = finger_stat, w1 = x_lo, w2 = y_lo, w3 = xy_hi, x4 = out_x, x5 = out_y)
-// Decodes Synaptics F11/F12 12-bit coordinates -> out_x/y (bool active in w0).
+// i2c_scan(w0 = bus) -> x0 = count of ACKing slaves. Prints one line per
+// device: "i2c<bus> addr=0x<hex2>\r\n" (issue #44: `i2c scan` command).
+// Probes 0x08..0x7F with a 1-byte write of register 0x00 (address-phase
+// ACK only, no data read), the standard passive scan.
+.global i2c_scan
+.type i2c_scan, @function
+i2c_scan:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    sub sp, sp, #16                       // sp+0 wr byte, sp+8 scratch
+
+    mov w19, w0                           // bus
+    cmp w19, #5
+    b.hs scan_bad
+    mov w0, w19
+    bl i2c_init
+
+    adr x0, msg_i2c_scan_hdr
+    bl uart_puts
+    add w1, w19, #'0'                 // uart_putc takes the char in w1
+    bl uart_putc
+    adr x0, msg_crlf_i2c
+    bl uart_puts
+
+    mov w21, #0                           // found count
+    mov w20, #8                           // addr
+scan_loop:
+    cmp w20, #0x80                    // 0x08..0x7F (stock map includes 0x7F)
+    b.hs scan_done
+    mov w9, #0
+    strb w9, [sp, #0]
+    mov w0, w19
+    mov w1, w20
+    add x2, sp, #0
+    mov x3, #1
+    mov x4, #0
+    mov x5, #0
+    // x4/x5 must be zero-length; buffers may be NULL then (xfer allows)
+    bl i2c_xfer
+    cbnz x0, scan_next
+    add w21, w21, #1
+    adr x0, msg_i2c_scan_dev
+    bl uart_puts
+    add w1, w19, #'0'
+    bl uart_putc
+    adr x0, msg_i2c_scan_addr
+    bl uart_puts
+    adr x22, hex_digits               // callee-saved across uart_putc
+    mov w9, w20
+    lsr x23, x9, #4                   // hi nibble in callee-saved regs:
+    and x23, x23, #0xF                // uart_putc clobbers x9-x15
+    and x24, x9, #0xF
+    ldrb w1, [x22, x23]
+    bl uart_putc
+    ldrb w1, [x22, x24]
+    bl uart_putc
+    adr x0, msg_crlf_i2c
+    bl uart_puts
+scan_next:
+    add w20, w20, #1
+    b scan_loop
+scan_done:
+    adr x9, g_i2c_scan_count
+    add x9, x9, :lo12:g_i2c_scan_count
+    str x21, [x9]
+    mov x0, x21
+    b scan_ret
+scan_bad:
+    mov x0, #0
+scan_ret:
+    add sp, sp, #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// touch_decode_rmi(w0 = finger_stat, w1 = x_lo, w2 = y_lo, w3 = xy_hi,
+//                  x4 = out_x, x5 = out_y) -> w0 = 1 if finger 0 active.
+// F11-style 12-bit coords: x = ((xy_hi & 0xF) << 8) | x_lo,
+// y = (((xy_hi >> 4) & 0xF) << 8) | y_lo, clamped to the panel
+// 0..1439 / 0..2559 (stock ABS_MT_POSITION_X/Y maxima, #5).
 .global touch_decode_rmi
 .type touch_decode_rmi, @function
 touch_decode_rmi:
-    and w0, w0, #0x03
-    cbz w0, 1f
+    tst w0, #1
+    b.eq 1f
     and w9, w3, #0x0F
-    orr w9, w1, w9, lsl #8           // x = (xy_hi & 0xF) << 8 | x_lo
+    orr w9, w1, w9, lsl #8
+    cmp w9, #1439
+    b.ls 2f
+    mov w9, #1439
+2:
     lsr w10, w3, #4
     and w10, w10, #0x0F
-    orr w10, w2, w10, lsl #8         // y = ((xy_hi >> 4) & 0xF) << 8 | y_lo
+    orr w10, w2, w10, lsl #8
+    cmp w10, #2559
+    b.ls 3f
+    mov w10, #2559
+3:
     str w9, [x4]
     str w10, [x5]
     adrp x11, g_touch_last_x
@@ -193,31 +559,101 @@ touch_decode_rmi:
     add x11, x11, :lo12:g_touch_last_y
     str w10, [x11]
     mov w0, #1
+    ret
 1:
     ret
 
-// touch_probe() -> prints Synaptics DSX I2C2@0x11009000 probe result safely
+// touch_inject(w0 = finger0_active(0/1), w1 = x_lo, w2 = y_lo,
+//              w3 = xy_hi) — QEMU/test packet injector: fills the F11
+// mock packet [status0, status1, x_lo, y_lo, xy_hi, wx, wy, z] served
+// by touch_poll. Harmless on MT6795 (mock regs unused there).
+.global touch_inject
+.type touch_inject, @function
+touch_inject:
+    adrp x9, g_touch_mock_packet
+    add x9, x9, :lo12:g_touch_mock_packet
+    and w0, w0, #1
+    strb w0, [x9, #0]
+    strb wzr, [x9, #1]
+    strb w1, [x9, #2]
+    strb w2, [x9, #3]
+    strb w3, [x9, #4]
+    strb wzr, [x9, #5]
+    strb wzr, [x9, #6]
+    strb wzr, [x9, #7]
+    mov x0, #0
+    ret
+
+// touch_poll() -> x0 = 1 if finger 0 is down (coords in g_touch_last_x/y),
+// else 0. Bus errors return 0 and stash the errno in g_touch_poll_rc.
+// Reads TOUCH_F11_REG on DSX slave 0x20: 2 status bytes + finger0 record.
+.global touch_poll
+.type touch_poll, @function
+touch_poll:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, xzr, [sp, #-16]!
+    sub sp, sp, #32                       // +0 wr reg, +4 packet(8), +16 out_x, +20 out_y
+
+    mov w9, #TOUCH_F11_REG
+    strb w9, [sp, #0]
+    mov w0, #SYN_I2C_BUS
+    mov w1, #SYN_I2C_ADDR
+    add x2, sp, #0
+    mov x3, #1
+    add x4, sp, #4
+    mov x5, #TOUCH_PKT_LEN
+    bl i2c_xfer
+    adrp x9, g_touch_poll_rc
+    add x9, x9, :lo12:g_touch_poll_rc
+    str x0, [x9]
+    cbnz x0, poll_none
+
+    ldrb w19, [sp, #4]                    // finger status byte 0
+    tst w19, #1
+    b.eq poll_none
+    ldrb w1, [sp, #6]                     // packet[2] = finger0 x_lo
+    ldrb w2, [sp, #7]                     // packet[3] = finger0 y_lo
+    ldrb w3, [sp, #8]                     // packet[4] = finger0 xy_hi
+    mov w0, #1
+    add x4, sp, #16
+    add x5, sp, #20
+    bl touch_decode_rmi                   // w0 = 1: finger down
+poll_done:
+    add sp, sp, #32
+    ldp x19, xzr, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+poll_none:
+    mov x0, #0
+    b poll_done
+
+// touch_probe() -> probe DSX on I2C2/0x20: select RMI4 page 0, read F01
+// Query0 (manufacturer id, expect 0x01 Synaptics) and Query1..10 product
+// id. Prints the historic first line; the product line follows.
 .global touch_probe
 .type touch_probe, @function
 touch_probe:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    stp x19, xzr, [sp, #-16]!
-    sub sp, sp, #16
+    stp x19, x20, [sp, #-16]!
+    sub sp, sp, #48                       // +0 wr2, +4 mfr, +8 prod(10)->+18 NUL
 
     bl i2c2_init
 
-    // Select page 0x00 (write [0xFF, 0x00]) then read reg 0x01 (F01 Query Mfr ID)
-    mov w9, #0x00FF
-    strh w9, [sp, #0]
+    mov w9, #0xFF
+    strb w9, [sp, #0]
+    mov w9, #0
+    strb w9, [sp, #1]
     mov w0, #SYN_I2C_ADDR
     add x1, sp, #0
     mov w2, #2
     mov x3, #0
     mov w4, #0
     bl i2c2_write_read
+    cbnz x0, probe_err_save
 
-    mov w9, #0x01
+    mov w9, #1
     strb w9, [sp, #0]
     mov w0, #SYN_I2C_ADDR
     add x1, sp, #0
@@ -225,20 +661,46 @@ touch_probe:
     add x3, sp, #4
     mov w4, #1
     bl i2c2_write_read
+    cbnz x0, probe_err_save
+
+    mov w9, #2
+    strb w9, [sp, #0]
+    mov w0, #SYN_I2C_ADDR
+    add x1, sp, #0
+    mov w2, #1
+    add x3, sp, #8
+    mov w4, #8                            // FIFO-capped: first 8 prod bytes
+    bl i2c2_write_read
+    mov w20, w0
+
+    mov x0, #0
     adrp x9, g_i2c_probe_rc
     add x9, x9, :lo12:g_i2c_probe_rc
     str x0, [x9]
 
-    cbnz x0, probe_err
     adr x0, msg_tp_ok
     bl uart_puts
     ldrb w0, [sp, #4]
     bl uart_puthex
     adr x0, msg_tp_crlf
     bl uart_puts
+    cbz w20, probe_prod
+    b probe_done
+probe_prod:
+    mov w9, #0
+    strb w9, [sp, #16]
+    adr x0, msg_tp_prod
+    bl uart_puts
+    add x0, sp, #8
+    bl uart_puts
+    adr x0, msg_tp_crlf
+    bl uart_puts
     b probe_done
 
-probe_err:
+probe_err_save:
+    adrp x9, g_i2c_probe_rc
+    add x9, x9, :lo12:g_i2c_probe_rc
+    str x0, [x9]
     mov x19, x0
     adr x0, msg_tp_err
     bl uart_puts
@@ -246,14 +708,40 @@ probe_err:
     bl uart_puthex
     adr x0, msg_tp_crlf
     bl uart_puts
-
 probe_done:
-    add sp, sp, #16
-    ldp x19, xzr, [sp], #16
+    add sp, sp, #48
+    ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
 
 .section .rodata
+.balign 4
+i2c_bus_bases:
+    .word 0x11007000, 0x11008000, 0x11009000, 0x11010000, 0x11011000
+#ifndef PLATFORM_MT6795
+.balign 8
+i2c_mock_lo:
+    .quad 0x0100010401000000
+    .quad 0x0000000000000000
+    .quad 0x0000000100000000
+    .quad 0x0410010000000000
+    .quad 0x0000000000010000
+i2c_mock_hi:
+    .quad 0x8000300100000100
+    .quad 0x0020010000000000
+    .quad 0x8000080000000000
+    .quad 0x0000000000000000
+    .quad 0x0000000000000000
+touch_mock_prod:
+    .ascii "DSX-MOCK\0\0"
+#endif
+hex_digits:
+    .ascii "0123456789abcdef"
 msg_tp_ok:   .asciz "touch: I2C2 0x20 mfr_id=0x"
 msg_tp_err:  .asciz "touch: I2C2 0x20 rc=0x"
+msg_tp_prod: .asciz "touch: prod="
 msg_tp_crlf: .asciz "\r\n"
+msg_i2c_scan_hdr: .asciz "i2c scan bus="
+msg_i2c_scan_dev: .asciz "i2c"
+msg_i2c_scan_addr: .asciz " addr=0x"
+msg_crlf_i2c:     .asciz "\r\n"

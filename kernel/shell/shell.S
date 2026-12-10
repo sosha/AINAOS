@@ -612,6 +612,12 @@ shell_execute:
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_i2c
+    bl str_eq
+    cbnz w0, do_i2c
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
     adr x1, cmd_mmc
     bl str_eq
     cbnz w0, do_mmc
@@ -1063,6 +1069,16 @@ do_screen:
     adr x1, arg_demo
     bl str_eq
     mov w21, #4
+    cbnz w0, 1f
+    mov x0, x20
+    adr x1, arg_start
+    bl str_eq
+    mov w21, #5
+    cbnz w0, 1f
+    mov x0, x20
+    adr x1, arg_diag
+    bl str_eq
+    mov w21, #0
     cbz w0, tap_bad
 1:
     mov w0, w21
@@ -1171,8 +1187,81 @@ do_kpd:
     bl uart_puts
     b exec_done
 
-// touch [<x_lo> <y_lo> <xy_hi>] — probe I2C2 0x20 or decode RMI4 coords & tap UI
+// touch [poll | inject <stat> <x_lo> <y_lo> <xy_hi> | <x_lo> <y_lo> <xy_hi>]
+//   no args: probe I2C2 0x20; poll: read F11 packet & tap UI if finger down;
+//   inject: fill the QEMU F11 mock packet then poll; numeric: decode + tap.
 do_touch:
+    mov x0, x19
+    bl skip_ws
+    mov x20, x0                      // first token ptr
+    adr x1, arg_poll
+    bl tok_eq
+    cbz w0, tp_notpoll
+    bl touch_poll
+    cbz x0, tp_none
+    b tp_poll_print
+tp_notpoll:
+    mov x0, x20
+    adr x1, arg_inject
+    bl tok_eq
+    cbz w0, tp_numeric
+    add x0, x20, #6                  // past "inject"
+    sub sp, sp, #16
+    bl parse_dec
+    cbz w2, tp_inj_bad
+    str w0, [sp, #0]                 // status
+    mov x0, x1
+    bl parse_dec
+    cbz w2, tp_inj_bad
+    str w0, [sp, #4]                 // x_lo
+    mov x0, x1
+    bl parse_dec
+    cbz w2, tp_inj_bad
+    str w0, [sp, #8]                 // y_lo
+    mov x0, x1
+    bl parse_dec
+    cbz w2, tp_inj_bad
+    str w0, [sp, #12]                // xy_hi
+    ldr w0, [sp, #0]
+    ldr w1, [sp, #4]
+    ldr w2, [sp, #8]
+    ldr w3, [sp, #12]
+    add sp, sp, #16
+    bl touch_inject
+    bl touch_poll
+    cbz x0, tp_none
+    b tp_poll_print
+tp_inj_bad:
+    add sp, sp, #16
+    b tap_bad
+tp_none:
+    adr x0, msg_tp_none
+    bl uart_puts
+    b exec_done
+tp_poll_print:
+    adr x0, msg_tp_xy
+    bl uart_puts
+    adrp x9, g_touch_last_x
+    add x9, x9, :lo12:g_touch_last_x
+    ldr w0, [x9]                     // 32-bit global: w-load zero-extends
+    bl uart_putdec
+    adr x0, msg_comma
+    bl uart_puts
+    adrp x9, g_touch_last_y
+    add x9, x9, :lo12:g_touch_last_y
+    ldr w0, [x9]
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    adrp x9, g_touch_last_x
+    add x9, x9, :lo12:g_touch_last_x
+    ldr w0, [x9]
+    adrp x9, g_touch_last_y
+    add x9, x9, :lo12:g_touch_last_y
+    ldr w1, [x9]
+    bl ui_tap
+    b exec_done
+tp_numeric:
     mov x0, x19
     bl parse_dec
     cbnz w2, 1f
@@ -1214,6 +1303,30 @@ do_touch:
     mov x0, x20
     mov x1, x21
     bl ui_tap
+    b exec_done
+
+// i2c scan [<bus 0-4>] — probe a MT6795 I2C bus, print ACKing slaves (#44)
+do_i2c:
+    mov x0, x19
+    bl skip_ws
+    mov x20, x0
+    adr x1, arg_scan
+    bl tok_eq
+    cbz w0, i2c_usage
+    add x0, x20, #4                  // past "scan"
+    bl parse_dec
+    mov w21, #2                      // default: touch bus
+    cbz w2, 1f
+    mov w21, w0
+1:
+    cmp w21, #4
+    b.hi i2c_usage
+    mov w0, w21
+    bl i2c_scan
+    b exec_done
+i2c_usage:
+    adr x0, msg_i2c_usage
+    bl uart_puts
     b exec_done
 
 do_mmc:
@@ -1661,11 +1774,12 @@ msg_help:
            "  llm bench [n]     benchmark tok/s, n tokens (default 32)\r\n" \
            "  cap [id]          list or invoke capability registry\r\n" \
            "  tap <x> <y>       simulate touch hit-test on UI\r\n" \
-           "  screen <mode>     home | lock | harness | console | demo\r\n" \
+           "  screen <mode>     home(=diagnostics) | start | lock | harness | console | demo\r\n" \
            "  drawer <tab>      core | capture | tools | system\r\n" \
            "  focus <0..11>     move WP7 tile focus ring\r\n" \
            "  kpd [m [ms]]      MT6795 keypad status or debounced test\r\n" \
-           "  touch [x y [hi]]  Synaptics I2C2 probe or RMI4 tap decode\r\n" \
+           "  touch [poll|inject ...|x y [hi]]  Synaptics I2C2 probe/poll/decode\r\n" \
+           "  i2c scan [bus]    scan MT6795 I2C bus 0..4 for ACKing slaves\r\n" \
            "  mmc               init MSDC0 eMMC and print CID/CSD/capacity\r\n" \
            "  gpt               parse GPT header and list partitions\r\n" \
            "  part list         list GPT partitions\r\n" \
@@ -1698,6 +1812,7 @@ cmd_drawer:   .asciz "drawer"
 cmd_focus:    .asciz "focus"
 cmd_kpd:      .asciz "kpd"
 cmd_touch:    .asciz "touch"
+cmd_i2c:      .asciz "i2c"
 cmd_mmc:      .asciz "mmc"
 cmd_gpt:      .asciz "gpt"
 cmd_part:     .asciz "part"
@@ -1710,6 +1825,11 @@ arg_lock:     .asciz "lock"
 arg_harness:  .asciz "harness"
 arg_console:  .asciz "console"
 arg_demo:     .asciz "demo"
+arg_start:    .asciz "start"
+arg_diag:     .asciz "diagnostics"
+arg_scan:     .asciz "scan"
+arg_poll:     .asciz "poll"
+arg_inject:   .asciz "inject"
 arg_core:     .asciz "core"
 arg_capture:  .asciz "capture"
 arg_tools:    .asciz "tools"
@@ -1751,6 +1871,8 @@ msg_drawer_ok: .asciz "drawer: "
 msg_focus_ok:  .asciz "focus: updated\r\n"
 msg_kpd_evt:   .asciz "kpd: evt="
 msg_tp_xy:     .asciz "touch: xy="
+msg_tp_none:   .asciz "touch: none\r\n"
+msg_i2c_usage: .asciz "usage: i2c scan [<bus 0-4>]\r\n"
 msg_comma:     .asciz ","
 msg_stor_qemu: .asciz "storage: MT6795 MSDC0 only (QEMU virt)\r\n"
 msg_mmc_err:   .asciz "mmc: init err=0x"
