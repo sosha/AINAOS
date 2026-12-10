@@ -905,6 +905,43 @@ do_llm:
     cbnz w9, 12f
     adr x0, arg_llm_def
 12:
+    // "llm bench [n]": set one-shot SHM_BENCH=n (default 32), then run the
+    // standard status prompt; daemon generates n yield-free continuations
+    // and reports pure-compute tok/s in SHM_TOKS (#70).
+    ldrb w9, [x0, #0]
+    cmp w9, #'b'
+    b.ne llm_query
+    ldrb w9, [x0, #1]
+    cmp w9, #'e'
+    b.ne llm_query
+    ldrb w9, [x0, #2]
+    cmp w9, #'n'
+    b.ne llm_query
+    ldrb w9, [x0, #3]
+    cmp w9, #'c'
+    b.ne llm_query
+    ldrb w9, [x0, #4]
+    cmp w9, #'h'
+    b.ne llm_query
+    ldrb w9, [x0, #5]
+    cbz w9, llm_bench_def
+    cmp w9, #0x20
+    b.ne llm_query                 // e.g. "benchmark" -> normal prompt path
+    add x0, x0, #5
+    bl parse_dec                   // x0 = val, w2 = 1 ok
+    cbnz w2, llm_bench_set
+llm_bench_def:
+    mov x0, #32
+llm_bench_set:
+    cmp x0, #1
+    b.lo llm_bench_def             // n==0 -> default (0 would mean normal mode)
+    cmp x0, #63
+    mov w9, #63
+    csel x0, x0, x9, ls            // cap at GEN buffer size
+    movz x1, #0x5800, lsl #16      // PA SHM
+    str w0, [x1, #0xF0]            // SHM_BENCH (one-shot; daemon clears it)
+    adr x0, arg_llm_def            // fixed bench prompt "status"
+llm_query:
     bl llm_host_query
     b exec_done
 
@@ -1616,6 +1653,7 @@ msg_help:
            "  debug [on|off]    enable/disable peek and poke\r\n" \
            "  ui [hex]          render Slab-Metro dashboard\r\n" \
            "  llm [prompt]      run resident NEON LLM inference\r\n" \
+           "  llm bench [n]     benchmark tok/s, n tokens (default 32)\r\n" \
            "  cap [id]          list or invoke capability registry\r\n" \
            "  tap <x> <y>       simulate touch hit-test on UI\r\n" \
            "  screen <mode>     home | lock | harness | console\r\n" \

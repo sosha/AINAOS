@@ -29,6 +29,10 @@
 .equ SHM_TOPK,       0xE4            // u32 top_k (<= 1 = greedy argmax)
 .equ SHM_RNG,        0xE8            // u32 xorshift32 PRNG seed/state
 .equ SHM_SRC,        0xEC            // u32 active weights: 0=embedded, 1=external SHM (+1MB)
+.equ SHM_BENCH,      0xF0            // u32 bench request: 0=normal; else generate N continuation
+                                    // tokens with no yields/EOS-stop, then auto-clear (#70)
+.equ SHM_GEN_LEN,    0xF4            // u32 continuation tokens generated this request (#68)
+.equ SHM_GEN,        0x100           // char[64] generated continuation bytes, NUL-terminated (#68)
 .equ SHM_EXT_OFF,    0x100000        // +1 MB inside USER_SHM_VA / PA 0x58100000
 
 .equ TCB_STATE,      140
@@ -76,7 +80,9 @@ llm_daemon_entry:
 
 daemon_loop:
     // Block cleanly in SYS_IPC_RECV until a prompt request arrives
-    sub sp, sp, #80
+    // Frame: [sp,#0]=src_pid, [sp,#16]=msg_buf[64], [sp,#80]=bench target.
+    // gen_count lives in SHM_GEN_LEN (authoritative, clobber-proof) (#68/#70).
+    sub sp, sp, #112
     add x0, sp, #0                   // &src_pid
     add x1, sp, #16                  // msg_buf[64]
     mov x2, #63
@@ -134,6 +140,13 @@ use_emb_weights:
     add x22, x22, :lo12:llm_model_blob
     str wzr, [x20, #SHM_SRC]
 weights_selected:
+    // Bench request (#70): SHM_BENCH != 0 = generate that many continuation
+    // tokens yield-free for a pure-compute tok/s measure. One-shot: clear it
+    // now so later normal queries are unaffected. Kept on the stack frame
+    // ([sp,#80]) because x25-x28 do not survive svc (#68/#70).
+    ldr w9, [x20, #SHM_BENCH]        // u32 load: 64-bit ldr would straddle into SHM_GEN_LEN!
+    str wzr, [x20, #SHM_BENCH]
+    str x9, [sp, #80]                // bench target for this request (w9 zero-extends)
     mov x23, #0                      // pos = 0
     mov x24, #0                      // last logits ptr
     add x25, x20, #SHM_PROMPT
@@ -147,9 +160,13 @@ prompt_feed:
     mov x3, x23
     bl llm_forward_step
     mov x24, x0
-    // Yield cleanly between token steps for GUI responsiveness (#118.4)
+    // Yield cleanly between token steps for GUI responsiveness (#118.4),
+    // except in bench mode (pure-compute tok/s, #70)
+    ldr x9, [sp, #80]                // bench target (stack: survives svc)
+    cbnz x9, feed_no_yield
     mov x8, #SYS_YIELD
     svc #0
+feed_no_yield:
     add x23, x23, #1
     b prompt_feed
 
@@ -163,17 +180,7 @@ feed_eos:
     add x23, x23, #1                 // total token steps
 
     // Sample token (greedy argmax when SHM_TEMP_M==0 or SHM_TOPK<=1, else top-k + temp)
-    ldr w9, [x20, #SHM_TEMP_M]
-    scvtf s0, w9
-    movz w10, #0x0000
-    movk w10, #0x447A, lsl #16       // 1000.0f
-    fmov s1, w10
-    fdiv s0, s0, s1
-    ldr w2, [x20, #SHM_TOPK]
-    add x3, x20, #SHM_RNG
-    mov x0, x24
-    ldr w1, [x22, #0x10]             // VOCAB from selected weights header
-    bl llm_sample_topk
+    bl daemon_sample
     mov w26, w0                      // w26 = top_tok
     str w26, [x20, #SHM_LAST_TOK]
 
@@ -184,6 +191,58 @@ feed_eos:
     fmul s0, s0, s1
     fcvtns w9, s0
     str w9, [x20, #SHM_LOGIT_M]
+
+    // Continuation generation (#68): feed sampled tokens back and sample
+    // again, appending each generated token byte to SHM_GEN. The first
+    // sampled token is included (it IS the completion); LAST_TOK/LOGIT_M
+    // above remain first-token telemetry. Normal mode: <=8 continuations,
+    // stop on EOS (10).
+    // Bench mode (SHM_BENCH target, stack slot [sp,#80]): that many tokens,
+    // no yields, no EOS stop (#70 pure-compute tok/s). Both are bounded by
+    // MAX_SEQ position room and the 64-byte GEN buffer.
+    str wzr, [x20, #SHM_GEN_LEN]     // gen_count lives in SHM_GEN_LEN (survives svc/bl clobbers)
+    strb wzr, [x20, #SHM_GEN]
+gen_loop:
+    ldr w28, [x20, #SHM_GEN_LEN]     // gen_count (authoritative; immune to clobbers)
+    ldr x9, [sp, #80]                // bench target (0 = normal mode)
+    cbnz x9, gen_bench_check         // bench mode: target tokens, no EOS stop
+    cmp w28, #8                      // normal-mode continuation cap
+    b.hs gen_done
+    cmp w26, #10                     // EOS ('\n') sampled? normal mode stop
+    b.eq gen_done
+    b gen_pos_check
+gen_bench_check:
+    cmp x28, x9                      // generated >= bench target?
+    b.hs gen_done
+gen_pos_check:
+    ldr w9, [x22, #20]               // MAX_SEQ from header
+    sub w9, w9, #1
+    cmp x23, x9                      // pos >= MAX_SEQ-1? keep a feed slot
+    b.hs gen_done
+    cmp w28, #63                     // GEN buffer space (63 bytes + NUL)?
+    b.hs gen_done
+    add x9, x20, #SHM_GEN
+    strb w26, [x9, x28]
+    add w28, w28, #1
+    str w28, [x20, #SHM_GEN_LEN]
+    strb wzr, [x9, x28]
+    // Feed the generated token back at pos
+    mov x0, x22
+    mov x1, x19
+    mov x2, x26
+    mov x3, x23
+    bl llm_forward_step
+    mov x24, x0                      // new logits
+    add x23, x23, #1
+    ldr x9, [sp, #80]                // bench target (x25-x28 clobbered by svc below)
+    cbnz x9, gen_sample              // bench mode: no yield (#70)
+    mov x8, #SYS_YIELD
+    svc #0
+gen_sample:
+    bl daemon_sample
+    mov w26, w0
+    b gen_loop
+gen_done:
 
     // Measure tokens/sec = (steps * 1_000_000_000) / max(dt_ns, 1)
     mov x8, #SYS_TIME
@@ -272,8 +331,27 @@ copy_out:
     svc #0
 
 daemon_ipc_retry:
-    add sp, sp, #80
+    add sp, sp, #112
     b daemon_loop
+
+// daemon_sample(x20 = SHM, x22 = weights, x24 = logits) -> w0 = sampled token
+// Greedy argmax when SHM_TEMP_M==0 or SHM_TOPK<=1, else temp/top-k sampling.
+// Clobbers x0-x3, x8-x12, s0-s2; preserves x19-x28 (incl. x26 token holder).
+// IMPORTANT: tail-branches to llm_sample_topk (b, not bl). Its greedy path
+// branches to llm_argmax, whose ret must return directly to OUR caller;
+// a bl here would land argmax's ret on the ret below and self-loop.
+daemon_sample:
+    ldr w9, [x20, #SHM_TEMP_M]
+    scvtf s0, w9
+    movz w10, #0x0000
+    movk w10, #0x447A, lsl #16       // 1000.0f
+    fmov s1, w10
+    fdiv s0, s0, s1
+    ldr w2, [x20, #SHM_TOPK]
+    add x3, x20, #SHM_RNG
+    mov x0, x24
+    ldr w1, [x22, #0x10]             // VOCAB from selected weights header
+    b llm_sample_topk
 
 daemon_exit_err:
     mov x0, #1
@@ -529,6 +607,13 @@ got_rep:
     bl uart_puts
     add x0, x21, #SHM_REPLY
     bl uart_puts
+    ldr w9, [x21, #SHM_GEN_LEN]
+    cbz w9, q_gen_done
+    adr x0, msg_q_gen
+    bl uart_puts
+    add x0, x21, #SHM_GEN
+    bl uart_puts
+q_gen_done:
     adr x0, msg_llm_crlf
     bl uart_puts
 
@@ -616,5 +701,6 @@ msg_q_tok:       .asciz "' tok="
 msg_q_log:       .asciz " logit_m="
 msg_q_rate:      .asciz " rate="
 msg_q_rep:       .asciz " tok/s reply="
+msg_q_gen:       .asciz " gen="
 msg_q_err:       .asciz "LLM: daemon faulted/timeout (OS alive)\r\n"
 msg_llm_crlf:    .asciz "\r\n"

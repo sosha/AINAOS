@@ -901,18 +901,26 @@ llm_sample_topk:
     b.le llm_argmax
     cmp w2, #1
     b.le llm_argmax
-    cmp x1, #128
-    b.hi llm_argmax
+    cmp x1, #4096
+    b.hi llm_argmax                  // frame would exceed ~16 KB budget
 
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
     stp d8,  d9,  [sp, #-16]!
-    sub sp, sp, #640                 // [0..511]=scaled copy, [512..639]=top_k (idx,prob) pairs
+    // Frame: [0..n*4)=scaled probs copy, then 128B top-k (idx,prob) pairs.
+    // Sized by n (VOCAB<=4096, ~16.5 KB max; EL0 stack is ~2 MB).
+    lsl x9, x1, #2
+    add x9, x9, #128
+    add x9, x9, #15
+    and x9, x9, #-16                 // align16(n*4 + 128)
+    mov x23, x9                      // x23 = frame size
+    sub sp, sp, x9
 
     mov x19, x0                      // logits
-    mov x20, x1                      // n (<=128)
+    mov x20, x1                      // n (<=4096)
     fmov s8, s0                      // temp
     cmp w2, #16
     mov w9, #16
@@ -938,7 +946,7 @@ llm_sample_topk:
 
     // Extract top-k entries and compute partial sum s8
     fmov s8, wzr
-    add x10, sp, #512
+    add x10, sp, x20, lsl #2         // pairs base = sp + n*4
     mov x11, #0                      // j = 0..k-1
 3:
     cmp x11, x21
@@ -978,7 +986,7 @@ llm_sample_topk:
 
     fmov s3, wzr                     // cumulative
     mov x11, #0
-    add x10, sp, #512
+    add x10, sp, x20, lsl #2         // pairs base = sp + n*4
 6:
     cmp x11, x21
     b.hs 7f
@@ -995,8 +1003,9 @@ llm_sample_topk:
     add x13, x10, x11, lsl #3
     ldr w0, [x13, #0]
 
-    add sp, sp, #640
+    add sp, sp, x23
     ldp d8,  d9,  [sp], #16
+    ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
