@@ -119,9 +119,24 @@ send 3 "clock"            || true
 send 3 "kill 999"         || true   # pid >= MAX_TASKS: -EINVAL
 send 3 "kill 5"           || true   # unused slot: -ESRCH
 send 3 "kill"             || true   # usage error
+send 3 "calc 2+3*4"        || true
+send 3 "calc (2+3)*4"      || true
+send 3 "calc 20/3"         || true
+send 3 "calc 20%3"         || true
+send 3 "calc -5+3"         || true
+send 3 "calc 7*(3+4)/2"    || true
+send 3 "calc 1/0"          || true   # division by zero
+send 3 "calc 2+*3"         || true   # syntax error
 send 3 "df"               || true
 send 3 "ps"               || true
 send 3 "mkdir /docs"      || true   # second time: -EEXIST error path
+# edit (#55): multi-line session; an empty line finishes editing.
+send_bytes 3 "edit /edit.txt" || true
+printf '\r' >&3; sleep 0.3
+send_bytes 3 "hello" || true; printf '\r' >&3; sleep 0.2
+send_bytes 3 "world" || true; printf '\r' >&3; sleep 0.2
+printf '\r' >&3; sleep 0.5        # empty line: finish -> new sh> prompt
+send 3 "cat /edit.txt"    || true
 send 3 "rm /note.txt"     || true
 send 3 "cat /note.txt"    || true   # gone: -ENOENT error path
 send 3 "stat /missing"    || true   # -ENOENT error path
@@ -157,7 +172,7 @@ if [ "$banners" -ge 2 ]; then
 else
     bad "expected >= 2 shell banners (respawn), saw $banners"
 fi
-check "commands: help echo uptime pid exit reboot poweroff mount ls cat stat rm mkdir write cp mv clock kill df ps" "help lists the EL0 commands"
+check "commands: help echo uptime pid exit reboot poweroff mount ls cat stat rm mkdir write cp mv clock kill df ps edit calc" "help lists the EL0 commands"
 check "mount: aina-fs mounted at /" "mount probes the init-owned FS mount (#35)"
 check_line "service sh" "cat /init.conf prints the FS file (#35)"
 check_re 'stat: /init.conf inode=[0-9]+ size=22 file' "stat reports inode+size of /init.conf (#35)"
@@ -179,6 +194,18 @@ check "kill: usage: kill <pid>" "kill without arg prints usage (#55)"
 check_re 'df: blocks=[0-9]+ free=[0-9]+ inodes=[0-9]+ free_inodes=[0-9]+' "df prints FS usage (#55)"
 check_line "pid ppid state" "ps prints header (#55)"
 check_re '^[0-9]+ 1 running' "ps lists the running shell with ppid 1 (#55)"
+check_line "calc: 14" "calc honours precedence 2+3*4 (#55)"
+check_line "calc: 20" "calc honours parentheses (2+3)*4 (#55)"
+check_line "calc: 6" "calc integer division 20/3 (#55)"
+check_line "calc: 2" "calc modulo 20%3 (#55)"
+check_line "calc: -2" "calc unary minus -5+3 (#55)"
+check_line "calc: 24" "calc nested expression 7*(3+4)/2 (#55)"
+check_line "calc: division by zero" "calc reports division by zero (#55)"
+check_line "calc: syntax error" "calc reports syntax errors (#55)"
+check "edit: /edit.txt (empty line to finish)" "edit prints its banner (#55)"
+check "edit: /edit.txt ok" "edit finishes cleanly (#55)"
+check_line "hello" "edit wrote line 1 (#55)"
+check_line "world" "edit wrote line 2 (#55)"
 check_re 'mkdir: /docs: err=-[0-9]+' "second mkdir fails cleanly with errno (#35)"
 check "rm: /note.txt removed" "rm unlinks the file (#35)"
 check "cat: /note.txt: err=-2" "cat of removed file reports -ENOENT (#35)"
@@ -207,5 +234,5 @@ if [ "$fail" -ne 0 ]; then
     exit 1
 fi
 
-echo "RESULT: PASS (EL0 shell supervised by init: prompts, commands, exit+respawn #53; AINA-FS mount/ls/cat/stat/write/rm/mkdir #35; cp/mv/clock/kill/df/ps #55)"
+echo "RESULT: PASS (EL0 shell supervised by init: prompts, commands, exit+respawn #53; AINA-FS mount/ls/cat/stat/write/rm/mkdir #35; cp/mv/clock/kill/df/ps/edit/calc #55)"
 exit 0

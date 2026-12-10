@@ -14,11 +14,9 @@
 // Commands: help, echo <text>, uptime, pid, exit, reboot, poweroff,
 // mount, ls [path], cat <path>, stat <path>, rm <path>, mkdir <path>,
 // write <path> <text> (one-line create/truncate write) (#35),
-// cp <src> <dst>, mv <src> <dst>, clock (T+ h:m:s, no RTC), kill <pid>,
-// df (AINA-FS usage via SYS_AINA_STATFS 32), ps (task table via
-// SYS_TASK_LIST 33) (#55).
-// Not yet: edit (needs a second line-reader loop), calc (needs an
-// expression evaluator); pipes/redirection need fork/pipe syscalls.
+// cp/mv/clock/kill/df/ps, edit <path> (line editor appending to a file),
+// calc <expr> (integer expression evaluator) (#55).
+// Not yet: pipes/redirection (need fork/pipe syscalls).
 // The FS commands use the SYS_AINA_* surface (open 20 / read 21 /
 // write 22 / close 23 / fstat 25 / unlink 26 / mkdir 29 / readdir 31);
 // init (PID 1) owns SYS_AINA_MOUNT, so `mount` here only probes the
@@ -30,9 +28,11 @@
 // implemented in this EL0 shell yet (the EL1 kernel shell has it).
 //
 // Register discipline (same pattern as user/init/svc.S): helpers
-// (u_print/u_putdec/u_putc) use only x19/x20 + caller-saved temps and
-// preserve x21-x28; the kernel preserves x19-x28 across syscalls.
-//   x24 = linebuf pointer (set once at _start), x21-x23 = dispatch state.
+// (u_print/u_putdec/u_putc) push/pop x19/x20 and never touch x21-x28;
+// the kernel syscall dispatch preserves x19-x24 across svc — x25-x28
+// are kernel scratch, so do NOT hold state there across a syscall.
+//   x24 = linebuf pointer (set once at _start; must survive handlers),
+//   x21-x23 = dispatch state (length / token1 len / arg offset).
 
 #ifdef SH_USER_BUILD
 
@@ -226,6 +226,14 @@ sh_arg_done:
     mov x1, #2
     bl tok_eq
     cbnz x0, sh_do_ps
+    adr x0, cmd_edit
+    mov x1, #4
+    bl tok_eq
+    cbnz x0, sh_do_edit
+    adr x0, cmd_calc
+    mov x1, #4
+    bl tok_eq
+    cbnz x0, sh_do_calc
     b sh_do_unknown
 
 // tok_eq(x0 = cmd string, x1 = cmd length) -> x0 = 1 if token1 matches.
@@ -1119,6 +1127,429 @@ sh_ps_print_ret:
     // making that ret branch to itself forever.
     b u_print
 
+// ---- edit/calc (#55) -------------------------------------------------------
+// edit <path>: truncate/create the file, then read console lines into
+// editbuf and append each (plus LF) via SYS_AINA_WRITE; an empty line
+// (or console EOF) finishes. All loop state lives in BSS (edit_len /
+// edit_fd / edit_path / edit_err), so nothing depends on a register
+// surviving svc or a helper call.
+
+sh_do_edit:
+    cmp x23, x21
+    b.hs sh_edit_usage
+    add x9, x24, x23                 // path (NUL-terminated at EOL)
+    adr x10, edit_path
+    str x9, [x10]
+    adr x10, sh_esc
+    str wzr, [x10]                   // reset ESC-sequence swallow
+    mov x0, x9
+    mov x1, #0x241                   // O_WRONLY|O_CREAT|O_TRUNC
+    mov x8, #20                      // SYS_AINA_OPEN
+    svc #0
+    cmp x0, #0
+    b.lt sh_edit_open_fail
+    adr x9, edit_fd
+    str x0, [x9]
+    adr x0, msg_edit1
+    bl u_print
+    adr x9, edit_path
+    ldr x0, [x9]
+    bl u_print
+    adr x0, msg_edit_hint
+    bl u_print
+    b sh_edit_newline
+sh_edit_open_fail:
+    mov x2, x0                       // errno (sh_err_report saves x2 first)
+    adr x9, edit_path
+    ldr x1, [x9]
+    adr x0, msg_edit1
+    bl sh_err_report
+    b sh_prompt
+sh_edit_usage:
+    adr x0, msg_edit_usage
+    bl u_print
+    b sh_prompt
+sh_edit_newline:
+    adr x9, edit_len
+    str xzr, [x9]
+sh_edit_rd:
+    mov x0, #0                       // fd 0 (stdin)
+    mov x1, sp                       // byte scratch at [sp] (see _start)
+    mov x2, #1
+    mov x8, #5                       // SYS_READ (blocking)
+    svc #0
+    cmp x0, #1
+    b.ne sh_edit_finish              // EOF/error: finish gracefully
+    ldrb w9, [sp]
+    adr x11, sh_esc                  // swallow ESC sequences (like sh_readloop)
+    ldr w10, [x11]
+    cbz w10, 1f
+    sub w10, w10, #1
+    str w10, [x11]
+    b sh_edit_rd
+1:
+    cmp w9, #0x1B
+    b.ne 2f
+    mov w10, #2
+    str w10, [x11]
+    b sh_edit_rd
+2:
+    cmp w9, #0x0D
+    b.eq sh_edit_eol
+    cmp w9, #0x0A
+    b.eq sh_edit_eol
+    cmp w9, #0x7F
+    b.eq sh_edit_bs
+    cmp w9, #0x08
+    b.eq sh_edit_bs
+    cmp w9, #0x20
+    b.lo sh_edit_rd                  // other controls: ignore
+    adr x10, edit_len
+    ldr x11, [x10]
+    cmp x11, #127
+    b.hs sh_edit_rd                  // line full (buf has a slot for LF)
+    adr x12, editbuf
+    strb w9, [x12, x11]
+    add x11, x11, #1
+    str x11, [x10]
+    mov x0, x9
+    bl u_putc                        // echo
+    b sh_edit_rd
+sh_edit_bs:
+    adr x10, edit_len
+    ldr x11, [x10]
+    cbz x11, sh_edit_rd
+    sub x11, x11, #1
+    str x11, [x10]
+    adr x0, msg_backspace
+    bl u_print
+    b sh_edit_rd
+sh_edit_eol:
+    adr x0, msg_crlf                 // echo the newline first
+    bl u_print
+    adr x10, edit_len
+    ldr x11, [x10]
+    cbz x11, sh_edit_finish          // empty line ends the edit
+    adr x12, editbuf
+    mov w13, #0x0A                   // LF terminator appended in-buffer
+    strb w13, [x12, x11]
+    add x11, x11, #1                 // total bytes (line + LF)
+    adr x9, edit_fd
+    ldr x0, [x9]
+    adr x1, editbuf
+    mov x2, x11
+    mov x8, #22                      // SYS_AINA_WRITE
+    svc #0
+    cmp x0, #0
+    b.ge sh_edit_newline
+    adr x9, edit_err
+    str x0, [x9]
+    b sh_edit_write_fail
+sh_edit_finish:
+    adr x9, edit_fd
+    ldr x0, [x9]
+    mov x8, #23                      // SYS_AINA_CLOSE
+    svc #0
+    adr x0, msg_edit1
+    bl u_print
+    adr x9, edit_path
+    ldr x0, [x9]
+    bl u_print
+    adr x0, msg_ok_tail
+    bl u_print
+    b sh_prompt
+sh_edit_write_fail:
+    adr x9, edit_fd
+    ldr x0, [x9]
+    mov x8, #23                      // SYS_AINA_CLOSE
+    svc #0
+    adr x9, edit_err
+    ldr x2, [x9]
+    adr x9, edit_path
+    ldr x1, [x9]
+    adr x0, msg_edit1
+    bl sh_err_report
+    b sh_prompt
+
+// calc <expr> (#55) — integer expression evaluator (recursive descent).
+//   expr   := term (('+' | '-') term)*
+//   term   := factor (('*' | '/' | '%') factor)*
+//   factor := number | '(' expr ')' | ('-' | '+') factor
+// State in BSS: calc_ptr (cursor into linebuf), calc_err (0 ok,
+// 1 syntax, 2 div-by-zero), calc_depth (recursion guard, max 16).
+// Values return in x0; x19/x20 are the only registers held across
+// calc_* calls (each function pushes/pops them). Overflow wraps.
+
+sh_do_calc:
+    cmp x23, x21
+    b.hs sh_calc_usage
+    adr x9, calc_ptr
+    str x23, [x9]
+    adr x9, calc_err
+    str xzr, [x9]
+    adr x9, calc_depth
+    str xzr, [x9]
+    bl calc_expr                     // x0 = value
+    mov x19, x0
+    bl calc_skip
+    adr x9, calc_err
+    ldr x10, [x9]
+    cbnz x10, sh_calc_report_err
+    adr x9, calc_ptr
+    ldr x10, [x9]
+    cmp x10, x21
+    b.ne sh_calc_syntax              // trailing garbage
+    adr x0, msg_calc1
+    bl u_print
+    mov x0, x19
+    cmp x0, #0
+    b.ge sh_calc_pos
+    mov w0, #'-'
+    bl u_putc
+    neg x0, x19
+sh_calc_pos:
+    bl u_putdec
+    adr x0, msg_crlf
+    bl u_print
+    b sh_prompt
+sh_calc_report_err:
+    cmp x10, #2
+    b.eq sh_calc_div0
+sh_calc_syntax:
+    adr x0, msg_calc_syn
+    bl u_print
+    b sh_prompt
+sh_calc_div0:
+    adr x0, msg_calc_div0
+    bl u_print
+    b sh_prompt
+sh_calc_usage:
+    adr x0, msg_calc_usage
+    bl u_print
+    b sh_prompt
+
+// calc_skip: advance calc_ptr past spaces/tabs. Leaf; clobbers x9-x11.
+calc_skip:
+1:
+    adr x9, calc_ptr
+    ldr x10, [x9]
+    cmp x10, x21
+    b.hs 2f
+    add x11, x24, x10
+    ldrb w11, [x11]
+    cmp w11, #0x20
+    b.eq 3f
+    cmp w11, #0x09
+    b.ne 2f
+3:
+    add x10, x10, #1
+    str x10, [x9]
+    b 1b
+2:
+    ret
+
+// calc_err_set(x0 = code): record the first error only. Leaf.
+calc_err_set:
+    adr x9, calc_err
+    ldr x10, [x9]
+    cbnz x10, 1f
+    str x0, [x9]
+1:
+    ret
+
+// calc_expr -> x0. Preserves x19/x20.
+calc_expr:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    bl calc_term
+    mov x19, x0                      // lhs accumulator
+calc_expr_loop:
+    bl calc_skip
+    adr x9, calc_ptr
+    ldr x10, [x9]
+    cmp x10, x21
+    b.hs calc_expr_done
+    add x11, x24, x10
+    ldrb w11, [x11]
+    cmp w11, #'+'
+    b.eq calc_expr_add
+    cmp w11, #'-'
+    b.eq calc_expr_sub
+    b calc_expr_done
+calc_expr_add:
+    add x10, x10, #1
+    str x10, [x9]                    // consume '+'
+    bl calc_term
+    add x19, x19, x0
+    b calc_expr_loop
+calc_expr_sub:
+    add x10, x10, #1
+    str x10, [x9]                    // consume '-'
+    bl calc_term
+    sub x19, x19, x0
+    b calc_expr_loop
+calc_expr_done:
+    mov x0, x19
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// calc_term -> x0. Preserves x19/x20.
+calc_term:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    bl calc_factor
+    mov x19, x0                      // lhs
+calc_term_loop:
+    bl calc_skip
+    adr x9, calc_ptr
+    ldr x10, [x9]
+    cmp x10, x21
+    b.hs calc_term_done
+    add x11, x24, x10
+    ldrb w11, [x11]
+    cmp w11, #'*'
+    b.eq calc_term_mul
+    cmp w11, #'/'
+    b.eq calc_term_div
+    cmp w11, #'%'
+    b.eq calc_term_mod
+    b calc_term_done
+calc_term_mul:
+    add x10, x10, #1
+    str x10, [x9]
+    bl calc_factor
+    mul x19, x19, x0
+    b calc_term_loop
+calc_term_div:
+    add x10, x10, #1
+    str x10, [x9]
+    bl calc_factor
+    cbz x0, calc_term_div0
+    sdiv x19, x19, x0
+    b calc_term_loop
+calc_term_mod:
+    add x10, x10, #1
+    str x10, [x9]
+    bl calc_factor
+    cbz x0, calc_term_div0
+    sdiv x20, x19, x0                // x20 = lhs / rhs (trunc toward zero)
+    msub x19, x20, x0, x19           // lhs - q*rhs
+    b calc_term_loop
+calc_term_div0:
+    mov w0, #2
+    bl calc_err_set
+    b calc_term_done                 // value ignored: calc_err is set
+calc_term_done:
+    mov x0, x19
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// calc_factor -> x0. Preserves x19/x20.
+calc_factor:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    adr x9, calc_err
+    ldr x10, [x9]
+    cbnz x10, calc_factor_zero       // already errored: unwind fast
+    adr x9, calc_depth
+    ldr x10, [x9]
+    cmp x10, #16
+    b.hs calc_factor_syn             // nesting too deep (before ++)
+    add x10, x10, #1
+    str x10, [x9]
+    bl calc_skip
+    adr x9, calc_ptr
+    ldr x10, [x9]
+    cmp x10, x21
+    b.hs calc_factor_syn_pop         // EOL where a value was expected
+    add x11, x24, x10
+    ldrb w11, [x11]
+    cmp w11, #'('
+    b.eq calc_factor_paren
+    cmp w11, #'-'
+    b.eq calc_factor_neg
+    cmp w11, #'+'
+    b.eq calc_factor_pos
+    sub w12, w11, #'0'
+    cmp w12, #9
+    b.ls calc_factor_num
+    b calc_factor_syn_pop
+calc_factor_paren:
+    add x10, x10, #1
+    str x10, [x9]                    // consume '('
+    bl calc_expr
+    mov x19, x0
+    bl calc_skip
+    adr x9, calc_ptr
+    ldr x10, [x9]
+    cmp x10, x21
+    b.hs calc_factor_syn_pop
+    add x11, x24, x10
+    ldrb w11, [x11]
+    cmp w11, #')'
+    b.ne calc_factor_syn_pop
+    add x10, x10, #1
+    str x10, [x9]                    // consume ')'
+    mov x0, x19
+    b calc_factor_out
+calc_factor_neg:
+    add x10, x10, #1
+    str x10, [x9]                    // consume '-'
+    bl calc_factor
+    neg x0, x0
+    b calc_factor_out
+calc_factor_pos:
+    add x10, x10, #1
+    str x10, [x9]                    // consume '+'
+    bl calc_factor
+    b calc_factor_out
+calc_factor_num:
+    mov x19, #0                      // accumulator
+calc_factor_digits:
+    adr x9, calc_ptr
+    ldr x10, [x9]
+    cmp x10, x21
+    b.hs calc_factor_num_done
+    add x11, x24, x10
+    ldrb w11, [x11]
+    sub w12, w11, #'0'
+    cmp w12, #9
+    b.hi calc_factor_num_done
+    mov x20, #10
+    mul x19, x19, x20
+    add x19, x19, x12
+    add x10, x10, #1
+    str x10, [x9]
+    b calc_factor_digits
+calc_factor_num_done:
+    mov x0, x19
+    b calc_factor_out
+calc_factor_syn:
+    mov w0, #1
+    bl calc_err_set
+calc_factor_zero:
+    mov x0, #0
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+calc_factor_syn_pop:
+    mov w0, #1
+    bl calc_err_set
+    mov x0, #0
+calc_factor_out:
+    adr x9, calc_depth
+    ldr x10, [x9]
+    sub x10, x10, #1
+    str x10, [x9]
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
 // sh_ipc_send_req(x1 = magic, x2 = len) -> x0 = SYS_IPC_SEND result.
 // Sends to PID 1 (init). Preserves x21-x28 (x19/x20 locals only).
 sh_ipc_send_req:
@@ -1241,7 +1672,7 @@ msg_crlf:
 msg_backspace:
     .asciz "\010 \010"
 msg_help:
-    .asciz "commands: help echo uptime pid exit reboot poweroff mount ls cat stat rm mkdir write cp mv clock kill df ps\r\n"
+    .asciz "commands: help echo uptime pid exit reboot poweroff mount ls cat stat rm mkdir write cp mv clock kill df ps edit calc\r\n"
 msg_uptime1:
     .asciz "uptime: "
 msg_uptime2:
@@ -1300,6 +1731,10 @@ cmd_df:
     .asciz "df"
 cmd_ps:
     .asciz "ps"
+cmd_edit:
+    .asciz "edit"
+cmd_calc:
+    .asciz "calc"
 str_root:
     .asciz "/"
 msg_mount_ok:
@@ -1398,6 +1833,20 @@ msg_ps_st_sleeping:
     .asciz "sleeping"
 msg_ps_st_unknown:
     .asciz "?"
+msg_edit1:
+    .asciz "edit: "
+msg_edit_hint:
+    .asciz " (empty line to finish)\r\n"
+msg_edit_usage:
+    .asciz "edit: usage: edit <path>\r\n"
+msg_calc1:
+    .asciz "calc: "
+msg_calc_usage:
+    .asciz "calc: usage: calc <expr>\r\n"
+msg_calc_syn:
+    .asciz "calc: syntax error\r\n"
+msg_calc_div0:
+    .asciz "calc: division by zero\r\n"
 
 .section .bss
 .balign 8
@@ -1417,5 +1866,21 @@ sh_len:
     .quad 0
 sh_esc:
     .word 0
+editbuf:
+    .skip 128
+edit_len:
+    .quad 0
+edit_fd:
+    .quad 0
+edit_path:
+    .quad 0
+edit_err:
+    .quad 0
+calc_ptr:
+    .quad 0
+calc_err:
+    .quad 0
+calc_depth:
+    .quad 0
 
 #endif
