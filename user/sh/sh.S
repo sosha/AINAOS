@@ -16,7 +16,14 @@
 // write <path> <text> (one-line create/truncate write) (#35),
 // cp/mv/clock/kill/df/ps, edit <path> (line editor appending to a file),
 // calc <expr> (integer expression evaluator) (#55).
-// Not yet: pipes/redirection (need fork/pipe syscalls).
+// Redirection/pipes (#55): `<` feeds a builtin's stdin from a file,
+// `>`/`>>` send stdout to a file (truncate/append), and `a | b` runs a
+// with stdout captured to /.shpipe, then b with stdin from it. The
+// pipeline is buffered (not concurrent): the kernel has no fork/pipe
+// syscalls and its FS fd table is global, so stages run sequentially
+// in-process. One pipe per line; operators recognised anywhere, so
+// echo text containing | < > is treated as an operator (no quoting).
+// Not yet: concurrent streaming pipes (need fork/pipe syscalls).
 // The FS commands use the SYS_AINA_* surface (open 20 / read 21 /
 // write 22 / close 23 / fstat 25 / unlink 26 / mkdir 29 / readdir 31);
 // init (PID 1) owns SYS_AINA_MOUNT, so `mount` here only probes the
@@ -47,6 +54,7 @@ _start:
     b sh_prompt
 
 sh_prompt:
+    bl sh_post_cmd               // pipeline stage 2 / redir teardown
     adr x0, msg_prompt
     bl u_print
     adr x11, sh_len
@@ -120,6 +128,26 @@ sh_dispatch:
     adr x11, sh_len
     ldr x21, [x11]
     cbz x21, sh_prompt           // empty line: reprompt
+    bl sh_redir_parse            // strip < > >> | ; -1 = already reported
+    cmn x0, #1
+    b.eq sh_prompt
+    mov x21, x0                  // compacted line length
+    cbz x21, sh_prompt           // line was only operators (e.g. "> f")
+    adr x11, sh_len
+    str x21, [x11]
+    bl sh_redir_setup1           // open redir/pipe files; -1 = reported
+    cmn x0, #1
+    b.eq sh_prompt
+    adr x9, pipe_stage           // pipeline stage 1: bound len at split
+    ldr x10, [x9]
+    cmp x10, #1
+    b.ne sh_dispatch_tok
+    adr x9, rp_split
+    ldr x21, [x9]
+    sub x21, x21, #1             // stage-1 length excludes the separator
+    adr x11, sh_len
+    str x21, [x11]
+sh_dispatch_tok:                 // tokenise (x24 = base, x21 = length)
     strb wzr, [x24, x21]         // NUL-terminate the line
     mov x22, #0
 sh_tok_scan:
@@ -234,6 +262,14 @@ sh_arg_done:
     mov x1, #4
     bl tok_eq
     cbnz x0, sh_do_calc
+    adr x0, cmd_wc
+    mov x1, #2
+    bl tok_eq
+    cbnz x0, sh_do_wc
+    adr x0, cmd_grep
+    mov x1, #4
+    bl tok_eq
+    cbnz x0, sh_do_grep
     b sh_do_unknown
 
 // tok_eq(x0 = cmd string, x1 = cmd length) -> x0 = 1 if token1 matches.
@@ -357,11 +393,11 @@ sh_err_report:
     ldr x0, [sp]
     cmp x0, #0
     b.ge sh_err_pos
-    mov w9, #'-'
-    mov x10, x0
-    mov w0, w9
+    neg x10, x0
+    str x10, [sp, #8]                // u_putc path clobbers x9-x12
+    mov w0, #'-'
     bl u_putc
-    neg x0, x10
+    ldr x0, [sp, #8]
     bl u_putdec
     b sh_err_done
 sh_err_pos:
@@ -462,7 +498,7 @@ sh_ls_fail:
 
 sh_do_cat:
     cmp x23, x21
-    b.hs sh_cat_usage
+    b.hs sh_cat_stdin              // no path: copy stdin to stdout (#55)
     add x25, x24, x23                // path
     mov x0, x25
     mov x1, #0                       // O_RDONLY
@@ -482,11 +518,9 @@ sh_cat_loop:
     b.lt sh_cat_read_fail
     cbz x0, sh_cat_done
     mov x27, x0                      // n
-    mov x0, #1
     adr x1, fs_iobuf
     mov x2, x27
-    mov x8, #1                       // SYS_WRITE to stdout
-    svc #0
+    bl sh_out_write                  // console or redirected stdout (#55)
     adr x9, fs_iobuf
     sub x10, x27, #1
     ldrb w28, [x9, x10]
@@ -513,6 +547,12 @@ sh_cat_read_fail:
     mov x2, x27
     bl sh_err_report
     b sh_prompt
+sh_cat_stdin:                      // cat with no arg: stdin -> stdout
+    bl u_getc
+    cmn x0, #1
+    b.eq sh_prompt                 // EOF (file end, or Ctrl-D on console)
+    bl u_putc
+    b sh_cat_stdin
 sh_cat_usage:
     adr x0, msg_cat_usage
     bl u_print
@@ -1127,6 +1167,459 @@ sh_ps_print_ret:
     // making that ret branch to itself forever.
     b u_print
 
+// sh_redir_parse — scan linebuf[x24, x21) for `<`, `>`, `>>`, `|`
+// operators; strip them (in-place compaction), copy target paths into
+// BSS slots (rp_in1/rp_out1/rp_in2/rp_out2, 48 bytes each) and record
+// the segment-2 split offset (rp_split). Returns x0 = new length, or
+// -1 after printing an error. Preserves x21/x24; x19/x20 saved/restored.
+sh_redir_parse:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, #0                  // r (read cursor)
+    mov x20, #0                  // w (write cursor)
+    adr x9, rp_seg
+    mov w10, #1
+    str w10, [x9]
+rp_loop:
+    cmp x19, x21
+    b.hs rp_done
+    add x11, x24, x19
+    ldrb w11, [x11]
+    cmp w11, #'|'
+    b.eq rp_op_pipe
+    cmp w11, #'<'
+    b.eq rp_op_in
+    cmp w11, #'>'
+    b.eq rp_op_out
+    adr x9, rp_pipe_on           // skip leading ws of segment 2
+    ldr w10, [x9]
+    cbz w10, rp_copy
+    adr x9, rp_split
+    ldr x10, [x9]
+    cmp x20, x10
+    b.ne rp_copy
+    cmp w11, #0x20
+    b.eq rp_skipchar
+    cmp w11, #0x09
+    b.ne rp_copy
+rp_skipchar:
+    add x19, x19, #1
+    b rp_loop
+rp_copy:
+    add x12, x24, x20
+    strb w11, [x12]
+    add x20, x20, #1
+    add x19, x19, #1
+    b rp_loop
+rp_op_pipe:
+    adr x9, rp_pipe_on
+    ldr w10, [x9]
+    cbnz w10, rp_err_twopipe
+    mov w10, #1
+    str w10, [x9]
+    add x19, x19, #1             // consume '|'
+rp_ptrim:                        // trim trailing ws of segment 1
+    cbz x20, rp_ptrim_done
+    sub x11, x20, #1
+    add x11, x24, x11
+    ldrb w11, [x11]
+    cmp w11, #0x20
+    b.eq rp_ptrim_dec
+    cmp w11, #0x09
+    b.ne rp_ptrim_done
+rp_ptrim_dec:
+    sub x20, x20, #1
+    b rp_ptrim
+rp_ptrim_done:
+    add x11, x24, x20            // separator slot: stage-1 dispatch NUL-
+    mov w12, #0x20               // terminates here, seg2 starts after it
+    strb w12, [x11]
+    add x20, x20, #1
+    adr x9, rp_split
+    str x20, [x9]                // segment 2 starts at w
+    adr x9, rp_seg
+    mov w10, #2
+    str w10, [x9]
+    b rp_loop
+rp_op_in:
+    add x19, x19, #1
+    mov w13, #0                  // kind 0 = input
+    b rp_op_target
+rp_op_out:
+    add x19, x19, #1
+    mov w13, #1                  // kind 1 = output
+    mov w14, #0                  // append?
+    cmp x19, x21
+    b.hs rp_op_target
+    add x11, x24, x19
+    ldrb w11, [x11]
+    cmp w11, #'>'
+    b.ne rp_op_target
+    mov w14, #1
+    add x19, x19, #1             // consume second '>'
+rp_op_target:
+    cmp x19, x21                 // skip spaces/tabs before the target
+    b.hs rp_tok_start
+    add x11, x24, x19
+    ldrb w11, [x11]
+    cmp w11, #0x20
+    b.eq rp_ot_skip
+    cmp w11, #0x09
+    b.ne rp_tok_start
+rp_ot_skip:
+    add x19, x19, #1
+    b rp_op_target
+rp_tok_start:
+    mov x15, x19                 // target start
+rp_tok_loop:
+    cmp x19, x21
+    b.hs rp_tok_done
+    add x11, x24, x19
+    ldrb w11, [x11]
+    cmp w11, #0x20
+    b.eq rp_tok_done
+    cmp w11, #0x09
+    b.eq rp_tok_done
+    cmp w11, #'|'
+    b.eq rp_tok_done
+    cmp w11, #'<'
+    b.eq rp_tok_done
+    cmp w11, #'>'
+    b.ne rp_tok_adv
+    b rp_tok_done
+rp_tok_adv:
+    add x19, x19, #1
+    b rp_tok_loop
+rp_tok_done:
+    sub x16, x19, x15            // target length
+    cbz x16, rp_err_missing
+    adr x9, rp_seg               // slot idx = (seg-1)*2 + kind
+    ldr w10, [x9]
+    sub w10, w10, #1
+    lsl w10, w10, #1
+    add w10, w10, w13
+    adr x11, rp_on0
+    lsl x12, x10, #2
+    add x11, x11, x12
+    ldr w12, [x11]
+    cbnz w12, rp_err_dup
+    mov w12, #1
+    str w12, [x11]
+    cmp w13, #1                  // record append flag for outputs
+    b.ne rp_noapp
+    adr x11, rp_seg
+    ldr w12, [x11]
+    cmp w12, #2
+    b.eq rp_app2set
+    adr x11, rp_app1
+    str w14, [x11]
+    b rp_noapp
+rp_app2set:
+    adr x11, rp_app2
+    str w14, [x11]
+rp_noapp:
+    adr x11, rp_in1              // dst slot = rp_in1 + idx*48
+    mov x12, #48
+    mul x12, x10, x12
+    add x11, x11, x12
+    mov x17, #0                  // i
+rp_copyt:
+    cmp x17, x16
+    b.hs rp_copied
+    cmp x17, #47
+    b.hs rp_copied
+    add x12, x24, x15
+    add x12, x12, x17
+    ldrb w12, [x12]
+    strb w12, [x11, x17]
+    add x17, x17, #1
+    b rp_copyt
+rp_copied:
+    strb wzr, [x11, x17]
+    b rp_loop
+rp_done:
+rp_ftrim:                        // trim trailing ws, never below rp_split
+    adr x9, rp_pipe_on
+    ldr w10, [x9]
+    cbz w10, rp_ftb0
+    adr x9, rp_split
+    ldr x13, [x9]
+    b rp_ftrim_loop
+rp_ftb0:
+    mov x13, #0
+rp_ftrim_loop:
+    cmp x20, x13
+    b.ls rp_ftrim_done
+    sub x11, x20, #1
+    add x11, x24, x11
+    ldrb w11, [x11]
+    cmp w11, #0x20
+    b.eq rp_ftrim_dec
+    cmp w11, #0x09
+    b.ne rp_ftrim_done
+rp_ftrim_dec:
+    sub x20, x20, #1
+    b rp_ftrim_loop
+rp_ftrim_done:
+    adr x9, rp_pipe_on
+    ldr w10, [x9]
+    cbz w10, rp_finish
+    adr x9, rp_split
+    ldr x10, [x9]
+    cmp x10, #1
+    b.ls rp_err_empty            // empty segment 1 (split<=1: only sep)
+    cmp x20, x10
+    b.eq rp_err_empty            // empty segment 2
+rp_finish:
+    add x11, x24, x20
+    strb wzr, [x11]
+    mov x0, x20
+rp_ret:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+rp_err_missing:
+    adr x0, msg_redir_missing
+    bl u_print
+    mov x0, #-1
+    b rp_ret
+rp_err_dup:
+    adr x0, msg_redir_dup
+    bl u_print
+    mov x0, #-1
+    b rp_ret
+rp_err_twopipe:
+    adr x0, msg_redir_twopipe
+    bl u_print
+    mov x0, #-1
+    b rp_ret
+rp_err_empty:
+    adr x0, msg_redir_empty
+    bl u_print
+    mov x0, #-1
+    b rp_ret
+
+// sh_redir_setup1 -> 0 ok / -1 fail (already reported). Opens segment-1
+// redirections and (for a pipe) the /.shpipe capture file. x21 holds the
+// compacted length (saved to pipe_len for stage-2 restore).
+sh_redir_setup1:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    adr x9, pipe_len
+    str x21, [x9]
+    adr x9, rp_on0               // in1?
+    ldr w10, [x9]
+    cbz w10, rs1_pipe
+    adr x0, rp_in1
+    mov x1, #0                   // O_RDONLY
+    mov x8, #20                  // SYS_AINA_OPEN
+    svc #0
+    cmp x0, #0
+    b.lt rs1_fail_in1
+    adr x9, sh_in_fd
+    str x0, [x9]
+rs1_pipe:
+    adr x9, rp_pipe_on
+    ldr w10, [x9]
+    cbz w10, rs1_out1
+    adr x0, str_shpipe
+    mov x1, #0x241               // O_WRONLY|O_CREAT|O_TRUNC
+    mov x8, #20
+    svc #0
+    cmp x0, #0
+    b.lt rs1_fail_pipe
+    adr x9, pipe_w_fd
+    str x0, [x9]
+rs1_out1:
+    adr x9, rp_on1               // out1?
+    ldr w10, [x9]
+    cbz w10, rs1_outpipe
+    adr x0, rp_out1
+    adr x9, rp_app1
+    ldr w1, [x9]
+    bl sh_open_out
+    cmp x0, #0
+    b.lt rs1_fail_out1
+    adr x9, sh_out_fd
+    str x0, [x9]
+    b rs1_stage
+rs1_outpipe:                     // no out1: pipe capture becomes stdout
+    adr x9, pipe_w_fd
+    ldr x10, [x9]
+    cbz x10, rs1_stage
+    adr x9, sh_out_fd
+    str x10, [x9]
+rs1_stage:
+    adr x9, rp_pipe_on
+    ldr w10, [x9]                // pipe_stage = pipe ? 1 : 0
+    adr x9, pipe_stage
+    str x10, [x9]
+    mov x0, #0
+    b rs1_ret
+rs1_fail_in1:
+    mov x20, x0
+    adr x0, msg_redir1
+    adr x1, rp_in1
+    mov x2, x20
+    bl sh_err_report
+    b rs1_failcleanup
+rs1_fail_pipe:
+    mov x20, x0
+    adr x0, msg_redir1
+    adr x1, str_shpipe
+    mov x2, x20
+    bl sh_err_report
+    b rs1_failcleanup
+rs1_fail_out1:
+    mov x20, x0
+    adr x0, msg_redir1
+    adr x1, rp_out1
+    mov x2, x20
+    bl sh_err_report
+rs1_failcleanup:
+    bl sh_close_outin
+    adr x9, pipe_w_fd
+    ldr x10, [x9]
+    cbz x10, rs1_nopw
+    mov x0, x10
+    mov x8, #23
+    svc #0
+    adr x9, pipe_w_fd
+    str xzr, [x9]
+rs1_nopw:
+    bl sh_redir_clear
+    mov x0, #-1
+rs1_ret:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// sh_post_cmd — pipeline/redirection bookkeeping at the prompt.
+// Stage 1 finished with a pipe pending: close stage-1 fds, open stage-2
+// fds, repoint x24/x21 at segment 2 and branch to sh_dispatch_tok (never
+// returns). Otherwise (plain redir, or stage 2 finished): close fds,
+// unlink the pipe temp, clear state, restore x24/x21 if stage 2 ran.
+sh_post_cmd:
+    stp x29, x30, [sp, #-16]!      // bl helpers below clobber x30
+    mov x29, sp
+    adr x9, pipe_stage
+    ldr x10, [x9]
+    cmp x10, #1
+    b.ne pc_teardown
+    bl sh_close_outin            // stage-1 in/out (out may be pipe_w)
+    adr x9, pipe_w_fd
+    ldr x0, [x9]
+    cbz x0, pc_in2
+    mov x8, #23                  // SYS_AINA_CLOSE
+    svc #0
+    adr x9, pipe_w_fd
+    str xzr, [x9]
+pc_in2:
+    adr x9, rp_on2               // explicit stage-2 stdin wins over pipe
+    ldr w10, [x9]
+    cbnz w10, pc_in2_file
+    adr x0, str_shpipe
+    mov x1, #0                   // O_RDONLY
+    mov x8, #20
+    svc #0
+    cmp x0, #0
+    b.lt pc_fail_pipe
+    adr x9, sh_in_fd
+    str x0, [x9]
+    b pc_out2
+pc_in2_file:
+    adr x0, rp_in2
+    mov x1, #0
+    mov x8, #20
+    svc #0
+    cmp x0, #0
+    b.lt pc_fail_in2
+    adr x9, sh_in_fd
+    str x0, [x9]
+    b pc_out2
+pc_out2:
+    adr x9, rp_on3               // out2?
+    ldr w10, [x9]
+    cbz w10, pc_go2
+    adr x0, rp_out2
+    adr x9, rp_app2
+    ldr w1, [x9]
+    bl sh_open_out
+    cmp x0, #0
+    b.lt pc_fail_out2
+    adr x9, sh_out_fd
+    str x0, [x9]
+pc_go2:
+    adr x9, pipe_stage
+    mov x10, #2
+    str x10, [x9]
+    adr x9, rp_split
+    ldr x10, [x9]
+    add x24, x24, x10            // segment-2 base
+    adr x9, pipe_len
+    ldr x10, [x9]
+    adr x9, rp_split
+    ldr x11, [x9]
+    sub x21, x10, x11            // segment-2 length
+    ldp x29, x30, [sp], #16      // pop frame before branching away
+    b sh_dispatch_tok
+pc_fail_pipe:
+    adr x9, rp_saved_err
+    str x0, [x9]
+    adr x0, msg_redir1
+    adr x1, str_shpipe
+    ldr x2, [x9]
+    bl sh_err_report
+    b pc_teardown
+pc_fail_in2:
+    adr x9, rp_saved_err
+    str x0, [x9]
+    adr x0, msg_redir1
+    adr x1, rp_in2
+    ldr x2, [x9]
+    bl sh_err_report
+    b pc_teardown
+pc_fail_out2:
+    adr x9, rp_saved_err
+    str x0, [x9]
+    adr x0, msg_redir1
+    adr x1, rp_out2
+    ldr x2, [x9]
+    bl sh_err_report
+    b pc_teardown
+pc_teardown:
+    adr x9, pipe_stage
+    ldr x10, [x9]
+    cmp x10, #2
+    b.ne pc_td1
+    adr x9, rp_split             // restore full-line base/length
+    ldr x10, [x9]
+    sub x24, x24, x10
+    adr x9, pipe_len
+    ldr x21, [x9]
+pc_td1:
+    bl sh_close_outin
+    adr x9, pipe_w_fd
+    ldr x0, [x9]
+    cbz x0, pc_td2
+    mov x8, #23
+    svc #0
+    adr x9, pipe_w_fd
+    str xzr, [x9]
+pc_td2:
+    adr x9, rp_pipe_on
+    ldr w10, [x9]
+    cbz w10, pc_td3
+    adr x0, str_shpipe
+    mov x8, #26                  // SYS_AINA_UNLINK
+    svc #0
+pc_td3:
+    bl sh_redir_clear
+    ldp x29, x30, [sp], #16
+    ret
+
 // ---- edit/calc (#55) -------------------------------------------------------
 // edit <path>: truncate/create the file, then read console lines into
 // editbuf and append each (plus LF) via SYS_AINA_WRITE; an empty line
@@ -1173,6 +1666,9 @@ sh_edit_newline:
     adr x9, edit_len
     str xzr, [x9]
 sh_edit_rd:
+    adr x9, sh_in_fd               // stdin redirected? read raw lines
+    ldr x10, [x9]
+    cbnz x10, sh_edit_rd_file
     mov x0, #0                       // fd 0 (stdin)
     mov x1, sp                       // byte scratch at [sp] (see _start)
     mov x2, #1
@@ -1215,6 +1711,25 @@ sh_edit_rd:
     mov x0, x9
     bl u_putc                        // echo
     b sh_edit_rd
+sh_edit_rd_file:
+    bl u_getc
+    cmn x0, #1
+    b.eq sh_edit_finish            // EOF finishes the edit
+    cmp w0, #0x0D
+    b.eq sh_edit_eol
+    cmp w0, #0x0A
+    b.eq sh_edit_eol
+    cmp w0, #0x20
+    b.lo sh_edit_rd_file           // other controls: ignore
+    adr x10, edit_len
+    ldr x11, [x10]
+    cmp x11, #127
+    b.hs sh_edit_rd_file           // line full (buf has a slot for LF)
+    adr x12, editbuf
+    strb w0, [x12, x11]
+    add x11, x11, #1
+    str x11, [x10]
+    b sh_edit_rd_file
 sh_edit_bs:
     adr x10, edit_len
     ldr x11, [x10]
@@ -1282,7 +1797,37 @@ sh_edit_write_fail:
 
 sh_do_calc:
     cmp x23, x21
-    b.hs sh_calc_usage
+    b.hs sh_calc_stdin             // no expr: read one line from stdin (#55)
+    b sh_calc_body
+sh_calc_stdin:
+    adr x9, calc_from_stdin
+    mov x10, #1
+    str x10, [x9]
+    adr x9, calc_saved_ptr
+    str x24, [x9]
+    adr x9, calc_saved_len
+    str x21, [x9]
+    mov x19, #0                    // read index (body reuses x19 later)
+sh_calc_rd_loop:
+    bl u_getc
+    cmn x0, #1
+    b.eq sh_calc_rd_done
+    cmp w0, #0x0D
+    b.eq sh_calc_rd_done
+    cmp w0, #0x0A
+    b.eq sh_calc_rd_done
+    cmp x19, #127
+    b.hs sh_calc_rd_loop           // buffer full: drop extra chars
+    adr x9, calcbuf
+    strb w0, [x9, x19]
+    add x19, x19, #1
+    b sh_calc_rd_loop
+sh_calc_rd_done:
+    adr x9, calcbuf
+    mov x24, x9                    // point the parser at calcbuf
+    mov x21, x19
+    mov x23, #0
+sh_calc_body:
     adr x9, calc_ptr
     str x23, [x9]
     adr x9, calc_err
@@ -1311,21 +1856,31 @@ sh_calc_pos:
     bl u_putdec
     adr x0, msg_crlf
     bl u_print
-    b sh_prompt
+    b sh_calc_done
 sh_calc_report_err:
     cmp x10, #2
     b.eq sh_calc_div0
 sh_calc_syntax:
     adr x0, msg_calc_syn
     bl u_print
-    b sh_prompt
+    b sh_calc_done
 sh_calc_div0:
     adr x0, msg_calc_div0
     bl u_print
-    b sh_prompt
+    b sh_calc_done
 sh_calc_usage:
     adr x0, msg_calc_usage
     bl u_print
+sh_calc_done:                      // restore linebuf pointers if stdin mode
+    adr x9, calc_from_stdin
+    ldr x10, [x9]
+    cbz x10, 1f
+    str xzr, [x9]
+    adr x9, calc_saved_ptr
+    ldr x24, [x9]
+    adr x9, calc_saved_len
+    ldr x21, [x9]
+1:
     b sh_prompt
 
 // calc_skip: advance calc_ptr past spaces/tabs. Leaf; clobbers x9-x11.
@@ -1550,6 +2105,144 @@ calc_factor_out:
     ldp x29, x30, [sp], #16
     ret
 
+// ---- wc/grep stdin filters (#55) -------------------------------------------
+// Both read from the current input source (sh_in_fd: a file, the pipe
+// temp, or the console until Ctrl-D/EOT). Counters/indices live in BSS
+// because helpers and svc clobber caller-saved registers.
+
+sh_do_wc:
+    cmp x23, x21
+    b.lo sh_wc_usage               // args present: wc is stdin-only
+    adr x9, wc_lines
+    str xzr, [x9]
+    adr x9, wc_bytes
+    str xzr, [x9]
+sh_wc_loop:
+    bl u_getc
+    cmn x0, #1
+    b.eq sh_wc_done
+    cmp w0, #0x0A
+    b.ne sh_wc_byte
+    adr x9, wc_lines
+    ldr x10, [x9]
+    add x10, x10, #1
+    str x10, [x9]
+sh_wc_byte:
+    adr x9, wc_bytes
+    ldr x10, [x9]
+    add x10, x10, #1
+    str x10, [x9]
+    b sh_wc_loop
+sh_wc_done:
+    adr x0, msg_wc1
+    bl u_print
+    adr x9, wc_lines
+    ldr x0, [x9]
+    bl u_putdec
+    adr x0, msg_ps_sep
+    bl u_print
+    adr x9, wc_bytes
+    ldr x0, [x9]
+    bl u_putdec
+    adr x0, msg_crlf
+    bl u_print
+    b sh_prompt
+sh_wc_usage:
+    adr x0, msg_wc_usage
+    bl u_print
+    b sh_prompt
+
+sh_do_grep:
+    cmp x23, x21
+    b.hs sh_grep_usage
+    add x9, x24, x23               // pattern = rest of line
+    adr x10, grep_pat
+    str x9, [x10]
+    sub x9, x21, x23
+    adr x10, grep_patlen
+    str x9, [x10]
+sh_grep_nextline:
+    adr x9, grep_len
+    str xzr, [x9]
+sh_grep_rd:
+    bl u_getc
+    cmn x0, #1
+    b.eq sh_prompt                 // EOF: partial last line is dropped
+    cmp w0, #0x0A
+    b.eq sh_grep_eol
+    cmp w0, #0x0D
+    b.eq sh_grep_eol
+    adr x9, grep_len
+    ldr x10, [x9]
+    cmp x10, #127
+    b.hs sh_grep_rd                // line full: drop extra chars
+    adr x11, grepbuf
+    strb w0, [x11, x10]
+    add x10, x10, #1
+    str x10, [x9]
+    b sh_grep_rd
+sh_grep_eol:
+    adr x9, grep_len
+    ldr x20, [x9]                  // x20 = line length
+    adr x9, grep_patlen
+    ldr x19, [x9]                  // x19 = pattern length
+    cmp x19, x20
+    b.hi sh_grep_nextline          // pattern longer than the line
+    adr x9, grep_off
+    str xzr, [x9]
+sh_grep_try:
+    adr x9, grep_off
+    ldr x10, [x9]                  // x10 = candidate offset
+    add x11, x10, x19
+    cmp x11, x20
+    b.hi sh_grep_nextline          // off+patlen > linelen: no match
+    mov x12, #0                    // j (no calls in the compare loop)
+sh_grep_cmp:
+    cmp x12, x19
+    b.hs sh_grep_match
+    adr x13, grepbuf
+    add x13, x13, x10
+    add x13, x13, x12
+    ldrb w13, [x13]
+    adr x14, grep_pat
+    ldr x14, [x14]
+    add x14, x14, x12
+    ldrb w14, [x14]
+    cmp w13, w14
+    b.ne sh_grep_nextoff
+    add x12, x12, #1
+    b sh_grep_cmp
+sh_grep_nextoff:
+    adr x9, grep_off
+    ldr x10, [x9]
+    add x10, x10, #1
+    str x10, [x9]
+    b sh_grep_try
+sh_grep_match:
+    adr x9, grep_i
+    str xzr, [x9]
+sh_grep_print:
+    adr x9, grep_i
+    ldr x10, [x9]
+    cmp x10, x20
+    b.hs sh_grep_printed
+    adr x9, grepbuf
+    ldrb w0, [x9, x10]
+    bl u_putc
+    adr x9, grep_i
+    ldr x10, [x9]
+    add x10, x10, #1
+    str x10, [x9]
+    b sh_grep_print
+sh_grep_printed:
+    adr x0, msg_crlf
+    bl u_print
+    b sh_grep_nextline
+sh_grep_usage:
+    adr x0, msg_grep_usage
+    bl u_print
+    b sh_prompt
+
 // sh_ipc_send_req(x1 = magic, x2 = len) -> x0 = SYS_IPC_SEND result.
 // Sends to PID 1 (init). Preserves x21-x28 (x19/x20 locals only).
 sh_ipc_send_req:
@@ -1583,6 +2276,125 @@ sh_unk_done:
     bl u_print
     b sh_prompt
 
+// ---- redirection/pipeline machinery (#55) ----------------------------------
+// sh_out_fd / sh_in_fd (BSS): 0 = console, else an AINA-FS fd. Set up by
+// sh_redir_setup1 (stage 1) / sh_post_cmd (stage 2), torn down at prompt.
+
+// sh_out_write(x1 = buf, x2 = count) — write to sh_out_fd (SYS_AINA_WRITE)
+// if set, else console fd 1 (SYS_WRITE). Clobbers x0/x8-x12 only.
+sh_out_write:
+    adr x9, sh_out_fd
+    ldr x10, [x9]
+    cbz x10, 1f
+    mov x0, x10
+    mov x8, #22                  // SYS_AINA_WRITE
+    svc #0
+    ret
+1:
+    mov x0, #1
+    mov x8, #1                   // SYS_WRITE
+    svc #0
+    ret
+
+// u_getc -> x0 = byte (0..255) or -1 (EOF/error). Source is sh_in_fd
+// (file) or console stdin; console EOT (0x04, Ctrl-D) also yields -1 so
+// interactive filters (cat/wc/grep) can terminate. Clobbers x9-x12 only;
+// callers must not keep live data at [sp] across the call.
+u_getc:
+    adr x9, sh_in_fd
+    ldr x10, [x9]
+    cbz x10, ug_console
+    mov x0, x10
+    mov x1, sp
+    mov x2, #1
+    mov x8, #21                  // SYS_AINA_READ
+    svc #0
+    cmp x0, #1
+    b.ne ug_eof
+    ldrb w0, [sp]
+    ret
+ug_console:
+    mov x0, #0
+    mov x1, sp
+    mov x2, #1
+    mov x8, #5                   // SYS_READ (blocking)
+    svc #0
+    cmp x0, #1
+    b.ne ug_eof
+    ldrb w0, [sp]
+    cmp w0, #4                   // EOT (Ctrl-D)
+    b.eq ug_eof
+    ret
+ug_eof:
+    mov x0, #-1
+    ret
+
+// sh_open_out(x0 = path, x1 = append?) -> x0 = fd or -errno.
+// Append = O_WRONLY|O_CREAT + SEEK_END (the FS has no O_APPEND flag).
+sh_open_out:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0                  // path
+    mov x20, x1                  // append flag
+    mov x1, #0x241               // O_WRONLY|O_CREAT|O_TRUNC
+    cbz x20, 1f
+    mov x1, #0x41                // O_WRONLY|O_CREAT
+1:
+    mov x0, x19
+    mov x8, #20                  // SYS_AINA_OPEN
+    svc #0
+    cmp x0, #0
+    b.lt 2f
+    cbz x20, 2f
+    mov x19, x0                  // fd
+    mov x0, x19
+    mov x1, #0                   // offset 0
+    mov x2, #2                   // SEEK_END
+    mov x8, #24                  // SYS_AINA_LSEEK
+    svc #0
+    mov x0, x19
+2:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// sh_close_outin: close sh_in_fd/sh_out_fd (if nonzero) and zero them.
+sh_close_outin:
+    adr x9, sh_in_fd
+    ldr x10, [x9]
+    cbz x10, 1f
+    mov x0, x10
+    mov x8, #23                  // SYS_AINA_CLOSE
+    svc #0
+    adr x9, sh_in_fd
+    str xzr, [x9]
+1:
+    adr x9, sh_out_fd
+    ldr x10, [x9]
+    cbz x10, 2f
+    mov x0, x10
+    mov x8, #23
+    svc #0
+    adr x9, sh_out_fd
+    str xzr, [x9]
+2:
+    ret
+
+// sh_redir_clear: zero all redirection state (flags + pipe_stage).
+sh_redir_clear:
+    adr x9, rp_on0
+    str wzr, [x9]                // in1
+    str wzr, [x9, #4]            // out1
+    str wzr, [x9, #8]            // in2
+    str wzr, [x9, #12]           // out2
+    str wzr, [x9, #16]           // rp_app1
+    str wzr, [x9, #20]           // rp_app2
+    str wzr, [x9, #24]           // rp_pipe_on
+    adr x9, pipe_stage
+    str xzr, [x9]
+    ret
+
 // u_putc(x0 = byte) — write(1, &byte, 1). Preserves x21-x28 and x9-x18.
 u_putc:
     stp x29, x30, [sp, #-16]!
@@ -1591,11 +2403,9 @@ u_putc:
     mov x19, x0
     sub sp, sp, #16
     strb w19, [sp]
-    mov x0, #1
     mov x1, sp
     mov x2, #1
-    mov x8, #1                   // SYS_WRITE
-    svc #0
+    bl sh_out_write              // console fd 1 or sh_out_fd (file)
     add sp, sp, #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
@@ -1614,11 +2424,9 @@ u_print:
     add x20, x20, #1
     b 1b
 2:
-    mov x0, #1
     mov x1, x19
     mov x2, x20
-    mov x8, #1                   // SYS_WRITE
-    svc #0
+    bl sh_out_write              // console fd 1 or sh_out_fd (file)
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
@@ -1650,13 +2458,11 @@ u_putdec:
     mov x19, x11
     b 1b
 2:
-    mov x0, #1
     mov x1, x20
     mov x2, sp
     add x2, x2, #40
     sub x2, x2, x20            // len = scratch_end - cursor
-    mov x8, #1
-    svc #0
+    bl sh_out_write              // console fd 1 or sh_out_fd (file)
     add sp, sp, #48
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
@@ -1672,7 +2478,7 @@ msg_crlf:
 msg_backspace:
     .asciz "\010 \010"
 msg_help:
-    .asciz "commands: help echo uptime pid exit reboot poweroff mount ls cat stat rm mkdir write cp mv clock kill df ps edit calc\r\n"
+    .asciz "commands: help echo uptime pid exit reboot poweroff mount ls cat stat rm mkdir write cp mv clock kill df ps edit calc wc grep | < > >>\r\n"
 msg_uptime1:
     .asciz "uptime: "
 msg_uptime2:
@@ -1735,6 +2541,10 @@ cmd_edit:
     .asciz "edit"
 cmd_calc:
     .asciz "calc"
+cmd_wc:
+    .asciz "wc"
+cmd_grep:
+    .asciz "grep"
 str_root:
     .asciz "/"
 msg_mount_ok:
@@ -1847,6 +2657,24 @@ msg_calc_syn:
     .asciz "calc: syntax error\r\n"
 msg_calc_div0:
     .asciz "calc: division by zero\r\n"
+msg_redir1:
+    .asciz "redir: "
+msg_redir_missing:
+    .asciz "redir: missing target\r\n"
+msg_redir_dup:
+    .asciz "redir: duplicate redirection\r\n"
+msg_redir_twopipe:
+    .asciz "redir: only one pipe supported\r\n"
+msg_redir_empty:
+    .asciz "redir: empty command in pipeline\r\n"
+msg_wc1:
+    .asciz "wc: "
+msg_wc_usage:
+    .asciz "wc: usage: wc (reads stdin)\r\n"
+msg_grep_usage:
+    .asciz "grep: usage: grep <pattern> (reads stdin)\r\n"
+str_shpipe:
+    .asciz "/.shpipe"
 
 .section .bss
 .balign 8
@@ -1882,5 +2710,68 @@ calc_err:
     .quad 0
 calc_depth:
     .quad 0
+calcbuf:
+    .skip 128
+calc_from_stdin:
+    .quad 0
+calc_saved_ptr:
+    .quad 0
+calc_saved_len:
+    .quad 0
+sh_out_fd:
+    .quad 0
+sh_in_fd:
+    .quad 0
+pipe_stage:
+    .quad 0
+pipe_len:
+    .quad 0
+pipe_w_fd:
+    .quad 0
+rp_saved_err:
+    .quad 0
+rp_split:
+    .quad 0
+rp_on0:
+    .word 0                        // in1
+rp_on1:
+    .word 0                        // out1
+rp_on2:
+    .word 0                        // in2
+rp_on3:
+    .word 0                        // out2
+rp_app1:
+    .word 0
+rp_app2:
+    .word 0
+rp_pipe_on:
+    .word 0
+rp_seg:
+    .word 0
+    .word 0                        // pad to 8-byte alignment
+rp_in1:
+    .skip 48
+rp_out1:
+    .skip 48
+rp_in2:
+    .skip 48
+rp_out2:
+    .skip 48
+wc_lines:
+    .quad 0
+wc_bytes:
+    .quad 0
+grep_pat:
+    .quad 0
+grep_patlen:
+    .quad 0
+grep_len:
+    .quad 0
+grep_off:
+    .quad 0
+grep_i:
+    .quad 0
+grepbuf:
+    .skip 128
 
 #endif

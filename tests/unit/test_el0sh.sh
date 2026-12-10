@@ -140,6 +140,22 @@ send 3 "cat /edit.txt"    || true
 send 3 "rm /note.txt"     || true
 send 3 "cat /note.txt"    || true   # gone: -ENOENT error path
 send 3 "stat /missing"    || true   # -ENOENT error path
+# Redirection/pipes (#55): shell-level > >> < and buffered a|b pipeline.
+send 3 "echo redir-one > /r1.txt" || true
+send 3 "cat /r1.txt"    || true
+send 3 "echo redir-two >> /r1.txt" || true
+send 3 "cat /r1.txt"    || true
+send 3 "cat < /r1.txt"  || true   # stdin redirect into cat's stdin mode
+send 3 "echo abc123 | grep abc" || true
+send 3 "echo qx7nomatch | grep qqq" || true   # no match: prints nothing
+send 3 "echo 2+3*4 | calc" || true            # calc reads expr from stdin
+send 3 "cat /r1.txt | wc" || true
+send 3 "echo pipe-data | cat > /r2.txt" || true
+send 3 "cat /r2.txt"    || true
+send 3 "ls /"           || true   # /.shpipe must be unlinked by now
+send 3 "echo x >"       || true   # missing redirect target: error
+send 3 "echo x |"       || true   # empty pipeline stage: error
+send 3 "echo x | | wc"  || true   # second pipe: error
 send 3 "write /persist.txt respawn-marker" || true
 send 3 "nosuchcmd"       || true
 send 3 "exit"            || true   # 2nd incarnation prompt must follow
@@ -163,6 +179,12 @@ check_re() {
 check_line() {
     if tr -d '\r' <"$log" | grep -qxF "$1"; then ok "$2"; else bad "missing exact line '$1' ($2)"; fi
 }
+check_absent() {
+    if tr -d '\r' <"$log" | grep -qF "$1"; then bad "unexpected '$1' ($2)"; else ok "$2"; fi
+}
+check_absent_line() {
+    if tr -d '\r' <"$log" | grep -qxF "$1"; then bad "unexpected exact line '$1' ($2)"; else ok "$2"; fi
+}
 
 check "INIT: init.conf services=2" "init parsed both sh entries from /init.conf"
 check "sh: EL0 shell ready" "EL0 shell banner printed"
@@ -172,7 +194,7 @@ if [ "$banners" -ge 2 ]; then
 else
     bad "expected >= 2 shell banners (respawn), saw $banners"
 fi
-check "commands: help echo uptime pid exit reboot poweroff mount ls cat stat rm mkdir write cp mv clock kill df ps edit calc" "help lists the EL0 commands"
+check "commands: help echo uptime pid exit reboot poweroff mount ls cat stat rm mkdir write cp mv clock kill df ps edit calc wc grep | < > >>" "help lists the EL0 commands"
 check "mount: aina-fs mounted at /" "mount probes the init-owned FS mount (#35)"
 check_line "service sh" "cat /init.conf prints the FS file (#35)"
 check_re 'stat: /init.conf inode=[0-9]+ size=22 file' "stat reports inode+size of /init.conf (#35)"
@@ -206,6 +228,16 @@ check "edit: /edit.txt (empty line to finish)" "edit prints its banner (#55)"
 check "edit: /edit.txt ok" "edit finishes cleanly (#55)"
 check_line "hello" "edit wrote line 1 (#55)"
 check_line "world" "edit wrote line 2 (#55)"
+check_line "redir-one" "stdout redirect > writes to file (#55)"
+check_line "redir-two" "append redirect >> appends to file (#55)"
+check_line "abc123" "pipe into grep prints matching line (#55)"
+check_absent_line "qx7nomatch" "grep with no match prints nothing (#55)"
+check_line "wc: 2 22" "pipe into wc counts lines+bytes (#55)"
+check_line "pipe-data" "pipe with > on stage 2 writes file (#55)"
+check_absent ".shpipe" "pipeline temp file is unlinked afterwards (#55)"
+check_line "redir: missing target" "bare > reports missing target (#55)"
+check_line "redir: empty command in pipeline" "trailing | reports empty stage (#55)"
+check_line "redir: only one pipe supported" "second | reports single-pipe limit (#55)"
 check_re 'mkdir: /docs: err=-[0-9]+' "second mkdir fails cleanly with errno (#35)"
 check "rm: /note.txt removed" "rm unlinks the file (#35)"
 check "cat: /note.txt: err=-2" "cat of removed file reports -ENOENT (#35)"
@@ -234,5 +266,5 @@ if [ "$fail" -ne 0 ]; then
     exit 1
 fi
 
-echo "RESULT: PASS (EL0 shell supervised by init: prompts, commands, exit+respawn #53; AINA-FS mount/ls/cat/stat/write/rm/mkdir #35; cp/mv/clock/kill/df/ps/edit/calc #55)"
+echo "RESULT: PASS (EL0 shell supervised by init: prompts, commands, exit+respawn #53; AINA-FS mount/ls/cat/stat/write/rm/mkdir #35; cp/mv/clock/kill/df/ps/edit/calc/wc/grep + redir/pipes #55)"
 exit 0
