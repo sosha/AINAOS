@@ -94,6 +94,22 @@ send "$log" 3 "$(peek_at 500 2280)"       || true
 send "$log" 3 "$(peek_at 1177 31)"       || true
 send "$log" 3 "$(peek_at 1158 47)"       || true
 send "$log" 3 "$(peek_at 1364 33)"       || true
+# Metro tranche 2 (#125): lock screen (ink ground + orange pill),
+# harness workspace (dark title/card/chips), CAPTURE drawer (dark card + lilac bar).
+send "$log" 3 "screen lock"     || true
+send "$log" 3 "ui"              || true
+send "$log" 3 "$(peek_at 20 900)"    || true
+send "$log" 3 "$(peek_at 100 2380)"  || true
+send "$log" 3 "screen harness"  || true
+send "$log" 3 "ui"              || true
+send "$log" 3 "$(peek_at 60 60)"     || true
+send "$log" 3 "$(peek_at 100 300)"   || true
+send "$log" 3 "$(peek_at 60 800)"    || true
+send "$log" 3 "screen home"     || true
+send "$log" 3 "drawer capture"  || true
+send "$log" 3 "ui"              || true
+send "$log" 3 "$(peek_at 450 1020)"  || true
+send "$log" 3 "$(peek_at 14 800)"    || true
 
 exec 3>&-
 kill "$qpid" 2>/dev/null || true
@@ -124,6 +140,15 @@ expect "peek 0x0000000048C86BD0 = 0xFF1E1E1EFF1E1E1E" "dark Settings tile (#1E1E
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 31*FB_STRIDE + 1177*4))) = 0xFF2B6AFFFF2B6AFF" "SIM1 crossed-out slash orange (#124)"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 47*FB_STRIDE + 1158*4))) = 0xFFBCC5C9FFBCC5C9" "SIM1 signal bars muted (#124)"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 33*FB_STRIDE + 1364*4))) = 0xFFBCC5C9FFBCC5C9" "battery outline muted (#124)"
+# Metro tranche 2 (#125): lock ink ground + orange pill, harness dark
+# title/card/chip, drawer dark card + lilac accent bar.
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 900*FB_STRIDE + 20*4))) = 0xFF141414FF141414" "lock ink ground (no bands) #125t2"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 2380*FB_STRIDE + 100*4))) = 0xFF2B6AFFFF2B6AFF" "lock orange push-up pill #125t2"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 60*FB_STRIDE + 60*4))) = 0xFF1E1E1EFF1E1E1E" "harness dark title bar #125t2"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 300*FB_STRIDE + 100*4))) = 0xFF1E1E1EFF1E1E1E" "harness dark action card #125t2"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 800*FB_STRIDE + 60*4))) = 0xFF1E1E1EFF1E1E1E" "harness dark chip #125t2"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 1020*FB_STRIDE + 450*4))) = 0xFF1E1E1EFF1E1E1E" "drawer CAPTURE dark card #125t2"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 800*FB_STRIDE + 14*4))) = 0xFFFFB8C8FFFFB8C8" "drawer CAPTURE lilac accent bar #125t2"
 
 if [ "$fail" -eq 0 ]; then
     echo "RESULT: PASS (Slab-Metro tiles, harness bar, console buffer, RGBA8888 verified)"

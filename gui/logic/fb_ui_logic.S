@@ -1592,17 +1592,23 @@ ui_drawer_caps:
     mov x22, #3                      // TEL.IDLE
     mov x23, #2                      // NET.STAT
 2:
-    // Left drawer card (cols 0-1, rows 2-3)
+    // Left drawer card (cols 0-1, rows 2-3): Metro dark card (#125 tranche 2)
     mov x0, #10
     mov x1, #580
     mov x2, #468
     mov x3, #472
-    mov w4, w20
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #10
+    mov x1, #580
+    mov x2, #12
+    mov x3, #472
+    mov w4, w20                      // accent left bar
     bl gui_fb_draw_rect
     mov x0, #30
     mov x1, #600
     mov x2, x21
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
@@ -1614,14 +1620,14 @@ ui_drawer_caps:
     mov x0, #30
     mov x1, #664
     ldr x2, [x24, #0]
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
     mov x0, #30
     mov x1, #716
     ldr x2, [x24, #8]
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_MUTED
     mov w4, #0
     mov w5, #2
     bl gui_fb_draw_text
@@ -1629,14 +1635,20 @@ ui_drawer_caps:
     mov x0, #30
     mov x1, #768
     adr x2, ui_lbl_calls
-    bl ui_kv_dec
+    bl ui_kv_dec_p
 3:
-    // Right drawer card (cols 2-3, rows 2-3)
+    // Right drawer card (cols 2-3, rows 2-3): Metro dark card (#125 tranche 2)
     mov x0, #486
     mov x1, #580
     mov x2, #468
     mov x3, #472
-    mov w4, w20
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #486
+    mov x1, #580
+    mov x2, #12
+    mov x3, #472
+    mov w4, w20                      // accent left bar
     bl gui_fb_draw_rect
     mov x0, x23
     bl cap_get
@@ -1645,14 +1657,14 @@ ui_drawer_caps:
     mov x0, #506
     mov x1, #600
     ldr x2, [x24, #0]
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
     mov x0, #506
     mov x1, #664
     ldr x2, [x24, #8]
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_MUTED
     mov w4, #0
     mov w5, #2
     bl gui_fb_draw_text
@@ -1660,7 +1672,7 @@ ui_drawer_caps:
     mov x0, #506
     mov x1, #716
     adr x2, ui_lbl_calls
-    bl ui_kv_dec
+    bl ui_kv_dec_p
 4:
     // Last capability result bar (cols 0-3, rows 4-5)
     mov x0, #10
@@ -1693,83 +1705,59 @@ ui_drawer_caps:
     bl gui_fb_draw_text
     b ui_home_tiles_done
 
-// ---- Screen 1: Lock Screen (3-Band Slab from docs/gui-spec.md) ----------
+// ---- Screen 1: Lock Screen (Metro, #125 tranche 2) -----------------------
 ui_screen_lock:
-    // Top Band: orange (y=0..820)
-    mov x0, #0
-    mov x1, #0
-    adrp x2, g_ui_fb_width
-    add x2, x2, :lo12:g_ui_fb_width
-    ldr w2, [x2]                     // full width from fb_info (no geometry immediate)
-    mov x3, #820
-    LOAD_U32 w4, COL_ORANGE
-    bl gui_fb_draw_rect
+    // Ink ground, huge PAPER typography; accent only in the "push up" pill
+    LOAD_U32 w0, COL_INK
+    bl gui_fb_clear
     mov x0, #64
     mov x1, #48
     adr x2, ui_top_left
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #4
     bl gui_fb_draw_text
     mov x0, #48
     mov x1, #220
     adr x2, ui_lock_hr
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #22
     bl gui_fb_draw_text
 
-    // Middle Band: lilac (y=820..1680)
-    mov x0, #0
-    mov x1, #820
-    adrp x2, g_ui_fb_width
-    add x2, x2, :lo12:g_ui_fb_width
-    ldr w2, [x2]                     // full width from fb_info (no geometry immediate)
-    mov x3, #860
-    LOAD_U32 w4, COL_LILAC
-    bl gui_fb_draw_rect
     mov x0, #420
     mov x1, #980
     adr x2, ui_lock_min
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #22
     bl gui_fb_draw_text
     mov x0, #64
     mov x1, #1540
     adr x2, ui_llm_live
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_MUTED
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
 
-    // Bottom Band: lime (y=1680..2560)
-    mov x0, #0
-    mov x1, #1680
-    adrp x2, g_ui_fb_width
-    add x2, x2, :lo12:g_ui_fb_width
-    ldr w2, [x2]                     // full width from fb_info (no geometry immediate)
-    mov x3, #880
-    LOAD_U32 w4, COL_LIME
-    bl gui_fb_draw_rect
     mov x0, #64
     mov x1, #1760
     adr x2, ui_lock_date
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #5
     bl gui_fb_draw_text
     mov x0, #64
     mov x1, #1900
     adr x2, ui_lock_n1
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_MUTED
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
     mov x0, #64
     mov x1, #1960
     adr x2, ui_lock_n2
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_MUTED
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
@@ -1777,12 +1765,12 @@ ui_screen_lock:
     mov x1, #2320
     mov x2, #1312
     mov x3, #112
-    LOAD_U32 w4, COL_INK
+    LOAD_U32 w4, COL_ORANGE
     bl gui_fb_draw_rect
     mov x0, #190
     mov x1, #2360
     adr x2, ui_lock_open
-    LOAD_U32 w3, COL_LIME
+    LOAD_U32 w3, COL_INK
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
@@ -1796,35 +1784,41 @@ ui_screen_harness:
     mov x1, #48
     mov x2, #1344
     mov x3, #112
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #48
+    mov x1, #48
+    mov x2, #12
+    mov x3, #112
     LOAD_U32 w4, COL_ORANGE
     bl gui_fb_draw_rect
     mov x0, #76
     mov x1, #84
     adr x2, ui_hws_title
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #4
     bl gui_fb_draw_text
 
-    // Action Execution Card (paper)
+    // Action Execution Card (Metro dark card, #125 tranche 2)
     mov x0, #48
     mov x1, #200
     mov x2, #1344
     mov x3, #520
-    LOAD_U32 w4, COL_PAPER
+    LOAD_U32 w4, COL_CARD
     bl gui_fb_draw_rect
     movz x24, #0x5800, lsl #16
     mov x0, #80
     mov x1, #240
     adr x2, ui_hws_prm
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_MUTED
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
     mov x0, #280
     mov x1, #240
     add x2, x24, #0x20               // SHM_PROMPT
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
@@ -1832,7 +1826,7 @@ ui_screen_harness:
     mov x0, #80
     mov x1, #320
     add x2, x24, #0x60               // SHM_REPLY
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #4
     bl gui_fb_draw_text
@@ -1841,22 +1835,22 @@ ui_screen_harness:
     mov x2, x0
     mov x0, #80
     mov x1, #420
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
 
-    // Quick Action Chips (orange, lilac, sky, lime)
+    // Quick Action Chips: Metro dark cards, accent-coloured labels (#125 tranche 2)
     mov x0, #48
     mov x1, #780
     mov x2, #312
     mov x3, #120
-    LOAD_U32 w4, COL_LIME
+    LOAD_U32 w4, COL_CARD
     bl gui_fb_draw_rect
     mov x0, #80
     mov x1, #824
     adr x2, ui_hws_k1
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_LIME
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
@@ -1865,12 +1859,12 @@ ui_screen_harness:
     mov x1, #780
     mov x2, #312
     mov x3, #120
-    LOAD_U32 w4, COL_LILAC
+    LOAD_U32 w4, COL_CARD
     bl gui_fb_draw_rect
     mov x0, #420
     mov x1, #824
     adr x2, ui_hws_k2
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_LILAC
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
@@ -1879,12 +1873,12 @@ ui_screen_harness:
     mov x1, #780
     mov x2, #312
     mov x3, #120
-    LOAD_U32 w4, COL_SKY
+    LOAD_U32 w4, COL_CARD
     bl gui_fb_draw_rect
     mov x0, #760
     mov x1, #824
     adr x2, ui_hws_k3
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_SKY
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
@@ -1893,12 +1887,12 @@ ui_screen_harness:
     mov x1, #780
     mov x2, #324
     mov x3, #120
-    LOAD_U32 w4, COL_ORANGE
+    LOAD_U32 w4, COL_CARD
     bl gui_fb_draw_rect
     mov x0, #1100
     mov x1, #824
     adr x2, ui_hws_k4
-    LOAD_U32 w3, COL_INK
+    LOAD_U32 w3, COL_ORANGE
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
@@ -2370,9 +2364,6 @@ ui_tile_emmc:  .asciz "eMMC"
 ui_tile_shell: .asciz "Shell"
 ui_tile_settings: .asciz "Settings"
 ui_tile_system: .asciz "System"
-ui_tab_1:      .asciz "CAPTURE   Camera / Audio (stub)"
-ui_tab_2:      .asciz "TOOLS     Notes / Shell / AINA-FS"
-ui_tab_3:      .asciz "SYSTEM    Phone / WiFi / Fingerprint"
 ui_drw_cap:    .asciz "DRAWER: CAPTURE"
 ui_drw_tools:  .asciz "DRAWER: TOOLS"
 ui_drw_sys:    .asciz "DRAWER: SYSTEM"
