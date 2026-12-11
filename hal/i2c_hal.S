@@ -379,7 +379,8 @@ mock_present:
 //   0x01      F01 Query0 manufacturer id (g_touch_mock_id, 0 -> 0x01)
 //   0x02..0x0B F01 product id "DSX-MOCK\0\0"
 //   0x12..    injected F11 packet (g_touch_mock_packet)
-// other slaves read back 0x00. Clobbers x9-x13.
+// Other slaves are delegated to charger_mock_reg_byte() (hal/charger_hal.S)
+// and read back 0x00 when no device mock claims them. Clobbers x9-x13.
 .type mock_reg_byte, @function
 mock_reg_byte:
     cmp w19, #SYN_I2C_BUS
@@ -415,8 +416,12 @@ mock_reg_byte:
     ldrb w0, [x9, x11]
     ret
 9:
-    mov w0, #0
-    ret
+    // Not the touch slave: device-specific mocks (hal/charger_hal.S) serve
+    // their own registers; a slave nobody models reads back 0.
+    mov w0, w19                      // bus
+    mov w1, w20                      // addr7
+    mov w2, w12                      // reg
+    b charger_mock_reg_byte
 #endif
 
 // i2c2_write_read(w0 = addr7, x1 = wr_buf, w2 = wr_len, x3 = rd_buf,
