@@ -94,7 +94,8 @@ Not done (needs the device or a register map we do not hold):
 Until those exist, the descriptor blob is inert data: it costs a few
 hundred bytes of `.rodata` and is validated by the host test, but nothing
 enumerates yet. Phase 1's `musb_probe_selftest` remains the only code that
-touches `0x11200000`.
+touches `0x11200000`. See `usb-phase3-blocker.md` for the Phase 3
+blocker report (register map unknown).
 
 ---
 
