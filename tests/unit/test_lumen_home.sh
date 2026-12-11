@@ -92,7 +92,7 @@ send "tap 720 2512"         || true     # Windows nav -> hit 51 (Home tab)
 # ---- Back nav -> Diagnostics (orange, untouched) ----
 send "tap 100 2512"         || true     # Back nav -> hit 50
 send "$(peek_at 0 0)"       || true     # Diagnostics ink canvas
-send "$(peek_at 100 300)"   || true     # Diagnostics orange Harness tile
+send "$(peek_at 900 400)"   || true     # Diagnostics orange Harness tile (fill-only spot, #125t3 geometry)
 
 # ---- Shell: screen home = Lumen, harness = Diagnostics ----
 send "screen home"          || true

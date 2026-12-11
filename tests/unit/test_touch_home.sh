@@ -106,7 +106,7 @@ send "kpd 1"                || true
 send "$(peek_at 964 102)"   || true     # All apps focus outline (blue deep)
 send "kpd 1 650"            || true     # LONG -> Diagnostics
 send "$(peek_at 0 0)"       || true     # Diagnostics ink canvas
-send "$(peek_at 100 300)"   || true     # Diagnostics orange Harness tile
+send "$(peek_at 900 400)"   || true     # Diagnostics orange Harness tile (fill-only spot, #125t3 geometry)
 
 # ---- Shell aliases: diagnostics == 0, home stays 0 (#138 compat) ----
 send "screen start"         || true
