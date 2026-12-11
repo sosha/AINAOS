@@ -785,7 +785,9 @@ sys_kill:
 // init calls these after polling its mailbox (see user/init/init.S); the EL0
 // shell has no direct PSCI access. On success the PSCI call never returns
 // (system reset / off); if the firmware refuses (e.g. a bare LK payload with
-// no PSCI), the handler returns -EIO so init can log and keep supervising.
+// no PSCI), the handler tries the TOPRGU watchdog fallback (#48); on
+// hardware that resets and never returns. If even that fails to reset
+// (mock build), it returns -EIO so init can log and keep supervising.
 // Conduit mirrors the SMP CPU_ON path in smp.S: SMC to EL3 on MT6795
 // (LK hands over at EL1NS), HVC under QEMU (SMC is UNDEFINED when the
 // guest runs without EL3). Function IDs match the EL1 shell's
@@ -803,7 +805,10 @@ sys_reboot:
 #else
     hvc #0
 #endif
-    mov x0, #EIO                    // PSCI returned: reset refused
+    bl platform_reset_fallback
+    // RESET_HAL_TEST (mock build): the fallback returned without a
+    // reset; report -EIO so init can log and keep supervising.
+    mov x0, #EIO                    // PSCI refused and no fallback reset
     b sys_return
 
 sys_poweroff:
@@ -819,7 +824,10 @@ sys_poweroff:
 #else
     hvc #0
 #endif
-    mov x0, #EIO                    // PSCI returned: poweroff refused
+    bl platform_reset_fallback
+    // RESET_HAL_TEST (mock build): the fallback returned without a
+    // reset; report -EIO so init can log and keep supervising.
+    mov x0, #EIO                    // PSCI refused and no fallback reset
     b sys_return
 
 // mount(...) -> -ENODEV (#53): reserved number. The AINA-FS syscall surface

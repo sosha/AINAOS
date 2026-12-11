@@ -842,8 +842,14 @@ do_panic:
 
 // PSCI conduit mirrors smp.S/syscall.S: SMC to EL3 on MT6795 (stock
 // DTB method = "smc"), HVC under QEMU (SMC is UNDEFINED without EL3).
-// On success the call never returns; refusal prints the fail line.
+// On success the call never returns; refusal falls through to the
+// TOPRGU watchdog reset (#48). `reboot --fallback` skips PSCI so the
+// resetself QEMU image can exercise the fallback without EL3.
 do_reboot:
+    mov x0, x19
+    adr x1, arg_fallback
+    bl str_eq
+    cbnz w0, do_reboot_fb
     adr x0, msg_reboot
     bl uart_puts
     movz x0, #0x0009
@@ -855,9 +861,19 @@ do_reboot:
 #endif
     adr x0, msg_reboot_fail
     bl uart_puts
+do_reboot_fb:
+    adr x0, msg_reboot_fb
+    bl uart_puts
+    bl platform_reset_fallback
+    adr x0, msg_reboot_fb_ret
+    bl uart_puts
     b exec_done
 
 do_poweroff:
+    mov x0, x19
+    adr x1, arg_fallback
+    bl str_eq
+    cbnz w0, do_poweroff_fb
     adr x0, msg_poweroff
     bl uart_puts
     movz x0, #0x0008
@@ -868,6 +884,12 @@ do_poweroff:
     hvc #0
 #endif
     adr x0, msg_poweroff_fail
+    bl uart_puts
+do_poweroff_fb:
+    adr x0, msg_poweroff_fb
+    bl uart_puts
+    bl platform_reset_fallback
+    adr x0, msg_poweroff_fb_ret
     bl uart_puts
     b exec_done
 
@@ -1963,8 +1985,8 @@ msg_help:
            "  expdbdump [base]  dump valid expdb records as EXPDBREC hex\r\n" \
            "  stage2 <hex> <n>  validate CRC32 and stage payload\r\n" \
            "  panic             take a synchronous fault\r\n" \
-           "  reboot            PSCI SYSTEM_RESET\r\n" \
-           "  poweroff          PSCI SYSTEM_OFF\r\n"
+           "  reboot            PSCI SYSTEM_RESET (TOPRGU fallback)\r\n" \
+           "  poweroff          PSCI SYSTEM_OFF (TOPRGU reset fallback)\r\n"
 cmd_help:     .asciz "help"
 cmd_echo:     .asciz "echo"
 cmd_history:  .asciz "history"
@@ -1978,6 +2000,7 @@ cmd_poke:     .asciz "poke"
 cmd_panic:    .asciz "panic"
 cmd_reboot:   .asciz "reboot"
 cmd_poweroff: .asciz "poweroff"
+arg_fallback: .asciz "--fallback"
 cmd_ui:       .asciz "ui"
 cmd_llm:      .asciz "llm"
 cmd_cap:      .asciz "cap"
@@ -2034,11 +2057,19 @@ msg_debug_off: .asciz "peek/poke disabled (debug off)\r\n"
 msg_panic:    .asciz "panic: taking a synchronous fault\r\n"
 msg_reboot:   .asciz "reboot: PSCI SYSTEM_RESET\r\n"
 msg_reboot_fail:
-    .asciz "reboot failed\r\n"
+    .asciz "reboot: PSCI refused\r\n"
+msg_reboot_fb:
+    .asciz "reboot: TOPRGU watchdog reset\r\n"
+msg_reboot_fb_ret:
+    .asciz "reboot: fallback returned (no reset)\r\n"
 msg_poweroff:
     .asciz "poweroff: PSCI SYSTEM_OFF\r\n"
 msg_poweroff_fail:
-    .asciz "poweroff failed\r\n"
+    .asciz "poweroff: PSCI refused\r\n"
+msg_poweroff_fb:
+    .asciz "poweroff: TOPRGU reset fallback (PMIC off map unknown)\r\n"
+msg_poweroff_fb_ret:
+    .asciz "poweroff: fallback returned (no reset)\r\n"
 msg_ui:
     .asciz "ui: fb=0x"
 msg_cap_unk:  .asciz "cap: unknown id\r\n"

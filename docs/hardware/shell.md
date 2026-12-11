@@ -44,8 +44,8 @@ In polled mode (RX IRQ not routed, e.g. MT6795) it busy-polls instead of
 | `poke <hex> <hex>` | Write a 64-bit word through the guarded accessor |
 | `debug [on\|off]` | Enable/disable `peek` and `poke` |
 | `panic` | Take a synchronous fault (fault dump) |
-| `reboot` | PSCI `SYSTEM_RESET` |
-| `poweroff` | PSCI `SYSTEM_OFF` |
+| `reboot` | PSCI `SYSTEM_RESET` (or TOPRGU watchdog reset with `reboot --fallback`) |
+| `poweroff` | PSCI `SYSTEM_OFF` (TOPRGU reset fallback with `poweroff --fallback`) |
 
 `peek`/`poke` go through `kernel/irq/fault.S`'s guarded load/store, so a bad
 address returns a status instead of panicking. They are also gated behind the
@@ -66,14 +66,21 @@ The last 8 commands are kept in a ring; the up/down arrows recall them, and
   verification (#111) — if INTID 123 does not fire on silicon, force
   `make shellpoll` behaviour on hardware until the routing is rechecked.
 - `reboot`/`poweroff` rely on a PSCI implementation; a bare LK payload may
-  ignore them (the shell prints "failed"). The conduit is selected at
-  build time like everywhere else (SMC on MT6795 — stock DTB
+  ignore them (the shell prints "PSCI refused" and falls back). The
+  conduit is selected at build time like everywhere else (SMC on MT6795 — stock DTB
   `method = "smc"`; HVC under QEMU): `kernel/shell/shell.S`
   do_reboot/do_poweroff, `kernel/syscall.S` SYS_REBOOT/SYS_POWEROFF,
-  `kernel/smp/smp.S` CPU_ON (#48). No PMIC/TOPRGU fallback yet — there
-  is no register map in-tree for it; tracked under #48/#137. QEMU
-  coverage: `tests/unit/test_el1reboot.sh` (EL1 shell) and
-  `test_initreboot.sh` (EL0 → IPC → PID 1 → syscall).
+  `kernel/smp/smp.S` CPU_ON (#48). If the PSCI call returns (refused),
+  the EL1 shell path and the SYS_REBOOT/SYS_POWEROFF path fall back to
+  `platform_reset_fallback()` in `hal/reset_hal.S`, which programs
+  MediaTek TOPRGU (0x10007000: MODE = key|ENABLE|AUTO_RESTART,
+  LENGTH=1, RESTART=0x1971, SWRST=0x1209) and requests a reset.
+  The PMIC reset/power-off register map is still not in-tree (tracked
+  under #48/#137). `reboot --fallback` / `poweroff --fallback` force
+  the fallback path without trying PSCI. QEMU coverage:
+  `tests/unit/test_el1reboot.sh` (EL1 shell),
+  `test_initreboot.sh` (EL0 → IPC → PID 1 → syscall),
+  `tests/unit/test_reset.sh` (forced fallback + fake TOPRGU writes).
 - IRQs do not preempt the shell; a long-running command is not interruptible.
 
 ## EL0 shell (`user/sh`, #53)
