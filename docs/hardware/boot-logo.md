@@ -54,24 +54,33 @@ Restore stock splash (e.g. with stock Android):
 The generated `logo-ainaos.img` is a build artifact — never commit it
 (`make check-no-blobs`); only the generator tool is in the repo.
 
-## Design (current splash, v3)
+## Design (current splash, v4)
 
-Matches the `BRAND/splash.png` mockup set in **Gucina**:
+Matches the `BRAND/splash.png` mockup (dark-on-white) inverted by role
+onto flat ink (`#141414`); there is no tile, rule or footer text:
 
-- a large `ø` (Gucina Regular, ~300 px) centred above the wordmark;
-- "aina" in Gucina Bold **PAPER** (`#F3F0E8`) and "os" in Gucina Regular
-  **MUTED** (`#C9C5BC`) on a shared baseline (y = 1360), wordmark right
-  edge at the mockup position;
-- the tagline "aina is not an os" in lowercase, right-aligned to the
-  wordmark's right edge.
+- a large `ø` (Gucina Regular) centred above the wordmark, in the softer
+  MUTED tone — the mockup's `#1E1E1E` half;
+- "aina" in Gucina Bold **PAPER** (`#F3F0E8`, the bright half) and "os" in
+  Gucina Regular **MUTED** (`#C9C5BC`) on a shared baseline (ink bottom
+  y = 1430); the mockup's x-height runs ~1.16x FreeType's at the
+  width-matched size, so the wordmark layer is stretched vertically to
+  the mockup's proportions;
+- the tagline "aina is not an os" in lowercase Gucina Regular MUTED,
+  below-right of the wordmark;
+- a handwritten red correction: "just" in **Welcome Darling** tucked
+  under the "os", with a "^" caret in **Lucida Handwriting Italic**
+  pointing into the tagline between "not" and "an" — both `#C12127`,
+  the mockup's annotation red. The tagline therefore reads "aina is
+  just not an os".
 
-Background is flat ink (`#141414`). There is no tile, rule or footer text
-(v2's orange rule and "MT6795 - AARCH64 - EL1" footer were removed in v3).
-
-Gucina is referenced from the per-user Windows font install
+Fonts are referenced, never copied into the repo: Gucina from the
+per-user Windows font install
 (`%LOCALAPPDATA%\Microsoft\Windows\Fonts\Gucina-{Bold,Regular}.ttf`,
 `/mnt/c/...` under WSL) or `$AINAOS_GUCINA_BOLD` /
-`$AINAOS_GUCINA_REGULAR`; it is never copied into the repo.
+`$AINAOS_GUCINA_REGULAR`; Welcome Darling (`Welcome Darling.otf`, same
+install, `$AINAOS_WELCOME_DARLING`); Lucida Handwriting Italic
+(`C:\Windows\Fonts\LHANDW.TTF`, `$AINAOS_LUCIDA_HAND`).
 
 ## Charge / off-mode slots (reverse-engineered)
 
@@ -167,6 +176,12 @@ design changes; do not hand-edit it.
   left on `logo` (owner decision — do not restore the stock logo);
   readback verified `63c70dcc…`. Stock copies remain on-device at
   `/sdcard/ainaos-stock/` and host-side in `backups/device-verify/`.
+- 2026-12-11: v4 splash generated from the redrawn `BRAND/splash.png`
+  (tagline gains the red handwritten "just ^" correction; ø and tagline
+  take the muted tone). Render boxes verified against the mockup
+  (within ~2 px); charge image rebuilt (sha256 `6ad551e8…`, build
+  artifact, not flashed — on-device `logo` still carries the accepted
+  v3 charge image `63c70dcc…` pending a flash session).
 
 ## Device verification - charge UI and splash (#120, #122, #137)
 

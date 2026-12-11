@@ -24,18 +24,23 @@ Usage (Python host tooling only, runs under WSL `python3`):
   python3 tools/make_logo.py --stock backups/stock-20261130/logo.img \
       --out build/logo-ainaos.img [--png build/logo-ainaos.png]
 
-Without --png, the built-in AINAOS splash is rendered in the Gucina
-typeface following BRAND/splash.png (v3): an "ø" mark above the wordmark
-("aina" in Gucina Bold, "os" in Gucina Regular on a shared baseline) and
-the lowercase tagline "aina is not an os" right-aligned to the wordmark.
-On the dark ink background the mockup's dark-on-white shading inverts:
-"aina" is the brightest (paper) tone and "os" the muted one.
+Without --png, the built-in AINAOS splash is rendered following
+BRAND/splash.png (v4): an "ø" mark above the lowercase wordmark
+("aina" in Gucina Bold, "os" in Gucina Regular on a shared baseline),
+the lowercase tagline "aina is not an os" below-right, and a handwritten
+red correction — "just" in Welcome Darling with a Lucida Handwriting
+Italic "^" caret pointing into the tagline.  The mockup is dark-on-white
+(AINA pure black, OS/tagline/mark a softer #1E1E1E, annotation #C12127);
+on the dark ink background the shading inverts by role: "aina" takes the
+brightest (paper) tone, "os"/tagline/mark the muted one, and the red
+annotation stays #C12127.
 
 Pixel format: LK's logo blitter treats logo-partition pixels as BGRA8888
 (u32 0xAARRGGBB little-endian), while this tool renders intended RGB.
 Every stream is therefore R/B-swapped on emit (issue #120); previews and
 round-trip checks keep the intended colours.
-Requires Pillow (PIL) and the Gucina TTFs.  Search order per weight:
+Requires Pillow (PIL), the Gucina TTFs, Welcome Darling (annotation) and
+Lucida Handwriting Italic (LHANDW.TTF, caret).  Search order per weight:
 $AINAOS_GUCINA_BOLD / $AINAOS_GUCINA_REGULAR, then the per-user Windows
 font install (%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts, via /mnt/c in
 WSL), then /usr/share/fonts.  The font is referenced, never copied into
@@ -54,6 +59,7 @@ INK = (20, 20, 20, 255)        # COL_INK    #141414
 PAPER = (243, 240, 232, 255)   # COL_PAPER  #F3F0E8
 MUTED = (201, 197, 188, 255)   # COL_MUTED  #C9C5BC
 ORANGE = (255, 106, 43, 255)   # COL_ORANGE #FF6A2B
+RED = (193, 33, 39, 255)       # splash annotation red #C12127 (BRAND v4)
 FOOT = (140, 136, 128, 255)
 
 _WIN_FONTS = "/mnt/c/Users/user/AppData/Local/Microsoft/Windows/Fonts"
@@ -66,6 +72,18 @@ FONT_CANDIDATES_REG = [
     os.environ.get("AINAOS_GUCINA_REGULAR", ""),
     _WIN_FONTS + "/Gucina-Regular.ttf",
     "/usr/share/fonts/truetype/gucina/Gucina-Regular.ttf",
+]
+FONT_CANDIDATES_WELCOME = [
+    os.environ.get("AINAOS_WELCOME_DARLING", ""),
+    _WIN_FONTS + "/Welcome Darling.otf",
+    _WIN_FONTS + "/Welcome Darling.ttf",
+    "/usr/share/fonts/truetype/welcome/WelcomeDarling.otf",
+]
+FONT_CANDIDATES_LUCIDA = [
+    os.environ.get("AINAOS_LUCIDA_HAND", ""),
+    "/mnt/c/Windows/Fonts/LHANDW.TTF",
+    _WIN_FONTS + "/LHANDW.TTF",
+    "/usr/share/fonts/truetype/lucida/LHANDW.TTF",
 ]
 
 
@@ -83,47 +101,47 @@ def render_default():
     from PIL import Image, ImageDraw, ImageFont
 
     img = Image.new("RGBA", (W, H), INK)
-    d = ImageDraw.Draw(img)
-    cx = W // 2
 
-    def centered(y, text, font, fill, spacing=0):
-        if spacing == 0:
-            box = d.textbbox((0, 0), text, font=font)
-            d.text(((W - (box[2] - box[0])) // 2 - box[0], y),
-                   text, font=font, fill=fill)
-            return box[3] - box[1]
-        widths = []
-        for ch in text:
-            b = d.textbbox((0, 0), ch, font=font)
-            widths.append(b[2] - b[0])
-        total = sum(widths) + spacing * (len(text) - 1)
-        x = (W - total) // 2
-        for ch, w in zip(text, widths):
-            b = d.textbbox((0, 0), ch, font=font)
-            d.text((x - b[0], y), ch, font=font, fill=fill)
-            x += w + spacing
-        return font.size
+    def text_layer(text, font, fill):
+        # Render on a generous canvas, cropped tight to the ink.
+        lay = Image.new("RGBA", (2200, 900), (0, 0, 0, 0))
+        ImageDraw.Draw(lay).text((40, 40), text, font=font, fill=fill)
+        return lay.crop(lay.getchannel("A").getbbox())
 
-    f_bold = ImageFont.truetype(find_font(FONT_CANDIDATES_BOLD), 360)
-    f_reg = ImageFont.truetype(find_font(FONT_CANDIDATES_REG), 360)
-    f_mark = ImageFont.truetype(find_font(FONT_CANDIDATES_REG), 300)
-    f_cap = ImageFont.truetype(find_font(FONT_CANDIDATES_REG), 54)
+    f_bold = ImageFont.truetype(find_font(FONT_CANDIDATES_BOLD), 382)
+    f_reg = ImageFont.truetype(find_font(FONT_CANDIDATES_REG), 382)
+    f_mark = ImageFont.truetype(find_font(FONT_CANDIDATES_REG), 297)
+    f_cap = ImageFont.truetype(find_font(FONT_CANDIDATES_REG), 72)
+    f_just = ImageFont.truetype(find_font(FONT_CANDIDATES_WELCOME), 52)
+    f_caret = ImageFont.truetype(find_font(FONT_CANDIDATES_LUCIDA), 68)
 
-    # "ø" mark above the wordmark (BRAND/splash.png v3), no tile, no rule.
-    d.text((cx, 1030), "\u00f8", font=f_mark, fill=PAPER, anchor="ms")
-    # Wordmark: "aina" Gucina Bold, "os" Gucina Regular, shared baseline.
-    # Mockup is dark-on-white; on ink it inverts to PAPER (aina) and
-    # MUTED (os) - "aina" stays the heavier, brighter half.
-    baseline = 1360
-    adv_aina = f_bold.getlength("aina")
-    adv_os = f_reg.getlength("os")
-    x0 = (W - (adv_aina + adv_os)) // 2
-    d.text((x0, baseline), "aina", font=f_bold, fill=PAPER, anchor="ls")
-    d.text((x0 + adv_aina, baseline), "os", font=f_reg, fill=MUTED,
-           anchor="ls")
-    # Lowercase tagline, right-aligned to the wordmark's right edge.
-    d.text((x0 + adv_aina + adv_os, baseline + 80), "aina is not an os",
-           font=f_cap, fill=MUTED, anchor="rs")
+    # "ø" mark (BRAND/splash.png v4): ink box x640..799 y747..958, OS tone.
+    img.alpha_composite(text_layer("ø", f_mark, MUTED), (640, 747))
+
+    # Wordmark: "aina" Gucina Bold (paper, the bright half) + "os" Gucina
+    # Regular (muted), shared baseline; demo ink box x132..1339, baseline
+    # ink bottom y1430.  The mockup's x-height (248 px) runs ~1.16x
+    # FreeType's at the width-matched size, so the layer is stretched
+    # vertically to the demo's proportions.
+    wm = Image.new("RGBA", (2600, 800), (0, 0, 0, 0))
+    d = ImageDraw.Draw(wm)
+    d.text((20, 500), "aina", font=f_bold, fill=PAPER, anchor="ls")
+    d.text((20 + f_bold.getlength("aina"), 500), "os", font=f_reg,
+           fill=MUTED, anchor="ls")
+    wm = wm.crop(wm.getchannel("A").getbbox())
+    wm = wm.resize((wm.width, round(wm.height * 248 / 214)), Image.BICUBIC)
+    img.alpha_composite(wm, (1339 - wm.width + 1, 1430 - wm.height + 1))
+
+    # Lowercase tagline below-right of the wordmark (demo ink x790..1320,
+    # top y1436), OS tone.
+    img.alpha_composite(text_layer("aina is not an os", f_cap, MUTED),
+                        (790, 1436))
+
+    # Handwritten red correction (#C12127): "just" in Welcome Darling
+    # tucked under the "os"; "^" in Lucida Handwriting Italic pointing
+    # into the tagline between "not" and "an" (demo ink boxes below).
+    img.alpha_composite(text_layer("just", f_just, RED), (1103, 1384))
+    img.alpha_composite(text_layer("^", f_caret, RED), (1110, 1486))
     return img
 
 
