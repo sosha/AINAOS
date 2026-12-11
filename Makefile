@@ -165,7 +165,7 @@ ifeq ($(MMC_STAGE_NOTES),1)
     AARCH64_FLAGS += -DMMC_STAGE_NOTES
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest resetself faultelf coreelf soakelf scheddemo shellpoll kernshell irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
+.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself faultelf coreelf soakelf scheddemo shellpoll kernshell irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -563,11 +563,23 @@ stage2:
 	@test -f tools/stage2.py || { echo "tools/stage2.py is missing (issue #105)."; exit 1; }
 	$(PYTHON) tools/stage2.py --out $(BUILD)/stage2.bin
 
-# Full-kernel stage-2 image (#105 task 2): package the flat payload
-# ($(FLAT)) as the stage-2 text section via --text.
-stage2full: $(TARGET)
+# Full-kernel stage-2 image (#105 task 2): link the payload at the
+# stage-2 load address (boot/stage2full.ld), flatten it, and wrap it
+# with tools/stage2.py --text so the stage-1 loader copies it to
+# S2_LOAD_ADDR (0x46200000) and jumps to entry 0.
+S2FULL_ELF  := $(BUILD)/ainaos.$(PLATFORM).stage2full.elf
+S2FULL_FLAT := $(BUILD)/ainaos.$(PLATFORM).stage2full.bin
+
+$(S2FULL_ELF): $(PAYLOAD_SRCS) boot/stage2full.ld $(INITD_AINA)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -T boot/stage2full.ld -o $@ $(PAYLOAD_SRCS)
+
+$(S2FULL_FLAT): $(S2FULL_ELF)
+	$(OBJCOPY) -O binary $< $@
+
+stage2full: $(S2FULL_FLAT)
 	@test -f tools/stage2.py || { echo "tools/stage2.py is missing (issue #105)."; exit 1; }
-	$(PYTHON) tools/stage2.py --text $(FLAT) --out $(BUILD)/stage2full.bin
+	$(PYTHON) tools/stage2.py --text $(S2FULL_FLAT) --out $(BUILD)/stage2full.bin
 
 # Decode a raw expdb dump (#108): dump the expdb partition read-only
 # (TWRP dd / mtkclient — see docs/hardware/expdb.md), then:
