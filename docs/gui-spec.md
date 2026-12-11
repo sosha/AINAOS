@@ -131,9 +131,14 @@ chrome and no hero. ✅ QEMU-verified by `tests/unit/test_fb.sh` +
   grid below the Harness tile with two dark capability cards (12 px accent
   left bar — lilac/lime/paper; PAPER name, MUTED description, paper
   `CALLS` counter) plus a full-width last-capability result card.
-  There is **no tab bar** (dead `ui_tab_*` strings removed in tranche 2)
-  and **no pivot header row yet** — 📋 planned in `#125` (WP7 pivot titles
-  with accent underline) once touch input lands.
+  There is **no tab bar** (dead `ui_tab_*` strings removed in tranche 2);
+  instead a **WP7 pivot header row** (`#125` tranche 3, band `y 92..252`
+  above a grid re-origined to `y=252`, row pitch 240→224) shows
+  `CORE / CAPTURE / TOOLS / SYSTEM` pivot titles (scale 6; active = PAPER
+  with a 6 px accent underline — orange/lilac/lime/paper — inactive =
+  MUTED). Tapping a pivot title toggles the matching drawer (hit id 7,
+  same as the tile taps); the tile taps remain as a second affordance.
+  ✅ QEMU-verified by `tests/unit/test_fb.sh` pivot peeks.
 
 ---
 
@@ -218,9 +223,10 @@ constants, so colour-only changes cannot break input.
      with key-flash press feedback is **not implemented** (needs the touch
      driver, `#45`); token-level streaming to the GUI is likewise future
      work — the daemon generation loop itself exists (`#68`).
-4. **Drawer screens** ✅ (CAPTURE/TOOLS/SYSTEM, `#125` tranche 2) — dark
-   capability cards as in §3.3. Current card pairings: CAPTURE →
-   `CAM.OPEN`/`AUDIO.BEEP`, TOOLS → `SYS.INFO`/`AUDIO.BEEP`,
+4. **Drawer screens** ✅ (CAPTURE/TOOLS/SYSTEM, `#125` tranches 2–3) — dark
+   capability cards as in §3.3, opened from the WP7 pivot header row
+   (tranche 3) or the Camera/Photos/Shell/Settings tiles. Current card
+   pairings: CAPTURE → `CAM.OPEN`/`AUDIO.BEEP`, TOOLS → `SYS.INFO`/`AUDIO.BEEP`,
    SYSTEM → `TEL.IDLE`/`NET.STAT`; tapping a card invokes the capability
    through the registry (§5) and shows the result strip.
 5. **Console Screen** ✅ — full-screen boot/UART log (screen 3), entered
