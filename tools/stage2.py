@@ -114,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
         # Assemble the .S file using the cross-compiler
         import subprocess
         cc = os.environ.get("CC", "aarch64-linux-gnu-gcc")
-        lds = os.environ.get("STAGE2_LDS", "boot/linker.ld")
+        lds = os.environ.get("STAGE2_LDS", "boot/stage2.ld")
         cc_args = [cc, "-nostdlib", "-nostartfiles", "-static", "-no-pie",
                    "-Wl,--build-id=none", "-T", lds]
         if mt6795:
@@ -192,3 +192,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

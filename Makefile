@@ -563,6 +563,12 @@ stage2:
 	@test -f tools/stage2.py || { echo "tools/stage2.py is missing (issue #105)."; exit 1; }
 	$(PYTHON) tools/stage2.py --out $(BUILD)/stage2.bin
 
+# Full-kernel stage-2 image (#105 task 2): package the flat payload
+# ($(FLAT)) as the stage-2 text section via --text.
+stage2full: $(TARGET)
+	@test -f tools/stage2.py || { echo "tools/stage2.py is missing (issue #105)."; exit 1; }
+	$(PYTHON) tools/stage2.py --text $(FLAT) --out $(BUILD)/stage2full.bin
+
 # Decode a raw expdb dump (#108): dump the expdb partition read-only
 # (TWRP dd / mtkclient — see docs/hardware/expdb.md), then:
 #   make log EXPDB_DUMP=expdb.bin
@@ -633,3 +639,4 @@ help:
 	@echo "  make timer-soak run the 10-minute tick-stability soak (opt-in)"
 	@echo "  make log        decode an expdb dump (EXPDB_DUMP=file, default expdb.bin)"
 	@echo "  make clean      remove build/"
+
