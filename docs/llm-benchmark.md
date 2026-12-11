@@ -70,6 +70,52 @@ Ordering small > medium > large holds and step counts are identical
 across presets, so tok/s ratios track forward-pass cost ≈ parameter
 count, as expected.
 
+### Preset sweep (QEMU, 2026-12-11)
+
+One boot of the demo preset, `llm bench <n>` for n = 8, 16, 32, 63 (host:
+QEMU 6.2.0 TCG, WSL2, 8 logical cores):
+
+| n | gen= shown | tok/s |
+| ---: | ---: | ---: |
+| 8 | 8 | 2187 |
+| 16 | 16 | 4850 |
+| 32 | 32 | 4241 |
+| 63 | 40 | 4212 |
+
+Two effects are visible:
+
+* **Fixed request cost is amortised by `n`.** 8 tokens report roughly half
+  the throughput of 16+, because daemon wake-up, prompt prefill and the
+  mailbox round trip are paid once per request. Compare presets at equal
+  `n`; never read `n=8` against `n=32` as a cost change.
+* **`n=63` stops at 40 generated tokens.** The demo header has
+  `MAX_SEQ=48` and prompt `status` is 6 chars, so the position guard caps
+  the continuation at ~40 tokens (6 + EOS + 40 + 1 < 48). This is the
+  model bound described above, not truncation of the reply line; `rate=`
+  is computed from `SHM_GEN_LEN`, which reports the tokens actually
+  generated.
+
+Treat the ratios as the signal and the absolutes as host-dependent: the
+demo preset has been observed from 2.2k to 4.9k tok/s across runs.
+
+## Reporting
+
+`tools/bench_report.py` aggregates one or more captured guest logs into a
+JSON summary or a Markdown table:
+
+```sh
+python3 tools/bench_report.py bench.log                     # JSON
+python3 tools/bench_report.py a.log b.log --markdown         # table + stats
+python3 tools/bench_report.py bench.log --markdown --out report.md
+```
+
+Each `LLM: ... rate=<n> tok/s ... gen=<s>` reply becomes one row
+(prompt, shown generation length, tok/s); the summary reports min, median,
+mean and max across every reply in every log. The tool measures nothing
+itself, so the same logs always produce the same report — useful for
+attaching to a regression issue. `tests/unit/test_bench_report.sh` covers
+it (JSON shape, median, multi-log Markdown, empty logs, error exits).
+
 Memory footprint (daemon): 4 MB state-slab request (fixed `ST_*` layout,
 ~0.7 MB actually spanned) + 8 MB SHM window request (kernel cap 16 MB;
 external blob lives at +1 MB). EL0 task stack is ~2 MB and includes the
