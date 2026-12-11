@@ -618,6 +618,12 @@ shell_execute:
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_battery
+    bl str_eq
+    cbnz w0, do_battery
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
     adr x1, cmd_harness
     bl str_eq
     cbnz w0, do_harness_cmd
@@ -1343,6 +1349,159 @@ i2c_usage:
     bl uart_puts
     b exec_done
 
+// battery [check | inject <mv> <status>] — bq24192 charger + battery level (#47)
+//   no args: probe I2C2 0x6b, print mV/percent/charge state and fault byte
+//   check:   print ok, or warn and power off when <=5% and not charging
+//   inject:  QEMU only — set the scripted mV and REG08 status, then print
+do_battery:
+    mov x0, x19
+    bl skip_ws
+    mov x20, x0
+    adr x1, arg_inject
+    bl tok_eq
+    cbnz w0, bat_inject
+    mov x0, x20
+    adr x1, arg_check
+    bl tok_eq
+    cbnz w0, bat_check
+
+bat_show:
+    bl charger_probe
+    cbz x0, 1f
+    adr x0, msg_bat_absent
+    bl uart_puts
+    b exec_done
+1:
+    bl charger_status
+    mov x21, x0
+    tbnz x21, #63, bat_err
+    bl battery_mv
+    tbnz x0, #63, bat_nomv
+    mov w22, w0
+    bl battery_pct
+    mov w23, w0
+    adr x0, msg_bat_mv
+    bl uart_puts
+    mov x0, x22
+    bl uart_putdec
+    adr x0, msg_bat_pct
+    bl uart_puts
+    mov x0, x23
+    bl uart_putdec
+    b bat_state_line
+bat_nomv:
+    adr x0, msg_bat_unknown
+    bl uart_puts
+bat_state_line:
+    mov w0, w21
+    bl bat_state_print
+    bl charger_fault
+    mov x21, x0
+    tbnz x21, #63, bat_err
+    adr x0, msg_bat_fault
+    bl uart_puts
+    mov x0, x21
+    bl uart_puthex
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+bat_inject:
+#ifndef PLATFORM_MT6795
+    add x0, x20, #6                  // past "inject"
+    bl parse_dec
+    cbz w2, bat_bad
+    sub sp, sp, #16
+    str w0, [sp]                     // mv
+    mov x0, x1
+    bl parse_dec
+    cbz w2, 1f
+    str w0, [sp, #4]                 // REG08 status
+    ldr w9, [sp]
+    adrp x10, g_battery_mock_mv
+    add x10, x10, :lo12:g_battery_mock_mv
+    str w9, [x10]
+    ldr w9, [sp, #4]
+    adrp x10, g_charger_mock_status
+    add x10, x10, :lo12:g_charger_mock_status
+    str w9, [x10]
+    add sp, sp, #16
+    b bat_show
+1:
+    add sp, sp, #16
+    b bat_bad
+#else
+    b bat_bad
+#endif
+bat_bad:
+    adr x0, msg_bat_usage
+    bl uart_puts
+    b exec_done
+
+bat_check:
+    bl charger_status
+    mov x21, x0
+    tbnz x21, #63, bat_err
+    mov w0, w21
+    bl charger_is_charging
+    cbnz w0, bat_ok
+    bl battery_mv
+    tbnz x0, #63, bat_err
+    bl battery_pct
+    mov w22, w0
+    cmp w22, #5
+    b.hi bat_ok
+    adr x0, msg_bat_low
+    bl uart_puts
+    mov x0, x22
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b do_poweroff
+bat_ok:
+    adr x0, msg_bat_ok
+    bl uart_puts
+    b exec_done
+bat_err:
+    adr x0, msg_bat_err
+    bl uart_puts
+    mov x0, x21
+    bl uart_puthex
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+// bat_state_print(w0 = REG08) — " state=<...>\r\n". Clobbers x22.
+bat_state_print:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl charger_state
+    mov w22, w0
+    adr x0, msg_bat_state
+    bl uart_puts
+    cmp w22, #0
+    b.eq 1f
+    cmp w22, #1
+    b.eq 2f
+    cmp w22, #2
+    b.eq 3f
+    adr x0, st_discharging
+    b 4f
+1:
+    adr x0, st_noinput
+    b 4f
+2:
+    adr x0, st_charging
+    b 4f
+3:
+    adr x0, st_full
+4:
+    bl uart_puts
+    adr x0, msg_crlf
+    bl uart_puts
+    ldp x29, x30, [sp], #16
+    ret
+
 do_mmc:
 #ifdef PLATFORM_MT6795
     bl mmc_init
@@ -1795,6 +1954,7 @@ msg_help:
            "  kpd [m [ms]]      MT6795 keypad status or debounced test\r\n" \
            "  touch [poll|inject ...|x y [hi]]  Synaptics I2C2 probe/poll/decode\r\n" \
            "  i2c scan [bus]    scan MT6795 I2C bus 0..4 for ACKing slaves\r\n" \
+           "  battery [check]   charger status, battery %, low-battery shutdown\r\n" \
            "  mmc               init MSDC0 eMMC and print CID/CSD/capacity\r\n" \
            "  gpt               parse GPT header and list partitions\r\n" \
            "  part list         list GPT partitions\r\n" \
@@ -1829,6 +1989,7 @@ cmd_kpd:      .asciz "kpd"
 cmd_touch:    .asciz "touch"
 cmd_harness:  .asciz "harness"
 cmd_i2c:      .asciz "i2c"
+cmd_battery:  .asciz "battery"
 cmd_mmc:      .asciz "mmc"
 cmd_gpt:      .asciz "gpt"
 cmd_part:     .asciz "part"
@@ -1844,6 +2005,7 @@ arg_demo:     .asciz "demo"
 arg_start:    .asciz "start"
 arg_diag:     .asciz "diagnostics"
 arg_scan:     .asciz "scan"
+arg_check:    .asciz "check"
 arg_poll:     .asciz "poll"
 arg_inject:   .asciz "inject"
 arg_core:     .asciz "core"
@@ -1890,6 +2052,20 @@ msg_tp_xy:     .asciz "touch: xy="
 msg_harness_ok:.asciz "harness: diagnostics\r\n"
 msg_tp_none:   .asciz "touch: none\r\n"
 msg_i2c_usage: .asciz "usage: i2c scan [<bus 0-4>]\r\n"
+msg_bat_mv:      .asciz "battery: mv="
+msg_bat_pct:     .asciz " pct="
+msg_bat_state:   .asciz " state="
+msg_bat_fault:   .asciz "battery: fault=0x"
+msg_bat_unknown: .asciz "battery: mv=unknown"
+msg_bat_absent:  .asciz "battery: charger absent on I2C2 0x6b\r\n"
+msg_bat_ok:      .asciz "battery: ok\r\n"
+msg_bat_low:     .asciz "battery: low pct="
+msg_bat_err:     .asciz "battery: error=0x"
+msg_bat_usage:   .asciz "usage: battery | battery check | battery inject <mv> <status>\r\n"
+st_noinput:      .asciz "no-input"
+st_charging:     .asciz "charging"
+st_full:         .asciz "full"
+st_discharging:  .asciz "discharging"
 msg_comma:     .asciz ","
 msg_stor_qemu: .asciz "storage: MT6795 MSDC0 only (QEMU virt)\r\n"
 msg_mmc_err:   .asciz "mmc: init err=0x"

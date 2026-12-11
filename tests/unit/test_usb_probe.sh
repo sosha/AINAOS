@@ -1,4 +1,4 @@
-﻿#!/bin/bash
+#!/bin/bash
 # Unit test: USB MUSB Phase 1 read-only probe spike (#58).
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
