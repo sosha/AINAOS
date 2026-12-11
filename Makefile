@@ -165,7 +165,7 @@ ifeq ($(MMC_STAGE_NOTES),1)
     AARCH64_FLAGS += -DMMC_STAGE_NOTES
 endif
 
-.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest faultelf coreelf soakelf scheddemo shellpoll kernshell irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
+.PHONY: all build qemu bootimg stage2 test size check check-no-c check-no-blobs clean help selftest resetself faultelf coreelf soakelf scheddemo shellpoll kernshell irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -279,6 +279,26 @@ $(KSHELL_ELF): $(PAYLOAD_SRCS) $(LDS) $(KSHELL_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(KSHELL_SYMTAB)
 
 kernshell: $(KSHELL_ELF)
+
+# Reset fallback test image (#48): full payload + hal/reset_hal.S with
+# -DRESET_HAL_TEST (fake TOPRGU register file). Used by
+# tests/unit/test_reset.sh to force the shell `reboot --fallback`
+# path without EL3.
+RESET_ELF     := $(BUILD)/ainaos.$(PLATFORM).resetself.elf
+RESET_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).resetself.nosym.elf
+RESET_SYMTAB := $(BUILD)/symtab.$(PLATFORM).resetself.S
+
+$(RESET_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DRESET_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(RESET_SYMTAB): $(RESET_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(RESET_NOSYM) --out $@
+
+$(RESET_ELF): $(PAYLOAD_SRCS) $(LDS) $(RESET_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DRESET_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(RESET_SYMTAB)
+
+resetself: $(RESET_ELF)
 
 # Unknown/spurious IRQ self-test image (issue #22).
 $(IRQ_NOSYM): $(PAYLOAD_SRCS) $(LDS)
