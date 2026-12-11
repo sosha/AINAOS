@@ -130,15 +130,24 @@ stays 1-bit throughout, `BUSWIDTH=0`, PIO only, no DMA).
   issuing, writes SDC_ARG then SDC_CMD, and polls `MSDC_INT`
   CMDRDY/RSPCRCERR/CMDTMO (write-back clearing the observed command
   bits only, so data-phase latches survive for the PIO loop).
+- Reads and writes are bounded to the parsed card capacity (#30): when
+  `g_mmc_capacity_blocks` is non-zero, a request whose `lba` or
+  `lba+count` reaches past it fails with `-ERANGE` before any command
+  is issued. An unparsed capacity (0) disables the check rather than
+  blocking every transfer on a bad CSD.
+- The negotiated transfer mode is recorded in `g_mmc_bus_width` (data
+  lines) and `g_mmc_clock_hz` (bus clock) by `mmc_init`, so a log can
+  distinguish the current 1-bit legacy SDR at 25 MHz from a future
+  4/8-bit setup without re-deriving it from the init stages.
 
 ## Public API
 
 | Function | Signature | Description |
 |---|---|---|
-| `mmc_init()` | `x0 = 0 ok, <0 error` | Full initialization, stores CID/CSD/capacity/RCA |
-| `mmc_read_block(lba, buf, count)` | `x0 = blocks read, <0 error` | PIO read, CMD17 (count=1) / CMD18+CMD12 (multi), with retries |
-| `mmc_write_block(lba, buf, count)` | `x0 = blocks written, <0 error` | PIO write, CMD24 / CMD25+CMD12, with retries |
-| `mmc_print_info()` | — | Dumps CID, CSD, capacity, last error and retry count via UART |
+| `mmc_init()` | `x0 = 0 ok, <0 error` | Full initialization, stores CID/CSD/capacity/RCA and the bus width/clock |
+| `mmc_read_block(lba, buf, count)` | `x0 = blocks read, <0 error` | PIO read, CMD17 (count=1) / CMD18+CMD12 (multi), with retries; `-ERANGE` past capacity |
+| `mmc_write_block(lba, buf, count)` | `x0 = blocks written, <0 error` | PIO write, CMD24 / CMD25+CMD12, with retries; `-ERANGE` past capacity |
+| `mmc_print_info()` | — | Dumps CID, CSD, capacity, bus width/clock, last error and retry count via UART |
 
 `mmc_read_block_once` / `mmc_write_block_once` are the single-attempt
 cores; the public functions wrap them with the retry policy below.
@@ -155,6 +164,7 @@ the wait helpers no longer return generic -1/-2, and the old ad-hoc
 | `-ETIMEDOUT` (-110) | command/data timeout (CMDTMO/DATTMO), poll expiry, busy never cleared | transient |
 | `-ENODEV` (-19) | driver not initialised | permanent |
 | `-EINVAL` (-22) | `count == 0` | permanent |
+| `-ERANGE` (-34) | `lba`/`lba+count` past the parsed card capacity (#30) | permanent |
 | `-EIO` (-5) | card set R1 error bits 31..19 (except COM_CRC_ERROR bit 23) | permanent |
 
 Transient errors are retried up to **3 attempts total**. Between
@@ -208,10 +218,15 @@ semantics: MSDC_CFG reads back CKSTB set with RST self-cleared,
 MSDC_PS reads DAT0/CMD idle high, MSDC_FIFOCS reports a full RX FIFO
 and empty TX FIFO (both empty in timeout mode), SDC_STS always reads
 not-busy, and an SDC_CMD write (opcode decoded from bits[5:0], no ACT
-bit) latches the scripted MSDC_INT event bits. `mmc_fault_selftest()`
-asserts attempt counts, retry counts and classified return codes for
-CRC-then-ok, CRC-exhausted, timeout, R1-permanent, multi-block and
-write cases.
+bit) latches the scripted MSDC_INT event bits. Data commands also
+capture SDC_ARG/SDC_BLK_NUM into a 1 MiB RAM-backed fake card, and
+`MSDC_TXDATA`/`MSDC_RXDATA` store/serve words against it, so a write
+can be read back byte for byte. `mmc_fault_selftest()` asserts attempt
+counts, retry counts and classified return codes for CRC-then-ok,
+CRC-exhausted, timeout, R1-permanent, multi-block and write cases, plus
+the #30 cases: an out-of-range write is refused with `-ERANGE` and
+issues **no** command, and a 1 MiB (2048-block) CMD25 → CMD18
+round-trip returns identical data with exactly those two data commands.
 
 On hardware (MT6795): verified 2026-12-10/11. With the divider clamp
 fixed (Clocking above), `mmc_init` completes on the BLU Pure XL:
@@ -230,6 +245,8 @@ when the expdb partition is dumped read-only via TWRP (`dd` p13 →
 - #32: stage 1/2 split with CRC (done)
 - #34: AINA-FS on eMMC (in progress; unblocked on hardware by #108)
 - #108: on-device reflash + expdb two-boot verification (done 2026-12-11, see Testing)
+- #29: audit defects fixed upstream (#103/#108); no remaining code change
+- #30: 1 MiB round-trip, capacity-bound refusal and recorded bus width/clock (QEMU; done)
 
 ## Device evidence - MMC hang bisect (#105, #137)
 

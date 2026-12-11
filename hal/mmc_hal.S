@@ -168,6 +168,7 @@
 .equ ETIMEDOUT,  -110
 .equ ENODEV,     -19
 .equ EINVAL,     -22
+.equ ERANGE,     -34              // request past the card capacity (#30)
 
 // Retry policy (#103): up to 3 attempts total per transfer; between
 // attempts mmc_transfer_recover() runs, then udelay(1 ms << (attempt-1)),
@@ -233,6 +234,17 @@ g_mmc_block_size:
 .global g_mmc_capacity_blocks
 g_mmc_capacity_blocks:
     .zero 8
+
+// Transfer-mode observability (#30): what the bus actually came up as,
+// so a log can distinguish "1-bit/25 MHz" from a future 4/8-bit setup
+// without re-deriving it from the init stages.
+.global g_mmc_bus_width
+g_mmc_bus_width:
+    .zero 8                        // data lines: 1, 4 or 8
+
+.global g_mmc_clock_hz
+g_mmc_clock_hz:
+    .zero 8                        // bus clock in Hz after mmc_init
 
 .global g_mmc_csd
 g_mmc_csd:
@@ -322,6 +334,30 @@ g_mmc_fake_stop_count:
     .global g_mmc_fake_rx_word
 g_mmc_fake_rx_word:
     .zero 8
+// RAM-backed fake card for the #30 round-trip case: 2048 blocks of
+// 1 MiB total. Data commands capture SDC_ARG/SDC_BLK_NUM into
+// lba/size and reset ptr; TXDATA stores words, RXDATA returns them.
+.global g_mmc_fake_store
+g_mmc_fake_store:
+    .skip (1 << 20)
+.global g_mmc_fake_lba
+g_mmc_fake_lba:
+    .zero 8
+.global g_mmc_fake_size
+g_mmc_fake_size:
+    .zero 8
+.global g_mmc_fake_ptr
+g_mmc_fake_ptr:
+    .zero 8
+.global g_mmc_fake_data_cmd
+g_mmc_fake_data_cmd:
+    .zero 8
+.global g_mmc_test_wbuf
+g_mmc_test_wbuf:
+    .skip (1 << 20)
+.global g_mmc_test_rbuf
+g_mmc_test_rbuf:
+    .skip (1 << 20)
     .section .text
 .align 4
 
@@ -364,7 +400,23 @@ fake_rd_fifocs:
     ldr x1, [x1]
     cmp x1, #2                     // timeout mode: FIFOs stay empty
     b.eq fake_rd_zero
-    movz w0, #128                  // RXCNT=128 (full), TXCNT=0 (empty)
+    // Active data transfer: report the remaining bytes (capped at the
+    // 128 B FIFO) so the PIO loop drains exactly one request.
+    adrp x1, g_mmc_fake_size
+    add x1, x1, :lo12:g_mmc_fake_size
+    ldr x1, [x1]
+    cbz x1, fake_rd_fifocs_full
+    adrp x2, g_mmc_fake_ptr
+    add x2, x2, :lo12:g_mmc_fake_ptr
+    ldr x2, [x2]
+    sub x1, x1, x2                 // bytes still queued
+    mov x3, #128
+    cmp x1, x3
+    csel x1, x1, x3, ls
+    mov w0, w1                     // RXCNT, TXCNT=0
+    ret
+fake_rd_fifocs_full:
+    movz w0, #128                  // idle: RXCNT=128 (full), TXCNT=0
     ret
 fake_rd_zero:
     mov x0, #0
@@ -375,6 +427,29 @@ fake_rd_sts:
     ldr x0, [x1]
     ret
 fake_rd_rx:
+    // Active transfer: serve the next word from the fake card so a
+    // write/read round-trip can be compared byte for byte (#30).
+    adrp x1, g_mmc_fake_size
+    add x1, x1, :lo12:g_mmc_fake_size
+    ldr x1, [x1]
+    cbz x1, fake_rd_rx_inc
+    adrp x2, g_mmc_fake_ptr
+    add x2, x2, :lo12:g_mmc_fake_ptr
+    ldr x3, [x2]
+    cmp x3, x1
+    b.hs fake_rd_zero              // past the request: nothing left
+    adrp x4, g_mmc_fake_lba
+    add x4, x4, :lo12:g_mmc_fake_lba
+    ldr x4, [x4]
+    lsl x4, x4, #9                 // lba * 512
+    adrp x5, g_mmc_fake_store
+    add x5, x5, :lo12:g_mmc_fake_store
+    add x5, x5, x4
+    ldr w0, [x5, x3]
+    add x3, x3, #4
+    str x3, [x2]
+    ret
+fake_rd_rx_inc:
     adrp x1, g_mmc_fake_rx_word
     add x1, x1, :lo12:g_mmc_fake_rx_word
     ldr x0, [x1]
@@ -397,8 +472,8 @@ mmc_reg_write:
     b.eq fake_wr_ret
     cmp x0, #0x0C                  // MSDC_INT (W1C)
     b.eq fake_wr_clear
-    cmp x0, #0x18                  // MSDC_TXDATA: discard
-    b.eq fake_wr_ret
+    cmp x0, #0x18                  // MSDC_TXDATA: store into fake card
+    b.eq fake_wr_tx
     cmp x0, #0x1C                  // MSDC_RXDATA: discard
     b.eq fake_wr_ret
     adrp x2, g_mmc_fake_regs
@@ -406,6 +481,28 @@ mmc_reg_write:
     lsr x3, x0, #2
     str w1, [x2, x3, lsl #2]
 fake_wr_ret:
+    ret
+fake_wr_tx:
+    // MSDC_TXDATA write: next word of the current fake-card request.
+    adrp x2, g_mmc_fake_size
+    add x2, x2, :lo12:g_mmc_fake_size
+    ldr x2, [x2]
+    cbz x2, fake_wr_ret              // no active request
+    adrp x3, g_mmc_fake_ptr
+    add x3, x3, :lo12:g_mmc_fake_ptr
+    ldr x4, [x3]
+    cmp x4, x2
+    b.hs fake_wr_ret                 // past the end: drop
+    adrp x5, g_mmc_fake_lba
+    add x5, x5, :lo12:g_mmc_fake_lba
+    ldr x5, [x5]
+    lsl x5, x5, #9                   // lba * 512
+    adrp x6, g_mmc_fake_store
+    add x6, x6, :lo12:g_mmc_fake_store
+    add x6, x6, x5
+    str w1, [x6, x4]
+    add x4, x4, #4
+    str x4, [x3]
     ret
 fake_wr_clear:                     // g_fake_sts &= ~w1 (latched W1C events)
     adrp x2, g_mmc_fake_sts
@@ -457,6 +554,25 @@ fake_wr_stop:
     b fake_wr_set_sts
 fake_wr_data_cmd:
     // x2 still holds the cmd index (17/18 read, 24/25 write).
+    // Capture the request window from SDC_ARG (0x38) and SDC_BLK_NUM
+    // (0x50) so the fake card can serve a real round-trip (#30).
+    adrp x5, g_mmc_fake_regs
+    add x5, x5, :lo12:g_mmc_fake_regs
+    ldr w6, [x5, #0x38]              // lba
+    adrp x7, g_mmc_fake_lba
+    add x7, x7, :lo12:g_mmc_fake_lba
+    str x6, [x7]
+    ldr w6, [x5, #0x50]              // block count
+    lsl x6, x6, #9                   // count * 512
+    adrp x7, g_mmc_fake_size
+    add x7, x7, :lo12:g_mmc_fake_size
+    str x6, [x7]
+    adrp x7, g_mmc_fake_ptr
+    add x7, x7, :lo12:g_mmc_fake_ptr
+    str xzr, [x7]
+    adrp x7, g_mmc_fake_data_cmd
+    add x7, x7, :lo12:g_mmc_fake_data_cmd
+    str x2, [x7]
     adrp x4, g_mmc_fake_cmd_count
     add x4, x4, :lo12:g_mmc_fake_cmd_count
     ldr x3, [x4]
@@ -1696,6 +1812,18 @@ mmc_init:
     bl mmc_clock_set_div
     cbnz x0, init_fail
 
+    // Record the negotiated transfer mode (#30): 1-bit legacy SDR at
+    // 25 MHz. A future 4/8-bit upgrade updates these two words.
+    adrp x9, g_mmc_bus_width
+    add x9, x9, :lo12:g_mmc_bus_width
+    mov x10, #1
+    str x10, [x9]
+    adrp x9, g_mmc_clock_hz
+    add x9, x9, :lo12:g_mmc_clock_hz
+    movz x10, #0x7840
+    movk x10, #0x017D, lsl #16       // 25000000
+    str x10, [x9]
+
     MMC_SET_STAGE 8
     // CMD16: SET_BLOCKLEN (512)
     mov x0, #CMD16
@@ -1785,6 +1913,20 @@ mmc_read_block_once:
 
     // Check count
     cbz x21, read_fail_count
+
+    // Refuse a request past the card capacity when it is known (#30).
+    // An unparsed capacity (0) disables the check rather than blocking
+    // every transfer on a bad CSD.
+    adrp x22, g_mmc_capacity_blocks
+    add x22, x22, :lo12:g_mmc_capacity_blocks
+    ldr x23, [x22]
+    cbz x23, read_range_ok
+    cmp x19, x23
+    b.hs read_fail_range
+    sub x9, x23, x19                 // blocks left from lba
+    cmp x21, x9
+    b.hi read_fail_range
+read_range_ok:
 
     // #108: SDC_BLK_NUM is programmed BEFORE the data command
     // (vendor sets the block count ahead of CMD17/18/24/25; the
@@ -1901,6 +2043,9 @@ read_fail_init:
 read_fail_count:
     mov x0, #EINVAL                  // permanent: count == 0 (#103)
     b read_done
+read_fail_range:
+    mov x0, #ERANGE                  // permanent: request past capacity (#30)
+    b read_done
 
 .size mmc_read_block_once, . - mmc_read_block_once
 
@@ -2009,6 +2154,20 @@ mmc_write_block_once:
 
     // Check count
     cbz x21, write_fail_count
+
+    // Refuse a write past the card capacity when known (#30): the
+    // driver only ever writes the explicit lba/count window, and an
+    // out-of-range request must fail before any command is issued.
+    adrp x22, g_mmc_capacity_blocks
+    add x22, x22, :lo12:g_mmc_capacity_blocks
+    ldr x23, [x22]
+    cbz x23, write_range_ok
+    cmp x19, x23
+    b.hs write_fail_range
+    sub x9, x23, x19
+    cmp x21, x9
+    b.hi write_fail_range
+write_range_ok:
 
     // #108: SDC_BLK_NUM before the data command (see read path).
     mov x0, #0x50                    // SDC_BLK_NUM
@@ -2121,6 +2280,9 @@ write_fail_init:
     b write_done
 write_fail_count:
     mov x0, #EINVAL                  // permanent: count == 0 (#103)
+    b write_done
+write_fail_range:
+    mov x0, #ERANGE                  // permanent: request past capacity (#30)
     b write_done
 
 .size mmc_write_block_once, . - mmc_write_block_once
@@ -2346,6 +2508,22 @@ mmc_print_info:
     adr x0, msg_mb
     bl uart_puts
 
+    // #30 transfer mode: bus width and bus clock (recorded in mmc_init)
+    adr x0, msg_bus
+    bl uart_puts
+    adrp x19, g_mmc_bus_width
+    add x19, x19, :lo12:g_mmc_bus_width
+    ldr x0, [x19]
+    bl uart_putdec
+    adr x0, msg_bus_bits
+    bl uart_puts
+    adrp x19, g_mmc_clock_hz
+    add x19, x19, :lo12:g_mmc_clock_hz
+    ldr x0, [x19]
+    bl uart_putdec
+    adr x0, msg_hz
+    bl uart_puts
+
     // #103 recovery observability: last classified error + retries
     adrp x19, g_mmc_last_error
     add x19, x19, :lo12:g_mmc_last_error
@@ -2443,6 +2621,11 @@ mmc_fault_selftest:
     adrp x9, g_mmc_block_size
     add x9, x9, :lo12:g_mmc_block_size
     mov x10, #MMC_BLOCK_SIZE
+    str x10, [x9]
+    // Known capacity for the #30 bounds check (8192 blocks = 4 MiB).
+    adrp x9, g_mmc_capacity_blocks
+    add x9, x9, :lo12:g_mmc_capacity_blocks
+    mov x10, #8192
     str x10, [x9]
 
     // ---- case 1: CRC twice then ok (read) ----
@@ -2670,6 +2853,83 @@ cs8_restore:
     mov x10, #1
     str x10, [x9]
 
+    // ---- case 9: out-of-range write refused, no command issued ----
+    mov x0, #0
+    mov x1, #0
+    bl mmc_fake_reset
+    mov x0, #8189                    // capacity 8192: 8189+4 overruns
+    mov x1, x21
+    mov x2, #4
+    bl mmc_write_block
+    cmp x0, #ERANGE
+    b.ne cs9_bad
+    adrp x9, g_mmc_fake_cmd_count
+    add x9, x9, :lo12:g_mmc_fake_cmd_count
+    ldr x9, [x9]
+    cbnz x9, cs9_bad
+    adr x0, msg_cs9_ok
+    bl uart_puts
+    b cs9_done
+cs9_bad:
+    adr x0, msg_cs9_bad
+    bl uart_puts
+    add x19, x19, #1
+cs9_done:
+
+    // ---- case 10: 1 MiB multi-block write -> read round-trip (#30) ----
+    mov x0, #0
+    mov x1, #0
+    bl mmc_fake_reset
+    // Pattern: byte i = i & 0xFF, so any dropped/swapped word shows.
+    adrp x9, g_mmc_test_wbuf
+    add x9, x9, :lo12:g_mmc_test_wbuf
+    mov x10, #0
+1:  strb w10, [x9, x10]
+    add x10, x10, #1
+    mov x11, #(1 << 20)
+    cmp x10, x11
+    b.ne 1b
+    mov x0, #0                       // lba 0
+    adrp x1, g_mmc_test_wbuf
+    add x1, x1, :lo12:g_mmc_test_wbuf
+    mov x2, #2048                    // 1 MiB
+    bl mmc_write_block
+    cmp x0, #2048
+    b.ne cs10_bad
+    mov x0, #0
+    adrp x1, g_mmc_test_rbuf
+    add x1, x1, :lo12:g_mmc_test_rbuf
+    mov x2, #2048
+    bl mmc_read_block
+    cmp x0, #2048
+    b.ne cs10_bad
+    adrp x9, g_mmc_test_wbuf
+    add x9, x9, :lo12:g_mmc_test_wbuf
+    adrp x10, g_mmc_test_rbuf
+    add x10, x10, :lo12:g_mmc_test_rbuf
+    mov x11, #0
+2:  ldrb w12, [x9, x11]
+    ldrb w13, [x10, x11]
+    cmp w12, w13
+    b.ne cs10_bad
+    add x11, x11, #1
+    mov x14, #(1 << 20)
+    cmp x11, x14
+    b.ne 2b
+    adrp x9, g_mmc_fake_cmd_count
+    add x9, x9, :lo12:g_mmc_fake_cmd_count
+    ldr x9, [x9]
+    cmp x9, #2                       // one CMD25 + one CMD18
+    b.ne cs10_bad
+    adr x0, msg_cs10_ok
+    bl uart_puts
+    b cs10_done
+cs10_bad:
+    adr x0, msg_cs10_bad
+    bl uart_puts
+    add x19, x19, #1
+cs10_done:
+
     cmp x19, #0
     b.ne cs_fail
     adr x0, msg_mmcst_pass
@@ -2703,6 +2963,10 @@ msg_cs7_ok:  .asciz "MMC-SELFTEST: case7 cmd-crc-exhausted ok\r\n"
 msg_cs7_bad: .asciz "MMC-SELFTEST: case7 FAIL\r\n"
 msg_cs8_ok:  .asciz "MMC-SELFTEST: case8 bad-args-permanent ok\r\n"
 msg_cs8_bad: .asciz "MMC-SELFTEST: case8 FAIL\r\n"
+msg_cs9_ok:  .asciz "MMC-SELFTEST: case9 range-refused ok\r\n"
+msg_cs9_bad: .asciz "MMC-SELFTEST: case9 FAIL\r\n"
+msg_cs10_ok: .asciz "MMC-SELFTEST: case10 1MiB-round-trip ok\r\n"
+msg_cs10_bad: .asciz "MMC-SELFTEST: case10 FAIL\r\n"
 msg_mmcst_pass: .asciz "MMC-SELFTEST: PASS\r\n"
 msg_mmcst_fail: .asciz "MMC-SELFTEST: FAIL\r\n"
 #endif // MMC_SELFTEST
@@ -2722,6 +2986,12 @@ msg_cap_mb:
     .asciz "MMC: capacity = "
 msg_mb:
     .asciz " MB\r\n"
+msg_bus:
+    .asciz "MMC: bus = "
+msg_bus_bits:
+    .asciz "-bit, clock = "
+msg_hz:
+    .asciz " Hz\r\n"
 msg_last_err:
     .asciz "MMC: last_error = "
 msg_retries:

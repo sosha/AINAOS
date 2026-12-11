@@ -1,5 +1,7 @@
 #!/bin/bash
-# Unit test: MMC error recovery / retry classification (#103).
+# Unit test: MMC error recovery / retry classification (#103) and the
+# #29/#30 hardening: known-capacity range refusal and a 1 MiB
+# multi-block write -> read round-trip through the RAM-backed fake card.
 #
 # Builds the fault-injection image (make mmcselfelf): the real MSDC0
 # driver linked with -DMMC_SELFTEST, where mmc_reg_read/mmc_reg_write
@@ -42,6 +44,8 @@ for pat in \
     "case6 write-crc-retry ok" \
     "case7 cmd-crc-exhausted ok" \
     "case8 bad-args-permanent ok" \
+    "case9 range-refused ok" \
+    "case10 1MiB-round-trip ok" \
     "MMC-SELFTEST: PASS"
 do
     if grep -qF "$pat" "$log"; then
@@ -64,7 +68,7 @@ fi
 make --no-print-directory PLATFORM=mt6795 build >/dev/null
 for sym in mmc_read_block_once mmc_write_block_once mmc_transfer_recover \
            mmc_error_is_transient mmc_retry_delay_us mmc_clear_status \
-           g_mmc_last_error g_mmc_retry_count; do
+           g_mmc_last_error g_mmc_retry_count g_mmc_bus_width g_mmc_clock_hz; do
     if aarch64-linux-gnu-nm build/ainaos.mt6795.elf | grep -qE " $sym$"; then
         echo "  ok: mt6795 image has $sym"
     else
