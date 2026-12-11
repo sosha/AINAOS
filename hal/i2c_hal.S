@@ -714,7 +714,247 @@ probe_err_save:
     adr x0, msg_tp_crlf
     bl uart_puts
 probe_done:
+    bl touch_pdt_dump                  // #45: PDT layout to UART + FB console
     add sp, sp, #48
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// ---- PDT discovery dump (#45) -------------------------------------------
+// Line-builder state (callee-saved, preserved across uart_puts/fb_console_putc
+// and i2c2_write_read): x24 = append cursor, x25 = line base, w26 = col count.
+// Frame: buf[64] @sp+0, entry[3] @sp+64, wr2 @sp+68; sub sp,#80.
+pdt_emit:
+    strb wzr, [x24]       // null-terminate line at x24
+    stp x30, xzr, [sp, #-16]!   // save LR: uart_puts clobbers x30 (ret must
+                                // reach our caller, not the post-bl site)
+    mov x0, x25
+    bl uart_puts
+    ldp x30, xzr, [sp], #16
+    mov x24, x25
+    mov w26, wzr
+    ret
+
+pdt_chr:                    // w0 = ch
+    strb w0, [x24]
+    add x24, x24, #1
+    add w26, w26, #1
+    ret
+
+pdt_hex:                    // w0 = byte -> 2 hex chars
+    mov w12, w0
+    adr x9, hex_digits
+    lsr w11, w12, #4
+    and w11, w11, #0xF
+    ldrb w11, [x9, x11]
+    strb w11, [x24]
+    and w12, w12, #0xF
+    ldrb w12, [x9, x12]
+    strb w12, [x24, #1]
+    add x24, x24, #2
+    add w26, w26, #2
+    ret
+
+pdt_str:                    // x0 = cstr
+1:  ldrb w1, [x0]
+    cbz w1, 2f
+    strb w1, [x24]
+    add x24, x24, #1
+    add w26, w26, #1
+    add x0, x0, #1
+    b 1b
+2:  ret
+
+// pdt_dumpq(x0 = tag, w1 = query base or 0xFF): print "TAG: b0 b1 .. b7".
+pdt_dumpq:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x27, x28, [sp, #-16]!
+    mov x27, x0
+    mov w28, w1
+    sub sp, sp, #16                     // qbuf @sp+0 (8), wr @sp+8
+    cmp w28, #0xFF
+    b.eq dq_none
+    strb w28, [sp, #8]
+    mov w0, #SYN_I2C_ADDR
+    add x1, sp, #8
+    mov w2, #1
+    add x3, sp, #0
+    mov w4, #8
+    bl i2c2_write_read
+    cbnz x0, dq_err
+    mov x0, x27
+    bl pdt_str
+    mov w28, wzr
+dq_loop:
+    mov w0, #' '
+    bl pdt_chr
+    ldrb w0, [sp, x28]
+    bl pdt_hex
+    add x28, x28, #1
+    cmp x28, #8
+    b.lo dq_loop
+    adr x0, msg_tp_crlf
+    bl pdt_str
+    bl pdt_emit
+    b dq_ret
+dq_none:
+    mov x0, x27
+    bl pdt_str
+    adr x0, msg_pdt_none
+    bl pdt_str
+    b dq_fin
+dq_err:
+    mov x0, x27
+    bl pdt_str
+    adr x0, msg_pdt_qerr
+    bl pdt_str
+dq_fin:
+    adr x0, msg_tp_crlf
+    bl pdt_str
+    bl pdt_emit
+dq_ret:
+    add sp, sp, #16
+    ldp x27, x28, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// touch_pdt_dump() -- walk the RMI4 Page Description Table on DSX
+// I2C2/0x20 (page 0, entries from 0xE9 descending, 3 bytes each:
+// [func][data_base][query_base], 0x00 func terminates), printing a
+// compact entry list + F01/F11/F12 query bytes to UART and the FB
+// console ring (#45 hardware discovery; QEMU mock reads 0 -> n=0).
+// x19=cursor x20=count w21=F01q w22=F11q w23=F12q (0xFF = absent).
+.global touch_pdt_dump
+.type touch_pdt_dump, @function
+touch_pdt_dump:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, xzr, [sp, #-16]!
+    sub sp, sp, #80
+    mov w19, #0xE9
+    mov w20, wzr
+    mov w21, #0xFF
+    mov w22, #0xFF
+    mov w23, #0xFF
+    mov x25, sp
+    mov x24, sp
+    mov w26, wzr
+
+    mov w9, #0xFF                       // select RMI4 page 0
+    strb w9, [sp, #68]
+    mov w9, wzr
+    strb w9, [sp, #69]
+    mov w0, #SYN_I2C_ADDR
+    add x1, sp, #68
+    mov w2, #2
+    mov x3, #0
+    mov w4, #0
+    bl i2c2_write_read
+    cbnz x0, pdt_err
+
+    adr x0, msg_pdt_hdr
+    bl pdt_str
+    adr x0, msg_tp_crlf
+    bl pdt_str
+    bl pdt_emit
+
+pdt_loop:
+    cmp w20, #40
+    b.hs pdt_done
+    cmp w19, #0x15
+    b.lo pdt_done
+    strb w19, [sp, #68]
+    mov w0, #SYN_I2C_ADDR
+    add x1, sp, #68
+    mov w2, #1
+    add x3, sp, #64
+    mov w4, #3
+    bl i2c2_write_read
+    cbnz x0, pdt_err
+    ldrb w10, [sp, #64]                 // func
+    cbz w10, pdt_done
+    cmp w10, #1
+    b.ne 1f
+    ldrb w21, [sp, #66]
+    b 9f
+1:  cmp w10, #0x11
+    b.ne 2f
+    ldrb w22, [sp, #66]
+    b 9f
+2:  cmp w10, #0x12
+    b.ne 9f
+    ldrb w23, [sp, #66]
+9:
+    add w9, w26, #13
+    cmp w9, #50
+    b.ls 1f
+    bl pdt_emit
+1:
+    mov w0, #'F'
+    bl pdt_chr
+    ldrb w0, [sp, #64]
+    bl pdt_hex
+    mov w0, #' '
+    bl pdt_chr
+    mov w0, #'d'
+    bl pdt_chr
+    ldrb w0, [sp, #65]
+    bl pdt_hex
+    mov w0, #' '
+    bl pdt_chr
+    mov w0, #'q'
+    bl pdt_chr
+    ldrb w0, [sp, #66]
+    bl pdt_hex
+    mov w0, #' '
+    bl pdt_chr
+    add w20, w20, #1
+    sub w19, w19, #3
+    b pdt_loop
+
+pdt_done:
+    cmp w26, #0
+    b.eq 1f
+    bl pdt_emit
+1:
+    adr x0, msg_pdt_end
+    bl pdt_str
+    mov w0, w20
+    bl pdt_hex
+    adr x0, msg_tp_crlf
+    bl pdt_str
+    bl pdt_emit
+    b pdt_queries
+pdt_err:
+    cmp w26, #0
+    b.eq 1f
+    bl pdt_emit
+1:
+    adr x0, msg_pdt_err
+    bl pdt_str
+    adr x0, msg_tp_crlf
+    bl pdt_str
+    bl pdt_emit
+pdt_queries:
+    adr x0, msg_q01
+    mov w1, w21
+    bl pdt_dumpq
+    adr x0, msg_q11
+    mov w1, w22
+    bl pdt_dumpq
+    adr x0, msg_q12
+    mov w1, w23
+    bl pdt_dumpq
+    add sp, sp, #80
+    ldp x27, xzr, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
@@ -750,3 +990,11 @@ msg_i2c_scan_hdr: .asciz "i2c scan bus="
 msg_i2c_scan_dev: .asciz "i2c"
 msg_i2c_scan_addr: .asciz " addr=0x"
 msg_crlf_i2c:     .asciz "\r\n"
+msg_pdt_hdr: .asciz "DSX PDT:"
+msg_pdt_end: .asciz "PDTend n="
+msg_pdt_err: .asciz "PDT I2CERR"
+msg_pdt_none: .asciz " --"
+msg_pdt_qerr: .asciz " ERR"
+msg_q01: .asciz "F01Q:"
+msg_q11: .asciz "F11Q:"
+msg_q12: .asciz "F12Q:"
