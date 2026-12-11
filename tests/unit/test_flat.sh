@@ -17,6 +17,8 @@ cd "$root"
 
 # Kill orphan QEMU instances from an interrupted earlier run. The bracket
 # trick keeps pkill from matching its own command line.
+# Serialize QEMU across parallel agent sessions (prevents cross-session pkill).
+if command -v flock >/dev/null 2>&1; then exec 200>/tmp/ainaos-qemu.lock; flock 200; fi
 pkill -f "[q]emu-system-aarch64" 2>/dev/null || true
 
 echo "== test_flat =="
@@ -53,7 +55,7 @@ fi
 
 set +e
 timeout 6 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M -nographic \
-    -nic none -kernel build/ainaos.qemu.exec.elf </dev/null >"$log" 2>&1
+    -nic none -kernel build/ainaos.qemu.exec.elf </dev/null >"$log" 2>&1 200>&-
 set -e
 
 expect() {

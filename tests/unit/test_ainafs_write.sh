@@ -17,6 +17,8 @@ cd "$root"
 
 # Kill orphan QEMU instances from an interrupted earlier run. The bracket
 # trick keeps pkill from matching its own command line.
+# Serialize QEMU across parallel agent sessions (prevents cross-session pkill).
+if command -v flock >/dev/null 2>&1; then exec 200>/tmp/ainaos-qemu.lock; flock 200; fi
 pkill -f "[q]emu-system-aarch64" 2>/dev/null || true
 
 echo "== test_ainafs_write =="
@@ -37,7 +39,7 @@ log="$tmp/afsself.log"
 timeout 30 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
     -device "loader,file=$tmp/fs.img,addr=0x46000000" \
     -nographic -nic none -kernel build/ainaos.afsself.elf \
-    </dev/null >"$log" 2>&1 || true
+    </dev/null >"$log" 2>&1 || true 200>&-
 
 for pat in \
     "case0 mount ok" \
