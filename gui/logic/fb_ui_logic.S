@@ -1263,19 +1263,108 @@ fb_ui_render:
     LOAD_U32 w3, COL_MUTED
     bl gui_fb_draw_icon
 
+    // WP7 pivot header (#125 tranche 3): pivot titles select the drawer
+    // (0=CORE grid, 1=CAPTURE, 2=TOOLS, 3=SYSTEM). Active title is PAPER
+    // with its accent underline; inactive titles are MUTED. Band y 92..252;
+    // the tile grid starts at y=252. Ranges mirror tap_home's pivot test.
+    adrp x9, g_ui_drawer
+    add x9, x9, :lo12:g_ui_drawer
+    ldr w19, [x9]                    // active drawer id (callee-saved)
+    // CORE @x=10 w=192, accent orange
+    mov x0, #10
+    mov x1, #150
+    adr x2, ui_piv_core
+    LOAD_U32 w12, COL_PAPER
+    LOAD_U32 w13, COL_MUTED
+    cmp w19, #0
+    csel w3, w12, w13, eq
+    mov w4, #0
+    mov w5, #6
+    bl gui_fb_draw_text
+    cmp w19, #0
+    b.ne 1f
+    mov x0, #10
+    mov x1, #214
+    mov x2, #192
+    mov x3, #6
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+1:
+    // CAPTURE @x=250 w=336, accent lilac
+    mov x0, #250
+    mov x1, #150
+    adr x2, ui_piv_cap
+    LOAD_U32 w12, COL_PAPER
+    LOAD_U32 w13, COL_MUTED
+    cmp w19, #1
+    csel w3, w12, w13, eq
+    mov w4, #0
+    mov w5, #6
+    bl gui_fb_draw_text
+    cmp w19, #1
+    b.ne 1f
+    mov x0, #250
+    mov x1, #214
+    mov x2, #336
+    mov x3, #6
+    LOAD_U32 w4, COL_LILAC
+    bl gui_fb_draw_rect
+1:
+    // TOOLS @x=634 w=240, accent lime
+    mov x0, #634
+    mov x1, #150
+    adr x2, ui_piv_tools
+    LOAD_U32 w12, COL_PAPER
+    LOAD_U32 w13, COL_MUTED
+    cmp w19, #2
+    csel w3, w12, w13, eq
+    mov w4, #0
+    mov w5, #6
+    bl gui_fb_draw_text
+    cmp w19, #2
+    b.ne 1f
+    mov x0, #634
+    mov x1, #214
+    mov x2, #240
+    mov x3, #6
+    LOAD_U32 w4, COL_LIME
+    bl gui_fb_draw_rect
+1:
+    // SYSTEM @x=922 w=288, accent paper
+    mov x0, #922
+    mov x1, #150
+    adr x2, ui_piv_sys
+    LOAD_U32 w12, COL_PAPER
+    LOAD_U32 w13, COL_MUTED
+    cmp w19, #3
+    csel w3, w12, w13, eq
+    mov w4, #0
+    mov w5, #6
+    bl gui_fb_draw_text
+    cmp w19, #3
+    b.ne 1f
+    mov x0, #922
+    mov x1, #214
+    mov x2, #288
+    mov x3, #6
+    LOAD_U32 w4, COL_PAPER
+    bl gui_fb_draw_rect
+1:
+
     // 3. No hero banner: the start screen is the WP7 tile grid; the brand
     //    lives in the status strip (ui_top_left) and the LK splash.
 
     // 4. WP7 start-screen tile grid -----------------------------------------
-    //    6 columns x 10 rows: 238 px column pitch, 240 px row pitch, 8 px
-    //    gutters, 10 px screen margins (physical 1440x2560). Accent tiles
+    //    6 columns x 10 rows: 238 px column pitch, 224 px row pitch, 8 px
+    //    gutters, 10 px screen margins (physical 1440x2560), grid origin
+    //    y=252 below the pivot header band (#125 tranche 3). Accent tiles
     //    carry the apps; flat #1E1E1E cards carry telemetry (#125/#126).
 
     // Harness live tile (cols 0-3, rows 0-1)
     mov x0, #10
-    mov x1, #100
+    mov x1, #252
     mov x2, #944
-    mov x3, #472
+    mov x3, #440
     LOAD_U32 w4, COL_ORANGE
     bl gui_fb_draw_rect
 
@@ -1289,7 +1378,7 @@ fb_ui_render:
     cbz w9, ui_harness_static
 
     mov x0, #34
-    mov x1, #132
+    mov x1, #281
     adr x2, ui_llm_live
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
@@ -1297,7 +1386,7 @@ fb_ui_render:
     bl gui_fb_draw_text
 
     mov x0, #640
-    mov x1, #132
+    mov x1, #281
     ldr w2, [x24, #0x08]             // shm_tokens_per_s
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
@@ -1305,7 +1394,7 @@ fb_ui_render:
     bl gui_fb_draw_dec
 
     mov x0, #760
-    mov x1, #132
+    mov x1, #281
     adr x2, ui_llm_toks
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
@@ -1313,7 +1402,7 @@ fb_ui_render:
     bl gui_fb_draw_text
 
     mov x0, #34
-    mov x1, #200
+    mov x1, #345
     add x2, x24, #0xC0               // shm_action
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
@@ -1321,7 +1410,7 @@ fb_ui_render:
     bl gui_fb_draw_text
 
     mov x0, #34
-    mov x1, #310
+    mov x1, #448
     add x2, x24, #0x60               // shm_reply
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
@@ -1331,7 +1420,7 @@ fb_ui_render:
 
 ui_harness_static:
     mov x0, #34
-    mov x1, #132
+    mov x1, #281
     adr x2, ui_harness_1
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
@@ -1339,7 +1428,7 @@ ui_harness_static:
     bl gui_fb_draw_text
 
     mov x0, #34
-    mov x1, #200
+    mov x1, #345
     adr x2, ui_harness_2
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
@@ -1347,7 +1436,7 @@ ui_harness_static:
     bl gui_fb_draw_text
 ui_harness_done:
     mov x0, #26
-    mov x1, #516
+    mov x1, #640
     adr x2, ui_tile_harness
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
@@ -1362,9 +1451,9 @@ ui_harness_done:
 
     // Core (cols 4-5, rows 0-1)
     mov x0, #962
-    mov x1, #100
+    mov x1, #252
     mov x2, #468
-    mov x3, #472
+    mov x3, #440
     LOAD_U32 w4, COL_ORANGE
     mov w5, #0
     LOAD_U32 w6, COL_PAPER
@@ -1373,9 +1462,9 @@ ui_harness_done:
 
     // Phone / Camera / Photos (rows 2-3)
     mov x0, #10
-    mov x1, #580
+    mov x1, #700
     mov x2, #468
-    mov x3, #472
+    mov x3, #440
     LOAD_U32 w4, COL_ORANGE
     mov w5, #8
     LOAD_U32 w6, COL_PAPER
@@ -1383,9 +1472,9 @@ ui_harness_done:
     bl ui_tile_icon
 
     mov x0, #486
-    mov x1, #580
+    mov x1, #700
     mov x2, #468
-    mov x3, #472
+    mov x3, #440
     LOAD_U32 w4, COL_ORANGE
     mov w5, #9
     LOAD_U32 w6, COL_PAPER
@@ -1393,9 +1482,9 @@ ui_harness_done:
     bl ui_tile_icon
 
     mov x0, #962
-    mov x1, #580
+    mov x1, #700
     mov x2, #468
-    mov x3, #472
+    mov x3, #440
     LOAD_U32 w4, COL_ORANGE
     mov w5, #10
     LOAD_U32 w6, COL_PAPER
@@ -1404,9 +1493,9 @@ ui_harness_done:
 
     // IRQ / MEMORY / eMMC (rows 4-5, dark cards)
     mov x0, #10
-    mov x1, #1060
+    mov x1, #1148
     mov x2, #468
-    mov x3, #472
+    mov x3, #440
     LOAD_U32 w4, COL_CARD
     mov w5, #1
     LOAD_U32 w6, COL_SKY
@@ -1417,16 +1506,16 @@ ui_harness_done:
     add x9, x9, :lo12:g_irq_counter
     ldr x2, [x9]
     mov x0, #26
-    mov x1, #1250
+    mov x1, #1325
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #6
     bl gui_fb_draw_dec
 
     mov x0, #486
-    mov x1, #1060
+    mov x1, #1148
     mov x2, #468
-    mov x3, #472
+    mov x3, #440
     LOAD_U32 w4, COL_CARD
     mov w5, #2
     LOAD_U32 w6, COL_LILAC
@@ -1434,7 +1523,7 @@ ui_harness_done:
     bl ui_tile_icon
 
     mov x0, #502
-    mov x1, #1245
+    mov x1, #1320
     adr x2, ui_mem_3g
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
@@ -1442,9 +1531,9 @@ ui_harness_done:
     bl gui_fb_draw_text
 
     mov x0, #962
-    mov x1, #1060
+    mov x1, #1148
     mov x2, #468
-    mov x3, #472
+    mov x3, #440
     LOAD_U32 w4, COL_CARD
     mov w5, #3
     LOAD_U32 w6, COL_LIME
@@ -1456,14 +1545,14 @@ ui_harness_done:
     add x9, x9, :lo12:g_mmc_initialized
     ldr x2, [x9]
     mov x0, #978
-    mov x1, #1238
+    mov x1, #1314
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #8
     bl gui_fb_draw_dec
 
     mov x0, #1080
-    mov x1, #1320
+    mov x1, #1390
     adr x2, ui_mmc_init
     LOAD_U32 w3, COL_MUTED
     mov w4, #0
@@ -1471,7 +1560,7 @@ ui_harness_done:
     bl gui_fb_draw_text
 #else
     mov x0, #978
-    mov x1, #1262
+    mov x1, #1336
     adr x2, ui_emmc_qemu
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
@@ -1481,14 +1570,14 @@ ui_harness_done:
 
     // Console (cols 0-3, rows 6-7): live boot log, latest 10 rows.
     mov x0, #10
-    mov x1, #1540
+    mov x1, #1596
     mov x2, #944
-    mov x3, #472
+    mov x3, #440
     LOAD_U32 w4, COL_CARD
     bl gui_fb_draw_rect
 
     mov x0, #30
-    mov x1, #1560
+    mov x1, #1614
     adr x2, ui_con_hdr
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
@@ -1496,7 +1585,7 @@ ui_harness_done:
     bl gui_fb_draw_text
 
     mov x0, #30
-    mov x1, #1624
+    mov x1, #1674
     mov w2, #2
     mov w3, #34
     mov w4, #10
@@ -1504,14 +1593,14 @@ ui_harness_done:
 
     // System (cols 4-5, rows 6-9, tall tile)
     mov x0, #962
-    mov x1, #1540
+    mov x1, #1596
     mov x2, #468
-    mov x3, #952
+    mov x3, #888
     LOAD_U32 w4, COL_CARD
     bl gui_fb_draw_rect
 
     mov x0, #982
-    mov x1, #1590
+    mov x1, #1642
     mov x2, #1
     LOAD_U32 w3, COL_SKY
     mov w4, #3
@@ -1522,14 +1611,14 @@ ui_harness_done:
     mov x10, #1000
     udiv x2, x0, x10
     mov x0, #982
-    mov x1, #1710
+    mov x1, #1754
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #8
     bl gui_fb_draw_dec
 
     mov x0, #982
-    mov x1, #1800
+    mov x1, #1838
     adr x2, ui_lbl_uptime
     LOAD_U32 w3, COL_MUTED
     mov w4, #0
@@ -1540,7 +1629,7 @@ ui_harness_done:
     add x9, x9, :lo12:g_timer_freq
     ldr x3, [x9]
     mov x0, #982
-    mov x1, #1880
+    mov x1, #1913
     adr x2, ui_lbl_freq
     bl ui_kv_dec_p
 
@@ -1548,7 +1637,7 @@ ui_harness_done:
     add x9, x9, :lo12:g_irq_counter
     ldr x3, [x9]
     mov x0, #982
-    mov x1, #1930
+    mov x1, #1960
     adr x2, ui_lbl_irqs
     bl ui_kv_dec_p
 
@@ -1556,7 +1645,7 @@ ui_harness_done:
     add x9, x9, :lo12:g_tick_counter
     ldr x3, [x9]
     mov x0, #982
-    mov x1, #1980
+    mov x1, #2006
     adr x2, ui_lbl_tick
     bl ui_kv_dec_p
 
@@ -1564,12 +1653,12 @@ ui_harness_done:
     add x9, x9, :lo12:g_task_count
     ldr w3, [x9]
     mov x0, #982
-    mov x1, #2030
+    mov x1, #2053
     adr x2, ui_lbl_task
     bl ui_kv_dec_p
 
     mov x0, #982
-    mov x1, #2090
+    mov x1, #2109
     adr x2, ui_sys_mem
     LOAD_U32 w3, COL_MUTED
     mov w4, #0
@@ -1577,7 +1666,7 @@ ui_harness_done:
     bl gui_fb_draw_text
 
     mov x0, #982
-    mov x1, #2130
+    mov x1, #2146
     adr x2, ui_sys_fb
     LOAD_U32 w3, COL_MUTED
     mov w4, #0
@@ -1585,7 +1674,7 @@ ui_harness_done:
     bl gui_fb_draw_text
 
     mov x0, #982
-    mov x1, #2436
+    mov x1, #2432
     adr x2, ui_tile_system
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
@@ -1594,9 +1683,9 @@ ui_harness_done:
 
     // Shell / Settings (rows 8-9)
     mov x0, #10
-    mov x1, #2020
+    mov x1, #2044
     mov x2, #468
-    mov x3, #472
+    mov x3, #440
     LOAD_U32 w4, COL_CARD
     mov w5, #11
     LOAD_U32 w6, COL_LIME
@@ -1604,9 +1693,9 @@ ui_harness_done:
     bl ui_tile_icon
 
     mov x0, #486
-    mov x1, #2020
+    mov x1, #2044
     mov x2, #468
-    mov x3, #472
+    mov x3, #440
     LOAD_U32 w4, COL_CARD
     mov w5, #12
     LOAD_U32 w6, COL_SKY
@@ -1705,19 +1794,19 @@ ui_drawer_caps:
 2:
     // Left drawer card (cols 0-1, rows 2-3): Metro dark card (#125 tranche 2)
     mov x0, #10
-    mov x1, #580
+    mov x1, #700
     mov x2, #468
-    mov x3, #472
+    mov x3, #440
     LOAD_U32 w4, COL_CARD
     bl gui_fb_draw_rect
     mov x0, #10
-    mov x1, #580
+    mov x1, #700
     mov x2, #12
-    mov x3, #472
+    mov x3, #440
     mov w4, w20                      // accent left bar
     bl gui_fb_draw_rect
     mov x0, #30
-    mov x1, #600
+    mov x1, #718
     mov x2, x21
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
@@ -1729,14 +1818,14 @@ ui_drawer_caps:
     cbz x0, 3f
     mov x24, x0
     mov x0, #30
-    mov x1, #664
+    mov x1, #778
     ldr x2, [x24, #0]
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
     mov x0, #30
-    mov x1, #716
+    mov x1, #826
     ldr x2, [x24, #8]
     LOAD_U32 w3, COL_MUTED
     mov w4, #0
@@ -1744,21 +1833,21 @@ ui_drawer_caps:
     bl gui_fb_draw_text
     ldr x3, [x24, #40]
     mov x0, #30
-    mov x1, #768
+    mov x1, #875
     adr x2, ui_lbl_calls
     bl ui_kv_dec_p
 3:
     // Right drawer card (cols 2-3, rows 2-3): Metro dark card (#125 tranche 2)
     mov x0, #486
-    mov x1, #580
+    mov x1, #700
     mov x2, #468
-    mov x3, #472
+    mov x3, #440
     LOAD_U32 w4, COL_CARD
     bl gui_fb_draw_rect
     mov x0, #486
-    mov x1, #580
+    mov x1, #700
     mov x2, #12
-    mov x3, #472
+    mov x3, #440
     mov w4, w20                      // accent left bar
     bl gui_fb_draw_rect
     mov x0, x23
@@ -1766,14 +1855,14 @@ ui_drawer_caps:
     cbz x0, 4f
     mov x24, x0
     mov x0, #506
-    mov x1, #600
+    mov x1, #718
     ldr x2, [x24, #0]
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
     mov x0, #506
-    mov x1, #664
+    mov x1, #778
     ldr x2, [x24, #8]
     LOAD_U32 w3, COL_MUTED
     mov w4, #0
@@ -1781,26 +1870,26 @@ ui_drawer_caps:
     bl gui_fb_draw_text
     ldr x3, [x24, #40]
     mov x0, #506
-    mov x1, #716
+    mov x1, #826
     adr x2, ui_lbl_calls
     bl ui_kv_dec_p
 4:
     // Last capability result bar (cols 0-3, rows 4-5)
     mov x0, #10
-    mov x1, #1060
+    mov x1, #1148
     mov x2, #944
-    mov x3, #472
+    mov x3, #440
     LOAD_U32 w4, COL_CARD
     bl gui_fb_draw_rect
     mov x0, #10
-    mov x1, #1060
+    mov x1, #1148
     mov x2, #944
-    mov x3, #472
+    mov x3, #440
     mov w4, #3
     mov w5, w20
     bl gui_fb_draw_rect_outline
     mov x0, #30
-    mov x1, #1100
+    mov x1, #1185
     adr x2, ui_cap_last_hdr
     LOAD_U32 w3, COL_LIME
     mov w4, #0
@@ -1809,7 +1898,7 @@ ui_drawer_caps:
     bl cap_get_last
     mov x2, x0
     mov x0, #30
-    mov x1, #1160
+    mov x1, #1241
     LOAD_U32 w3, COL_PAPER
     mov w4, #0
     mov w5, #3
@@ -2611,15 +2700,47 @@ ui_tap:
     b tap_done
 
 tap_home:
+    // WP7 pivot header band (#125 tranche 3): y 92..252 selects the drawer
+    // (0=CORE closes, 1/2/3 open CAPTURE/TOOLS/SYSTEM; same toggle semantics
+    // as tile taps via tap_set_drawer, hit id 7 like other drawer taps).
+    // X ranges mirror the pivot titles drawn in the screen-0 render.
+    cmp x20, #92
+    b.lo tap_home_grid
+    cmp x20, #252
+    b.hs tap_home_grid
+    cmp x19, #250
+    b.lo tap_piv_core
+    cmp x19, #634
+    b.lo tap_piv_cap
+    cmp x19, #922
+    b.lo tap_piv_tools
+    cmp x19, #1210
+    b.hs tap_miss
+    mov w0, #3
+    b tap_piv_go
+tap_piv_core:
+    mov w0, #0
+    b tap_piv_go
+tap_piv_cap:
+    mov w0, #1
+    b tap_piv_go
+tap_piv_tools:
+    mov w0, #2
+tap_piv_go:
+    bl tap_set_drawer
+    bl fb_ui_render
+    mov x0, #7
+    b tap_done
+tap_home_grid:
     // An open drawer overlays rows 2-3 cols 0-3 with two capability cards;
     // taps there query the drawer's capability instead of the tiles below.
     adrp x9, g_ui_drawer
     add x9, x9, :lo12:g_ui_drawer
     ldr w10, [x9]
     cbz w10, tap_grid
-    cmp x20, #580
+    cmp x20, #700
     b.lo tap_grid
-    cmp x20, #1052
+    cmp x20, #1140
     b.hs tap_grid
     cmp x19, #10
     b.lo tap_grid
@@ -2649,21 +2770,22 @@ tap_drawer_right:
     b tap_done
 
 tap_grid:
-    // Grid hit test: col = (x-10)/238, row = (y-100)/240.
+    // Grid hit test: col = (x-10)/238, row = (y-252)/224 (#125 tranche 3:
+    // origin moved below the pivot header band, pitch 240 -> 224).
     cmp x19, #10
     b.lo tap_miss
     cmp x19, #1430
     b.hs tap_miss
-    cmp x20, #100
+    cmp x20, #252
     b.lo tap_miss
-    cmp x20, #2492
+    cmp x20, #2484
     b.hs tap_miss
 
     sub x9, x19, #10
     mov x10, #238
     udiv x9, x9, x10                 // col 0..5
-    sub x10, x20, #100
-    mov x11, #240
+    sub x10, x20, #252
+    mov x11, #224
     udiv x10, x10, x11               // row 0..9
 
     cmp x10, #2
@@ -2988,6 +3110,10 @@ ui_tile_system: .asciz "System"
 ui_drw_cap:    .asciz "DRAWER: CAPTURE"
 ui_drw_tools:  .asciz "DRAWER: TOOLS"
 ui_drw_sys:    .asciz "DRAWER: SYSTEM"
+ui_piv_core:   .asciz "CORE"
+ui_piv_cap:    .asciz "CAPTURE"
+ui_piv_tools:  .asciz "TOOLS"
+ui_piv_sys:    .asciz "SYSTEM"
 ui_lbl_calls:  .asciz "CALLS: "
 ui_cap_last_hdr: .asciz "LAST CAPABILITY RESULT:"
 ui_lock_hr:    .asciz "12"
@@ -3009,18 +3135,18 @@ ui_tap_p_phone:  .asciz "phone"
 
 .balign 4
 ui_focus_boxes:
-    .word 10,  100,  944, 472        // 1: Harness (4x2)
-    .word 962, 100,  468, 472        // 2: Core (2x2)
-    .word 486, 580,  468, 472        // 3: Camera (2x2)
-    .word 10,  580,  468, 472        // 4: Phone (2x2)
-    .word 962, 580,  468, 472        // 5: Photos (2x2)
-    .word 10,  1060, 468, 472        // 6: IRQ (2x2)
-    .word 486, 1060, 468, 472        // 7: Memory (2x2)
-    .word 962, 1060, 468, 472        // 8: eMMC (2x2)
-    .word 10,  1540, 944, 472        // 9: Console (4x2)
-    .word 10,  2020, 468, 472        // 10: Shell (2x2)
-    .word 486, 2020, 468, 472        // 11: Settings (2x2)
-    .word 962, 1540, 468, 952        // 12: System (2x4)
+    .word 10,  252,  944, 440        // 1: Harness (4x2)
+    .word 962, 252,  468, 440        // 2: Core (2x2)
+    .word 486, 700,  468, 440        // 3: Camera (2x2)
+    .word 10,  700,  468, 440        // 4: Phone (2x2)
+    .word 962, 700,  468, 440        // 5: Photos (2x2)
+    .word 10,  1148, 468, 440        // 6: IRQ (2x2)
+    .word 486, 1148, 468, 440        // 7: Memory (2x2)
+    .word 962, 1148, 468, 440        // 8: eMMC (2x2)
+    .word 10,  1596, 944, 440        // 9: Console (4x2)
+    .word 10,  2044, 468, 440        // 10: Shell (2x2)
+    .word 486, 2044, 468, 440        // 11: Settings (2x2)
+    .word 962, 1596, 468, 888        // 12: System (2x4)
 ui_fcon_hdr:   .asciz "AINAOS FULL CONSOLE"
 ui_fcon_foot:  .asciz "ESC/HOME: DASHBOARD   ANSI SGR + CURSOR LIVE"
 ui_demo_title: .asciz "TOOLKIT DEMO"
