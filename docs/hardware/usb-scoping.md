@@ -55,6 +55,47 @@ MT6795 includes two distinct USB controller architectures in its memory map:
 ### Phase 4: `usb shell` Integration
 - Hook Bulk OUT/IN buffers to the AINAOS shell ring buffer, exposing `usb shell` alongside the UART console.
 
+### Phase 2 status (2026-12-11)
+
+The spec-fixed half of Phase 2/3 is in tree; the silicon-dependent half is not.
+
+Done:
+
+- `hal/usb_descriptors.S` holds the complete device-mode descriptor set in
+  its own `.rodata.usbdescr` subsection: device descriptor (VID `0x1209` /
+  PID `0x0001`, the pid.codes prototype pair, CDC class, EP0 max packet 64),
+  one configuration with two interfaces, the four CDC functional
+  descriptors (header, call management, ACM, union), and the three
+  endpoints the ACM profile needs:
+  - `0x81` interrupt IN, 16 B, used for `SerialState` notifications;
+  - `0x02` bulk OUT, 64 B, host -> device data;
+  - `0x82` bulk IN, 64 B, device -> host data.
+  String descriptors are US-English (`0x0409`) UTF-16LE:
+  "AINAOS", "AINAOS CDC-ACM", "0001".
+- `tools/check_usb_descriptors.py` walks the blob and validates lengths,
+  the descriptor chain against `wTotalLength`, the CDC subtype order,
+  interface class/subclass/protocol, the endpoint map, and the strings.
+- `tests/unit/test_usb_descriptors.sh` (part of `make test`) assembles the
+  file, extracts `.rodata.usbdescr`, runs the checker, and flips a
+  descriptor byte to prove corruption is rejected.
+
+Not done (needs the device or a register map we do not hold):
+
+- EP0 control-transfer state machine: `USB_REQ_*` decode, `SET_ADDRESS`,
+  `SET_CONFIGURATION`, `GET_DESCRIPTOR` served from the tables above,
+  `SET_LINE_CODING`/`GET_LINE_CODING` state.
+- MUSB CSR/FIFO programming and the endpoint interrupt handler.
+- USB PHY clock/reset-unlock in PERICFG (`0x10001000` region). The offsets
+  in section 1 are read-only probe targets, not yet confirmed writes; this
+  is the same class of gap as the charger AUXADC path in
+  `docs/hardware/power.md` and needs a hardware session before code that
+  pokes them can be trusted.
+
+Until those exist, the descriptor blob is inert data: it costs a few
+hundred bytes of `.rodata` and is validated by the host test, but nothing
+enumerates yet. Phase 1's `musb_probe_selftest` remains the only code that
+touches `0x11200000`.
+
 ---
 
 ## 4. Connection to #106 (Fastboot Cache Loop)
