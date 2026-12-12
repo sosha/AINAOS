@@ -41,6 +41,16 @@ MT6795 includes two distinct USB controller architectures in its memory map:
 ### Phase 1: PHY Clock & Reset Unlock (Read-Only Probing)
 - Map `0x11200000` through guarded accessors (`peek`/`poke` or direct MMIO).
 - Verify readback of `DEVCTL` and power registers after releasing USB reset bits in PERICFG.
+- Clock-gate unlock recovered from generic MTK source
+  (`drivers/misc/mediatek/mach/mt6795/mt_clkmgr.c` in
+  `STUFF/MTK SOURCE CODE/MT6795.kernel-master.zip`): PERICFG base is
+  `0x10003000` (DTB `PERICFG@0x10003000`, not 0x10001000). The PERI
+  clock-gate group uses PDN0_SET `+0x08` (write mask = gate OFF),
+  PDN0_CLR `+0x10` (write mask = ungate), PDN0_STA `+0x18` (status).
+  `MT_CG_PERI_USB0` is bit 10 → ungate by writing `0x400` to
+  `0x10003010`; ungated state reads bit10=0 in STA at `0x10003018`.
+  USB0's clock parent mux is `MT_MUX_USB30` (clkmgr table).
+  Reset-release sequencing lives in the musb probe path (next step).
 
 ### Phase 2: Endpoint 0 Enumeration (Control Transfers)
 - Implement MUSB interrupt/polling handler for USB reset and setup packets on Endpoint 0.
@@ -85,8 +95,9 @@ Not done (needs the device or a register map we do not hold):
   `SET_CONFIGURATION`, `GET_DESCRIPTOR` served from the tables above,
   `SET_LINE_CODING`/`GET_LINE_CODING` state.
 - MUSB CSR/FIFO programming and the endpoint interrupt handler.
-- USB PHY clock/reset-unlock in PERICFG (`0x10001000` region). The offsets
-  in section 1 are read-only probe targets, not yet confirmed writes; this
+- USB PHY clock/reset-unlock in PERICFG (`0x10003000` region; clock
+  gate bit for USB0 recovered from mt_clkmgr.c — see Phase 1 above).
+  The offsets in section 1 are read-only probe targets, not yet confirmed writes; this
   is the same class of gap as the charger AUXADC path in
   `docs/hardware/power.md` and needs a hardware session before code that
   pokes them can be trusted.

@@ -33,7 +33,8 @@ validated, but nothing enumerates).
 2. **MUSB CSR/FIFO programming and the endpoint interrupt handler** —
    program the CSR/FIFO window for endpoints 0x81/0x02/0x82 and handle
    endpoint interrupts (GIC SPI 154 per the stock DTB routes).
-3. **USB PHY clock/reset unlock in PERICFG** (`0x10001000` region).
+3. **USB PHY clock/reset unlock in PERICFG** (`0x10003000` region per DTB;
+   USB0 clock-gate bit recovered from mt_clkmgr.c — see usb-scoping.md Phase 1).
    The register offsets in `docs/hardware/usb-scoping.md` section 1 are
    read-only probe targets, not confirmed writes. This is the same class
    of gap as the charger AUXADC path recorded in
