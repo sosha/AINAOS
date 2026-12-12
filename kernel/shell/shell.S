@@ -81,8 +81,44 @@ shell_run:
     adr x0, msg_banner
     bl uart_puts
 
+#ifdef SHELL_MARKERS
+// Direct-to-frontbuffer stage strip (MT6795 only in practice: QEMU fake FB
+// draw is a no-op until `ui` sets a mode). yy=#imm, col=AABBGGRR.
+.macro SHELL_MARK yy, col, msglbl
+    stp x29, x30, [sp, #-16]!
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+#ifndef SHELL_EXPDB_ONLY
+    mov x0, #64
+    mov x1, #\yy
+    mov x2, #1312
+    mov x3, #56
+    movz w4, #(\col & 0xFFFF)
+    movk w4, #((\col >> 16) & 0xFFFF), lsl #16
+    bl gui_fb_draw_rect
+    bl gui_fb_flush
+#endif
+    mov x0, #3
+    adr x1, msg_shmk_comp
+    adr x2, \msglbl
+    bl expdb_log_str
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+.endm
+#endif
+
 #ifdef UART_MT6795
     bl kpd_init
+#ifdef SHELL_MARKERS
+    SHELL_MARK 300, 0xFF0000FF, msg_mkA   // A red: shell_run entry (banner printed)
+    SHELL_MARK 380, 0xFF00FF00, msg_mkB   // B green: kpd_init done
+#endif
+#ifndef REGDUMP_BOOT_OFF
     // Boot register snapshot (#40/#58 ground truth): values LK left
     // programmed, printed BEFORE touch_probe so the PDT lines stay
     // newest in the console ring. PERI PDN0_STA (USB0 gate bit10),
@@ -131,12 +167,25 @@ shell_run:
     bl boot_hex32
     adr x0, msg_crlf
     bl uart_puts
+#endif
+#ifdef SHELL_MARKERS
+    SHELL_MARK 460, 0xFFFF0000, msg_mkC   // C blue: REGDUMP done
+#endif
     bl touch_probe
+#ifdef SHELL_MARKERS
+    SHELL_MARK 540, 0xFF00FFFF, msg_mkD   // D yellow: touch_probe done
+#endif
     // Resident LLM startup inference (#69): start PID daemon & run initial status prompt
     adr x0, arg_llm_def
     bl llm_host_query
+#ifdef SHELL_MARKERS
+    SHELL_MARK 620, 0xFFFF00FF, msg_mkE   // E magenta: llm_host_query done
+#endif
 #endif
     bl fb_ui_render
+#ifdef SHELL_MARKERS
+    SHELL_MARK 700, 0xFFFFFF00, msg_mkF   // F cyan: render done, entering readline
+#endif
 
 shell_prompt:
     adr x0, msg_prompt
@@ -179,18 +228,23 @@ rl_loop:
     bl uart_getc_nb
     cmn w0, #1                       // -1 = empty
     b.ne rl_got
-    // With RX IRQs routed, sleep until the handler fills the ring. In polled
-    // mode (RX IRQ not wired, e.g. MT6795) keep polling so no bytes are lost,
-    // and check hardware keypad buttons to navigate UI without a UART cable.
+    // Idle: always poll the hardware keypad first (MT6795 has no UART cable;
+    // keys are its only input). Polling must NOT be gated on g_uart_irq==0:
+    // MT6795 boot enables RX IRQ (INTID 123), and the wfi branch below would
+    // otherwise starve kpd_poll forever (VolDown LONG did nothing on HW).
+    // With RX IRQs routed, sleep until the handler fills the ring or the
+    // timer tick wakes us to re-poll the keypad.
+#ifdef UART_MT6795
+    bl kpd_poll
+    cbz x0, 1f
+    bl kpd_dispatch_event
+    b rl_loop
+1:
+#endif
     adrp x9, g_uart_irq
     add x9, x9, :lo12:g_uart_irq
     ldr x9, [x9]
     cbnz x9, rl_wfi
-#ifdef UART_MT6795
-    bl kpd_poll
-    cbz x0, rl_loop
-    bl kpd_dispatch_event
-#endif
     b rl_loop
 rl_wfi:
     wfi
@@ -2749,6 +2803,13 @@ boot_hex32:
     ret
 
 .section .rodata
+msg_shmk_comp: .asciz "shmk"
+msg_mkA: .asciz "MKA shell_run+kpd_init done"
+msg_mkB: .asciz "MKB pre REGDUMP"
+msg_mkC: .asciz "MKC post REGDUMP"
+msg_mkD: .asciz "MKD post touch_probe"
+msg_mkE: .asciz "MKE post llm_query"
+msg_mkF: .asciz "MKF post render, readline"
 msg_rd_peri: .asciz "REGDUMP PERI_STA="
 msg_rd_tx0:  .asciz "REGDUMP TX0 TOP/BG/CON0: "
 msg_rd_tx1:  .asciz "REGDUMP TX0 CON1/2/3: "

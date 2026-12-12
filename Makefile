@@ -164,6 +164,19 @@ endif
 ifeq ($(MMC_STAGE_NOTES),1)
     AARCH64_FLAGS += -DMMC_STAGE_NOTES
 endif
+# Direct-to-frontbuffer shell_run stage markers (kernshell HW hang bisection).
+# OFF by default. Enable with SHELL_MARKERS=1 on the MT6795 diag build only.
+ifeq ($(SHELL_MARKERS),1)
+    AARCH64_FLAGS += -DSHELL_MARKERS
+endif
+# Expdb-only shell markers (no FB draw/flush side-effects; Build A bisection).
+ifeq ($(SHELL_EXPDB_ONLY),1)
+    AARCH64_FLAGS += -DSHELL_EXPDB_ONLY
+endif
+# start.S boot-branch expdb checkpoints only (Build A1 bisection vs shell logs).
+ifeq ($(START_MARKERS),1)
+    AARCH64_FLAGS += -DSTART_MARKERS
+endif
 
 .PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself faultelf coreelf soakelf scheddemo shellpoll kernshell llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
 

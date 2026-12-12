@@ -423,3 +423,43 @@ Next:
 - Restore: n/a (nothing flashed).
 - Next: Tier-1 device session (#137) when the phone is available;
   capture checklist in `docs/bringup/README.md`.
+
+## 2026-12-13 — Tier-1 device session: Lumen hang, keypad, REGDUMP
+
+- Device: BLU Pure XL (FAQCJZGYSGQW6HEA), TWRP dd flash with readback
+  sha256 verification on every write.
+- Images: kernshell boot `c08890a9...` (51,200 B) on p7; logo
+  `abe1bfc6...` (lowercase "charging") on p11.
+- Root causes fixed:
+  - Lumen boot hang: `fb_blend_fill` loaded 32-bit `g_fb_stride` as 64-bit,
+    merging `g_fb_ovl_en` (=1 on HW) into the stride high half (~4 GiB
+    stride, abort on tab-bar row 1). QEMU masked it (ovl_en=0); regression
+    test pokes ovl_en=1 before rendering.
+  - AA glyph garbling: `fb_draw_char_aa` paint loop clobbered the glyph
+    row-byte register w11 with its sx counter x11. Reload per column.
+  - Lumen colors byte-swapped (RGB hex into AABBGGRR words); corrected.
+    Bottom nav bar removed (hardware buttons below panel); tiles full height.
+  - Kernshell keypad dead: shell idle loop only polled keys when UART RX
+    IRQ was disabled, but MT6795 boot enables it (INTID 123) so the wfi
+    branch starved `kpd_poll`. Poll is now unconditional before wfi.
+    Both UART RX drain loops bounded (64); the 16550 drain was unbounded
+    on a stuck DR bit. Permanent boot-stage expdb logs in the start.S
+    default branch (bisected: start.S logs are the active ingredient;
+    shell FB markers unnecessary). INTID in x0 preserved across the
+    pre-uart_rx_init log (clobbering it routed SGI3; caught by test_gui).
+  - Clock ungates from stock mt_clkmgr.h (PERI_PDN0_CLR 0x10003010,
+    write-mask = ungate): UART0 bit19 in uart_init, I2C0-4 bits 23-27 in
+    i2c_init, KP INFRA bit16 (INFRA_PDN_CLR 0x10001044) in kpd_init.
+- Observed on HW (3 consecutive boots): Lumen HOME correct; short VolDown
+  moves focus; LONG -> Diagnostics; LONG -> fullscreen console; LONG ->
+  back. REGDUMP TIMECON0-3 bit-exact vs Android ground truth
+  (090E0607 / 1C230A1C / 0B240000 / 000E1C05); PERI_STA=0x10000000 (only
+  AUXADC gated). LLM daemon runs on-device (pid=2, AINA:OK SYS.INFO).
+- Still open: touch I2C2 rc=-110 / PDT I2CERR despite ungated I2C2 clock
+  (pinmux/base/timing next, #45). Charging bolt screen static +
+  "charging" text verified; wave animation (slots 3-50) does not play —
+  separate LK off-mode item.
+- Tests: test_lumen_home PASS (ovl_en=1 + AA pixel regressions),
+  test_fb PASS, test_gui PASS.
+- Restore: stock p7 `cf2b71c1...` via TWRP dd after session; lowercase
+  charging logo kept on p11.

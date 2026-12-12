@@ -48,6 +48,14 @@ kpd_init:
     str w10, [x9]
 
 #ifdef PLATFORM_MT6795
+    // Ungate KP clock first: MT_CG_INFRA_KP is INFRA bit 16 (enum 48-32;
+    // infracfg_ao @0x10001000, PDN_CLR +0x44) [mt_clkmgr.h / mt_clkmgr_64.c,
+    // stock kernel zip]. Without it the matrix scanner never runs and
+    // KP_MEM keeps LK-era values (keys appear dead).
+    movz x9, #0x1000, lsl #16        // INFRACFG_AO 0x10001000
+    mov w10, #0x10000                // 1 << 16 = MT_CG_INFRA_KP mask
+    str w10, [x9, #0x44]             // INFRA_PDN_CLR: write mask = ungate
+    dsb sy
     movz x9, #(KP_BASE >> 16), lsl #16
     mov w10, #1
     str w10, [x9, #KP_EN]

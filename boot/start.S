@@ -755,13 +755,33 @@ bl expdb_log_str
     // returned in x0 and stored to g_board_uart_intid by the hook.
     bl board_irq_init
 #endif
+    // Boot-stage expdb logs (#108 pattern): shell bring-up milestones.
+    // These MMC writes also pace early shell bring-up on MT6795 hardware
+    // (kernshell boots without them intermittently never reached the
+    // keypad poll loop; with them, MK0->MK2->readline is deterministic).
+    // NOTE: x0 holds board_irq_init's INTID for uart_rx_init — preserve it
+    // across the log call (clobbering it routes SGI3 and faults on QEMU).
+    stp x0, xzr, [sp, #-16]!
+    mov x0, #3
+    adr x1, msg_mk_comp
+    adr x2, msg_mk_preuart
+    bl expdb_log_str
+    ldp x0, xzr, [sp], #16
     bl uart_rx_init
+    mov x0, #3
+    adr x1, msg_mk_comp
+    adr x2, msg_mk_postuart
+    bl expdb_log_str
 
     adr x0, shell_entry
     adrp x1, task_stacks
     add x1, x1, :lo12:task_stacks
     add x1, x1, #8, lsl #12            // task 1 kernel stack (32768)
     bl task_create
+    mov x0, #3
+    adr x1, msg_mk_comp
+    adr x2, msg_mk_postcreate
+    bl expdb_log_str
 
     msr daifclr, #2
     bl task_yield
@@ -820,6 +840,14 @@ msg_expdb_sched_comp:
 .asciz "sched"
 msg_expdb_sched:
 .asciz "AINAOS boot: scheduler initialised"
+msg_mk_comp:
+.asciz "boot"
+msg_mk_preuart:
+.asciz "AINAOS boot: shell bring-up (pre uart_rx_init)"
+msg_mk_postuart:
+.asciz "AINAOS boot: uart_rx_init done"
+msg_mk_postcreate:
+.asciz "AINAOS boot: shell task created"
 msg_stage2_jump:
 .asciz "AINAOS stage2: jumping to entry=0x"
 msg_stage2_fb:

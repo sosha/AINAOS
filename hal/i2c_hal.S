@@ -117,6 +117,19 @@ i2c_init:
     mov w0, w19
     bl i2c_bus_base
     mov x19, x0                           // base (callee-saved across udelay)
+    // Ungate this bus clock: MT_CG_PERI_I2Cx = PERI bits 23..27 (mt_clkmgr.h),
+    // PERI_PDN0_CLR @0x10003010 write-mask = ungate. A gated controller never
+    // completes a transfer (polls time out, e.g. touch rc=-110 on I2C2).
+    movz x11, #0x3010
+    movk x11, #0x1000, lsl #16            // 0x10003010 PERI_PDN0_CLR
+    mov w10, #1
+    adrp x12, g_i2c_last_bus              // bus id saved at i2c_init entry (w19 = base here)
+    add x12, x12, :lo12:g_i2c_last_bus
+    ldr w12, [x12]
+    add w12, w12, #23                     // PERI bit for bus 0..4
+    lsl w10, w10, w12
+    str w10, [x11]
+    dsb sy
     mov w10, #0
     str w10, [x19, #I2C_START]            // CHN_CLR_FLAG
     ldr w10, [x19, #I2C_INTR_STAT]

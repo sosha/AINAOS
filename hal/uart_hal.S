@@ -121,6 +121,15 @@ uart_init:
     b uart_init_done
 uart_init_16550:
 #ifdef UART_MT6795
+    // Ungate UART0 clock: MT_CG_PERI_UART0 = PERI bit 19 (mt_clkmgr.h);
+    // PERI_PDN0_CLR @0x10003010, write mask = ungate (same register/bit
+    // pattern as the verified USB0 unlock, bit10). An unclocked UART can
+    // read back stuck LSR bits (DR stuck -> RX IRQ storm / drain spin).
+    movz x11, #0x3010
+    movk x11, #0x1000, lsl #16       // 0x10003010 PERI_PDN0_CLR
+    movz w4, #0x8000, lsl #16        // 1 << 19
+    str w4, [x11]
+    dsb sy
     // MT6795 high-speed 921600 baud sequence @ 26 MHz UART_SYSCLK (mtk_uart.c):
     // Select 26 MHz clock (UART_RATE_FIX_AD +0x34 = 0) and HIGHSPEED = 3 (+0x24)
     str wzr, [x0, #0x34]             // UART_RATE_FIX_AD = 0 (26 MHz)
@@ -385,6 +394,10 @@ uart_rx_irq:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    mov w22, #64                       // drain bound: a stuck DR/RXFE (unclocked
+                                       // UART reads back stuck bits on MT6795)
+                                       // must never spin forever (init + IRQ)
 
     adrp x19, uart_base
     add x19, x19, :lo12:uart_base
@@ -404,7 +417,9 @@ pl011_rx_loop:
     ldr w21, [x19]                   // UARTDR (read clears the RX IRQ)
     and w0, w21, #0xff
     bl uart_rx_push
-    b pl011_rx_loop
+    subs w22, w22, #1
+    b.ne pl011_rx_loop
+    b pl011_rx_clear
 pl011_rx_clear:
     mov w21, #0x10
     str w21, [x19, #0x44]            // UARTICR = RXIC
@@ -419,9 +434,12 @@ rx16550_loop:
     ldrb w21, [x19]                  // RBR
     mov w0, w21
     bl uart_rx_push
-    b rx16550_loop
+    subs w22, w22, #1
+    b.ne rx16550_loop
+    b rx_irq_done                    // FIFO deeper than bound: level IRQ re-fires
 
 rx_irq_done:
+    ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
