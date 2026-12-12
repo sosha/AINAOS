@@ -5,7 +5,7 @@
 // and the timer/UART IRQ wakes it. All output is polled UART TX.
 //
 // Commands: help, echo, history, uptime, tasks, irq, mem, peek, poke, debug,
-// panic, reboot, poweroff. peek/poke go through the guarded accessors in
+// panic, reboot, poweroff, clock (#49). peek/poke go through the guarded accessors in
 // kernel/irq/fault.S, so a bad address returns instead of panicking, and they
 // are gated behind the runtime `debug` flag.
 //
@@ -34,6 +34,18 @@ hist_view:
     .skip 8                          // current browse position in readline
 hist_buf:
     .skip 128 * 8
+
+// Wall-clock state (#49): no RTC in tree (PMIC map unknown), so the
+// time-of-day is uptime-based: wall_sod = base_wall + (up - base_up),
+// plus the tz offset. `clock set` rebases; defaults (all zero) show
+// uptime-since-boot in UTC until set.
+g_clock_tz_min:      .skip 8         // signed tz offset, minutes
+g_clock_base_up_s:   .skip 8         // uptime s at last `clock set`
+g_clock_base_wall_s: .skip 8         // wall seconds-of-day at last set
+g_clock_alarm_sod:   .skip 8         // alarm seconds-of-day
+g_clock_alarm_armed: .skip 8         // 0/1
+g_clock_prev_sod:    .skip 8         // last sampled sod (alarm crossing)
+g_clock_prev_valid:  .skip 8         // 0/1
 
 .equ HIST_MAX, 8
 .equ HIST_LINE, 128
@@ -436,6 +448,7 @@ shell_execute:
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
+    bl clock_check_alarm             // #49: fire alarm banner on crossing
     mov x19, x0                      // cursor
 
     // Skip leading spaces.
@@ -603,6 +616,12 @@ shell_execute:
     adr x1, cmd_kpd
     bl str_eq
     cbnz w0, do_kpd
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_clock
+    bl str_eq
+    cbnz w0, do_clock
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
@@ -1023,6 +1042,464 @@ parse_dec:
 2:
     mov x1, x0
     mov x0, x3
+    ret
+
+// ------------------------------------------------------------
+// Wall clock (#49). Helpers print to UART and mirror every char
+// into the framebuffer console ring (fb_console_putc, exported
+// from gui/logic/fb_ui_logic.S) so `clock` output is visible on
+// the Diagnostics console as well as serial.
+// ------------------------------------------------------------
+
+// clock_uptime_s() -> x0 = uptime seconds
+.type clock_uptime_s, @function
+clock_uptime_s:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl timer_uptime_ns
+    movz x9, #0xCA00
+    movk x9, #0x3B9A, lsl #16        // 1_000_000_000
+    udiv x0, x0, x9
+    ldp x29, x30, [sp], #16
+    ret
+
+// clock_now_sod() -> x0 = local seconds-of-day (0..86399)
+.type clock_now_sod, @function
+clock_now_sod:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    bl clock_uptime_s                // x0 = up
+    mov x19, x0
+    adrp x1, g_clock_base_up_s
+    add x1, x1, :lo12:g_clock_base_up_s
+    ldr x1, [x1]
+    sub x19, x19, x1                 // up - base_up
+    adrp x1, g_clock_base_wall_s
+    add x1, x1, :lo12:g_clock_base_wall_s
+    ldr x1, [x1]
+    add x19, x19, x1                 // wall total (pre-tz)
+    adrp x1, g_clock_tz_min
+    add x1, x1, :lo12:g_clock_tz_min
+    mov x2, #60
+    ldr x1, [x1]
+    mul x1, x1, x2
+    add x19, x19, x1                 // local total (may be < 0 early)
+    movz x1, #0x5180
+    movk x1, #1, lsl #16             // 86400
+1:
+    cmp x19, #0
+    b.ge 2f
+    add x19, x19, x1
+    b 1b
+2:
+    udiv x2, x19, x1
+    msub x0, x2, x1, x19             // total mod 86400
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// clock_putc(w0 = ch) — one char to UART + FB console.
+.type clock_putc, @function
+clock_putc:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, xzr, [sp, #-16]!
+    mov w19, w0
+    mov w1, w19
+    bl uart_putc
+    mov w0, w19
+    bl fb_console_putc
+    ldp x19, xzr, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// clock_puts(x0 = string) — UART + FB console.
+.type clock_puts, @function
+clock_puts:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, xzr, [sp, #-16]!
+    mov x19, x0
+1:
+    ldrb w0, [x19], #1
+    cbz w0, 2f
+    bl clock_putc
+    b 1b
+2:
+    ldp x19, xzr, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// clock_put2(w0 = 0..99) — two decimal digits.
+.type clock_put2, @function
+clock_put2:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov w20, w0                      // value
+    mov w19, #0                      // tens
+1:
+    cmp w20, #10
+    b.lo 2f
+    sub w20, w20, #10
+    add w19, w19, #1
+    b 1b
+2:
+    add w19, w19, #'0'
+    mov w0, w19
+    bl clock_putc
+    add w20, w20, #'0'
+    mov w0, w20
+    bl clock_putc
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// clock_print_hms(x0 = sod) — "HH:MM:SS".
+.type clock_print_hms, @function
+clock_print_hms:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0                      // sod / remainder working
+    movz x9, #3600
+    udiv x20, x19, x9                // h
+    msub x19, x20, x9, x19           // rem
+    mov w0, w20
+    bl clock_put2
+    mov w0, #':'
+    bl clock_putc
+    movz x9, #60
+    udiv x20, x19, x9                // m
+    msub x19, x20, x9, x19           // s
+    mov w0, w20
+    bl clock_put2
+    mov w0, #':'
+    bl clock_putc
+    mov w0, w19
+    bl clock_put2
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// clock_print_hm(x0 = sod) — "HH:MM".
+.type clock_print_hm, @function
+clock_print_hm:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0
+    movz x9, #3600
+    udiv x20, x19, x9                // h
+    msub x19, x20, x9, x19           // rem
+    mov w0, w20
+    bl clock_put2
+    mov w0, #':'
+    bl clock_putc
+    movz x9, #60
+    udiv x20, x19, x9                // m
+    mov w0, w20
+    bl clock_put2
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// clock_word_eq(x0 = args, x1 = word) -> w1 = 1 if args starts with
+// word followed by space/NUL; x0 advanced past word + spaces on
+// match (x0 is preserved, so the flag goes in w1, not w0).
+// Clobbers x2/x3 only (besides x0/x1).
+.type clock_word_eq, @function
+clock_word_eq:
+1:
+    ldrb w2, [x1], #1
+    cbz w2, 4f                       // word done; x0 at delimiter
+    ldrb w3, [x0], #1
+    cmp w2, w3
+    b.ne 9f
+    b 1b
+4:
+    ldrb w2, [x0]
+    cbz w2, 8f                       // end of args: match
+    cmp w2, #0x20
+    b.ne 9f                          // longer word (e.g. "setx")
+    add x0, x0, #1
+5:
+    ldrb w2, [x0]
+    cmp w2, #0x20
+    b.ne 8f
+    add x0, x0, #1
+    b 5b
+8:
+    mov w1, #1
+    ret
+9:
+    mov w1, #0
+    ret
+
+// clock_parse_hms(x0) -> w1=1 ok, x0=sod; parses H:MM:SS.
+// clock_parse_hm(x0)  -> w1=1 ok, x0=sod; parses H:MM (SS = 0).
+.type clock_parse_hms, @function
+clock_parse_hms:
+    mov x2, #1                       // require seconds field
+    b clock_parse_impl
+.type clock_parse_hm, @function
+clock_parse_hm:
+    mov x2, #0
+    b clock_parse_impl
+.type clock_parse_impl, @function
+clock_parse_impl:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, xzr, [sp, #-16]!
+    mov x23, x2                      // require-seconds flag
+    mov x19, x0
+    mov x0, x19
+    bl parse_dec
+    cbz w2, cparse_fail
+    mov x20, x0                      // h
+    ldrb w9, [x1]
+    cmp w9, #':'
+    b.ne cparse_fail
+    add x0, x1, #1
+    bl parse_dec
+    cbz w2, cparse_fail
+    mov x21, x0                      // m
+    cbz x23, cparse_have_m
+    ldrb w9, [x1]
+    cmp w9, #':'
+    b.ne cparse_fail
+    add x0, x1, #1
+    bl parse_dec
+    cbz w2, cparse_fail
+    mov x22, x0                      // s
+    b cparse_validate
+cparse_have_m:
+    mov x22, #0
+cparse_validate:
+    cmp x20, #24
+    b.hs cparse_fail
+    cmp x21, #60
+    b.hs cparse_fail
+    cmp x22, #60
+    b.hs cparse_fail
+    movz x9, #3600
+    mul x0, x20, x9
+    movz x9, #60
+    mul x9, x21, x9
+    add x0, x0, x9
+    add x0, x0, x22
+    mov w1, #1
+    b cparse_done
+cparse_fail:
+    mov x0, #0
+    mov w1, #0
+cparse_done:
+    ldp x23, xzr, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// clock [set HH:MM:SS | tz <+/-minutes> | alarm HH:MM | alarm off]
+do_clock:
+    mov x20, x19                     // args (x19 set by shell_execute)
+    mov x0, x20
+    bl skip_ws
+    ldrb w9, [x0]
+    cbz w9, clock_show
+
+    mov x0, x20
+    adr x1, arg_clock_set
+    bl clock_word_eq
+    cbz w1, clock_try_tz
+    bl clock_parse_hms
+    cbz w1, clock_usage
+    mov x19, x0                      // sod
+    bl clock_uptime_s
+    adrp x1, g_clock_base_up_s
+    add x1, x1, :lo12:g_clock_base_up_s
+    str x0, [x1]
+    adrp x1, g_clock_base_wall_s
+    add x1, x1, :lo12:g_clock_base_wall_s
+    str x19, [x1]
+    adr x0, msg_clock_set
+    bl clock_puts
+    mov x0, x19
+    bl clock_print_hms
+    adr x0, msg_crlf
+    bl clock_puts
+    b exec_done
+
+clock_try_tz:
+    mov x0, x20
+    adr x1, arg_clock_tz
+    bl clock_word_eq
+    cbz w1, clock_try_alarm
+    mov x19, #0                      // negative flag
+    ldrb w9, [x0]
+    cmp w9, #'-'
+    b.ne clock_tz_sign
+    mov x19, #1
+    add x0, x0, #1
+    b clock_tz_num
+clock_tz_sign:
+    cmp w9, #'+'
+    b.ne clock_tz_num
+    add x0, x0, #1
+clock_tz_num:
+    bl parse_dec
+    cbz w2, clock_usage
+    cbz x19, clock_tz_clamp
+    neg x0, x0
+clock_tz_clamp:
+    movz x9, #840
+    cmp x0, x9
+    csel x0, x0, x9, le              // clamp high to +840
+    movz x9, #840
+    neg x9, x9
+    cmn x0, #840
+    csel x0, x9, x0, lt              // clamp low to -840
+    adrp x1, g_clock_tz_min
+    add x1, x1, :lo12:g_clock_tz_min
+    str x0, [x1]
+    mov x19, x0
+    adr x0, msg_clock_tz
+    bl clock_puts
+    cmp x19, #0
+    b.ge clock_tz_print
+    mov w0, #'-'
+    bl clock_putc
+    neg x19, x19
+clock_tz_print:
+    mov x0, x19
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl clock_puts
+    b exec_done
+
+clock_try_alarm:
+    mov x0, x20
+    adr x1, arg_clock_alarm
+    bl clock_word_eq
+    cbz w1, clock_usage
+    mov x19, x0                      // rest after "alarm"
+    mov x0, x19
+    adr x1, arg_clock_off
+    bl clock_word_eq
+    cbnz w1, clock_alarm_off
+    mov x0, x19
+    bl clock_parse_hm
+    cbz w1, clock_usage
+    mov x19, x0                      // sod
+    adrp x1, g_clock_alarm_sod
+    add x1, x1, :lo12:g_clock_alarm_sod
+    str x19, [x1]
+    adrp x1, g_clock_alarm_armed
+    add x1, x1, :lo12:g_clock_alarm_armed
+    mov x2, #1
+    str x2, [x1]
+    adr x0, msg_clock_alarm
+    bl clock_puts
+    mov x0, x19
+    bl clock_print_hm
+    adr x0, msg_crlf
+    bl clock_puts
+    b exec_done
+
+clock_alarm_off:
+    adrp x1, g_clock_alarm_armed
+    add x1, x1, :lo12:g_clock_alarm_armed
+    str xzr, [x1]
+    adr x0, msg_clock_alarm_off
+    bl clock_puts
+    b exec_done
+
+clock_show:
+    adr x0, msg_clock
+    bl clock_puts
+    bl clock_now_sod
+    bl clock_print_hms
+    adr x0, msg_crlf
+    bl clock_puts
+    b exec_done
+
+clock_usage:
+    adr x0, msg_clock_usage
+    bl clock_puts
+    b exec_done
+
+// clock_check_alarm() — #49 alarm check, called at every
+// shell_execute entry. Fires "ALARM HH:MM" once when the local
+// time crosses the armed alarm (midnight-wrap aware). Preserves
+// x0-x2 (shell_execute state).
+.type clock_check_alarm, @function
+clock_check_alarm:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x0, x1, [sp, #-16]!
+    stp x2, xzr, [sp, #-16]!
+    adrp x9, g_clock_alarm_armed
+    add x9, x9, :lo12:g_clock_alarm_armed
+    ldr x9, [x9]
+    cbz x9, calarm_done
+    bl clock_now_sod                 // x0 = now sod
+    mov x19, x0
+    adrp x9, g_clock_prev_valid
+    add x9, x9, :lo12:g_clock_prev_valid
+    ldr x9, [x9]
+    cbz x9, calarm_init
+    adrp x9, g_clock_prev_sod
+    add x9, x9, :lo12:g_clock_prev_sod
+    ldr x20, [x9]                    // prev sod
+    adrp x9, g_clock_alarm_sod
+    add x9, x9, :lo12:g_clock_alarm_sod
+    ldr x1, [x9]                     // alarm sod
+    cmp x19, x20
+    b.ge calarm_nowrap
+    // Midnight wrap (now < prev): fire if alarm > prev or <= now.
+    cmp x1, x20
+    b.gt calarm_fire
+    cmp x1, x19
+    b.le calarm_fire
+    b calarm_update
+calarm_nowrap:
+    // Fire iff prev < alarm <= now.
+    cmp x20, x1
+    b.ge calarm_update               // prev >= alarm: already passed
+    cmp x1, x19
+    b.le calarm_fire
+    b calarm_update
+calarm_fire:
+    adr x0, msg_clock_alarm_fire
+    bl clock_puts
+    adrp x9, g_clock_alarm_sod
+    add x9, x9, :lo12:g_clock_alarm_sod
+    ldr x0, [x9]
+    bl clock_print_hm
+    adr x0, msg_crlf
+    bl clock_puts
+calarm_update:
+    adrp x9, g_clock_prev_sod
+    add x9, x9, :lo12:g_clock_prev_sod
+    str x19, [x9]
+    b calarm_done
+calarm_init:
+    adrp x9, g_clock_prev_sod
+    add x9, x9, :lo12:g_clock_prev_sod
+    str x19, [x9]
+    adrp x9, g_clock_prev_valid
+    add x9, x9, :lo12:g_clock_prev_valid
+    mov x10, #1
+    str x10, [x9]
+calarm_done:
+    ldp x2, xzr, [sp], #16
+    ldp x0, x1, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
     ret
 
 do_cap:
@@ -1986,7 +2463,8 @@ msg_help:
            "  stage2 <hex> <n>  validate CRC32 and stage payload\r\n" \
            "  panic             take a synchronous fault\r\n" \
            "  reboot            PSCI SYSTEM_RESET (TOPRGU fallback)\r\n" \
-           "  poweroff          PSCI SYSTEM_OFF (TOPRGU reset fallback)\r\n"
+           "  poweroff          PSCI SYSTEM_OFF (TOPRGU reset fallback)\r\n" \
+           "  clock [set|tz|alarm]  wall clock: show/set time, tz, alarm (#49)\r\n"
 cmd_help:     .asciz "help"
 cmd_echo:     .asciz "echo"
 cmd_history:  .asciz "history"
@@ -2001,6 +2479,10 @@ cmd_panic:    .asciz "panic"
 cmd_reboot:   .asciz "reboot"
 cmd_poweroff: .asciz "poweroff"
 arg_fallback: .asciz "--fallback"
+arg_clock_set:   .asciz "set"
+arg_clock_tz:    .asciz "tz"
+arg_clock_alarm: .asciz "alarm"
+arg_clock_off:   .asciz "off"
 cmd_ui:       .asciz "ui"
 cmd_llm:      .asciz "llm"
 cmd_cap:      .asciz "cap"
@@ -2009,6 +2491,7 @@ cmd_screen:   .asciz "screen"
 cmd_drawer:   .asciz "drawer"
 cmd_focus:    .asciz "focus"
 cmd_kpd:      .asciz "kpd"
+cmd_clock:    .asciz "clock"
 cmd_touch:    .asciz "touch"
 cmd_harness:  .asciz "harness"
 cmd_i2c:      .asciz "i2c"
@@ -2070,6 +2553,16 @@ msg_poweroff_fb:
     .asciz "poweroff: TOPRGU reset fallback (PMIC off map unknown)\r\n"
 msg_poweroff_fb_ret:
     .asciz "poweroff: fallback returned (no reset)\r\n"
+msg_clock:        .asciz "clock "
+msg_clock_set:    .asciz "clock set OK "
+msg_clock_tz:     .asciz "clock tz OK "
+msg_clock_alarm:  .asciz "clock alarm OK "
+msg_clock_alarm_off:
+    .asciz "clock alarm OFF\r\n"
+msg_clock_alarm_fire:
+    .asciz "ALARM "
+msg_clock_usage:
+    .asciz "usage: clock [set HH:MM:SS|tz <+/-minutes>|alarm HH:MM|off]\r\n"
 msg_ui:
     .asciz "ui: fb=0x"
 msg_cap_unk:  .asciz "cap: unknown id\r\n"

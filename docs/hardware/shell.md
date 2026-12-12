@@ -46,6 +46,11 @@ In polled mode (RX IRQ not routed, e.g. MT6795) it busy-polls instead of
 | `panic` | Take a synchronous fault (fault dump) |
 | `reboot` | PSCI `SYSTEM_RESET` (or TOPRGU watchdog reset with `reboot --fallback`) |
 | `poweroff` | PSCI `SYSTEM_OFF` (TOPRGU reset fallback with `poweroff --fallback`) |
+| `clock` | Wall clock (#49): show local time |
+| `clock set HH:MM:SS` | Set the wall-clock base (rebases uptime-derived time) |
+| `clock tz <+/-minutes>` | Set timezone offset in minutes (clamped to ±840) |
+| `clock alarm HH:MM` | Arm a daily alarm (checked at every command dispatch) |
+| `clock alarm off` | Disarm the alarm |
 
 `peek`/`poke` go through `kernel/irq/fault.S`'s guarded load/store, so a bad
 address returns a status instead of panicking. They are also gated behind the
@@ -82,6 +87,15 @@ The last 8 commands are kept in a ring; the up/down arrows recall them, and
   `test_initreboot.sh` (EL0 → IPC → PID 1 → syscall),
   `tests/unit/test_reset.sh` (forced fallback + fake TOPRGU writes).
 - IRQs do not preempt the shell; a long-running command is not interruptible.
+- The wall clock (#49) has no RTC source in-tree (the PMIC register map is
+  still unknown, #47/#48), so time-of-day is derived from
+  `timer_uptime_ns` plus the base set by `clock set`; before any `set` it
+  shows uptime-since-boot in UTC. Settings (base, tz, alarm) are in-memory
+  only — they do not persist across reboot until an RTC or AINA-FS-backed
+  store exists. The alarm is checked at every shell command dispatch
+  (including an empty line) and prints `ALARM HH:MM` once on crossing;
+  `clock` output is mirrored to the framebuffer console ring
+  (`fb_console_putc`). QEMU coverage: `tests/unit/test_clock.sh`.
 
 ## EL0 shell (`user/sh`, #53)
 
