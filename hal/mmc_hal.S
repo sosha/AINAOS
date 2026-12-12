@@ -244,7 +244,8 @@ g_mmc_bus_width:
 
 .global g_mmc_clock_hz
 g_mmc_clock_hz:
-    .zero 8                        // bus clock in Hz after mmc_init
+    .zero 8                        // programmed bus clock hclk/(4*div),
+                                   // recorded by mmc_clock_set_div
 
 .global g_mmc_csd
 g_mmc_csd:
@@ -442,6 +443,9 @@ fake_rd_rx:
     add x4, x4, :lo12:g_mmc_fake_lba
     ldr x4, [x4]
     lsl x4, x4, #9                 // lba * 512
+    add x9, x4, x3                   // store offset = lba*512 + ptr
+    cmp x9, #(1 << 20)
+    b.hs fake_rd_zero                // past the fake card (2048 blocks): reads as 0 (#30 review)
     adrp x5, g_mmc_fake_store
     add x5, x5, :lo12:g_mmc_fake_store
     add x5, x5, x4
@@ -497,6 +501,9 @@ fake_wr_tx:
     add x5, x5, :lo12:g_mmc_fake_lba
     ldr x5, [x5]
     lsl x5, x5, #9                   // lba * 512
+    add x9, x5, x4                   // store offset = lba*512 + ptr
+    cmp x9, #(1 << 20)
+    b.hs fake_wr_ret                 // past the fake card (2048 blocks): drop (#30 review)
     adrp x6, g_mmc_fake_store
     add x6, x6, :lo12:g_mmc_fake_store
     add x6, x6, x5
@@ -1127,6 +1134,16 @@ mmc_clock_set_div:
 9:
     mov x0, #EINVAL
 10:
+    cbnz x0, clk_done
+    // Record the programmed bus clock hclk/(4*div) for mmc_print_info
+    // (#30 review: was a hardcoded 25 MHz in mmc_init).
+    mov x9, #4
+    mul x9, x21, x9
+    udiv x9, x19, x9
+    adrp x10, g_mmc_clock_hz
+    add x10, x10, :lo12:g_mmc_clock_hz
+    str x9, [x10]
+clk_done:
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
@@ -1812,16 +1829,13 @@ mmc_init:
     bl mmc_clock_set_div
     cbnz x0, init_fail
 
-    // Record the negotiated transfer mode (#30): 1-bit legacy SDR at
-    // 25 MHz. A future 4/8-bit upgrade updates these two words.
+    // Record the negotiated transfer mode (#30): bus width is 1 (this
+    // driver never programs 4/8-bit; a future upgrade updates it).
+    // The clock word is recorded by mmc_clock_set_div from the
+    // programmed divider (hclk/(4*div)) — not hardcoded here.
     adrp x9, g_mmc_bus_width
     add x9, x9, :lo12:g_mmc_bus_width
     mov x10, #1
-    str x10, [x9]
-    adrp x9, g_mmc_clock_hz
-    add x9, x9, :lo12:g_mmc_clock_hz
-    movz x10, #0x7840
-    movk x10, #0x017D, lsl #16       // 25000000
     str x10, [x9]
 
     MMC_SET_STAGE 8
