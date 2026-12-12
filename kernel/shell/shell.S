@@ -1099,7 +1099,12 @@ clock_now_sod:
     ldp x29, x30, [sp], #16
     ret
 
-// clock_putc(w0 = ch) — one char to UART + FB console.
+// clock_putc(w0 = ch) — one char to UART + FB console. uart_putc
+// tail-branches to fb_console_putc (uart_putc_done), so the FB mirror
+// happens exactly once per char — do NOT call fb_console_putc again
+// here or every character doubles in the ring (#49 review). The mirror
+// also fires when the UART base is unset (uart_putc_done is reached on
+// the cbz path too).
 .type clock_putc, @function
 clock_putc:
     stp x29, x30, [sp, #-16]!
@@ -1108,8 +1113,6 @@ clock_putc:
     mov w19, w0
     mov w1, w19
     bl uart_putc
-    mov w0, w19
-    bl fb_console_putc
     ldp x19, xzr, [sp], #16
     ldp x29, x30, [sp], #16
     ret
@@ -1152,6 +1155,38 @@ clock_put2:
     add w20, w20, #'0'
     mov w0, w20
     bl clock_putc
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// clock_putdec(x0 = unsigned value) — decimal to UART + FB console
+// (mirrored counterpart of uart_putdec; the tz print used the UART-only
+// variant, leaving the ring line digit-less — #49 review).
+.type clock_putdec, @function
+clock_putdec:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    sub sp, sp, #32
+    mov x19, x0                      // value
+    add x20, sp, #32                 // buffer end (digits built backwards)
+1:
+    mov x10, #10
+    udiv x11, x19, x10
+    msub x9, x11, x10, x19           // rem = value % 10
+    add x9, x9, #'0'
+    sub x20, x20, #1
+    strb w9, [x20]
+    mov x19, x11
+    cbnz x19, 1b
+2:
+    ldrb w0, [x20]
+    bl clock_putc
+    add x20, x20, #1
+    add x9, sp, #32
+    cmp x20, x9
+    b.ne 2b
+    add sp, sp, #32
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
@@ -1317,14 +1352,28 @@ do_clock:
     cbz w1, clock_try_tz
     bl clock_parse_hms
     cbz w1, clock_usage
-    mov x19, x0                      // sod
+    mov x19, x0                      // entered sod = new LOCAL time
     bl clock_uptime_s
     adrp x1, g_clock_base_up_s
     add x1, x1, :lo12:g_clock_base_up_s
     str x0, [x1]
+    // Stored base is pre-tz: base = sod - tz*60, so clock_now_sod()
+    // (which adds tz back) displays the entered local time. Storing
+    // the raw sod made `set` off by the tz offset (#49 review).
+    adrp x9, g_clock_tz_min
+    add x9, x9, :lo12:g_clock_tz_min
+    ldr x9, [x9]
+    mov x10, #60
+    mul x9, x9, x10
+    sub x9, x19, x9
     adrp x1, g_clock_base_wall_s
     add x1, x1, :lo12:g_clock_base_wall_s
-    str x19, [x1]
+    str x9, [x1]
+    // Invalidate the alarm checker's prev sample: `set` may jump the
+    // clock backwards, which must not false-fire via the wrap branch.
+    adrp x1, g_clock_prev_valid
+    add x1, x1, :lo12:g_clock_prev_valid
+    str xzr, [x1]
     adr x0, msg_clock_set
     bl clock_puts
     mov x0, x19
@@ -1365,6 +1414,11 @@ clock_tz_clamp:
     adrp x1, g_clock_tz_min
     add x1, x1, :lo12:g_clock_tz_min
     str x0, [x1]
+    // A tz change jumps local time just like `set` does: resample the
+    // alarm checker instead of letting the wrap branch false-fire.
+    adrp x1, g_clock_prev_valid
+    add x1, x1, :lo12:g_clock_prev_valid
+    str xzr, [x1]
     mov x19, x0
     adr x0, msg_clock_tz
     bl clock_puts
@@ -1375,7 +1429,7 @@ clock_tz_clamp:
     neg x19, x19
 clock_tz_print:
     mov x0, x19
-    bl uart_putdec
+    bl clock_putdec
     adr x0, msg_crlf
     bl clock_puts
     b exec_done
@@ -1401,6 +1455,11 @@ clock_try_alarm:
     add x1, x1, :lo12:g_clock_alarm_armed
     mov x2, #1
     str x2, [x1]
+    // Resample prev on (re-)arm: a stale prev from a previous arming
+    // could make an already-passed alarm instant-fire (#49 review).
+    adrp x1, g_clock_prev_valid
+    add x1, x1, :lo12:g_clock_prev_valid
+    str xzr, [x1]
     adr x0, msg_clock_alarm
     bl clock_puts
     mov x0, x19

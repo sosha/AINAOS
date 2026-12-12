@@ -47,7 +47,7 @@ In polled mode (RX IRQ not routed, e.g. MT6795) it busy-polls instead of
 | `reboot` | PSCI `SYSTEM_RESET` (or TOPRGU watchdog reset with `reboot --fallback`) |
 | `poweroff` | PSCI `SYSTEM_OFF` (TOPRGU reset fallback with `poweroff --fallback`) |
 | `clock` | Wall clock (#49): show local time |
-| `clock set HH:MM:SS` | Set the wall-clock base (rebases uptime-derived time) |
+| `clock set HH:MM:SS` | Set local time (rebases uptime-derived time, tz re-applied on display) |
 | `clock tz <+/-minutes>` | Set timezone offset in minutes (clamped to ±840) |
 | `clock alarm HH:MM` | Arm a daily alarm (checked at every command dispatch) |
 | `clock alarm off` | Disarm the alarm |
