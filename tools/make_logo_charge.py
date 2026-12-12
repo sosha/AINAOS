@@ -19,10 +19,10 @@ RGBA8888; 856x856 slots are the square charge-mode screens LK centers):
                way; leaving them stock would patch #131313/teal rectangles
                over our frames.
   slot 84     856x856 over-voltage warning ("please disconnect charger")
-  slot 85     856x856 "Charging" bolt screen
+  slot 85     856x856 "charging" bolt screen
   slot 86     856x856 "Power is low" bolt screen
   slot 87     full-size near-black (max channel 40): left stock
-  slots 88/89 856x856 "Charging paused, battery temperature too low/high"
+  slots 88/89 856x856 "charging paused, battery temperature too low/high"
 
 This tool splices AINAOS-styled replacements (ink background, orange slab
 accents, Gucina type) into slots 0, 1, 2, 3..50, 51..83, 84, 85, 86, 88, 89.
@@ -215,10 +215,10 @@ def slot_images():
             gw, gh = (46, 47) if ch == "%" else (30, 46)
             imgs[51 + s * 11 + j] = digit_glyph(ch, gw, gh, bg)
     imgs[84] = warning_screen(["Over-voltage:", "please disconnect", "the charger"])
-    imgs[85] = bolt_screen("Charging", with_circle=False)
+    imgs[85] = bolt_screen("charging", with_circle=False)
     imgs[86] = bolt_screen("Power is low", with_circle=True)
-    imgs[88] = warning_screen(["Charging paused.", "Battery temperature", "is too low."])
-    imgs[89] = warning_screen(["Charging paused.", "Battery temperature", "is too high."])
+    imgs[88] = warning_screen(["charging paused.", "Battery temperature", "is too low."])
+    imgs[89] = warning_screen(["charging paused.", "Battery temperature", "is too high."])
     return imgs
 
 
