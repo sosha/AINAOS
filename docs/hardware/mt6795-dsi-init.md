@@ -65,6 +65,36 @@ need the MT6331 datasheet mapping. `DSI_PHY_clk_setting`
 (VA rel. 0x585688) opens with a similar PMIC block at 0x8444–0x8456
 (masks/shifts likewise extractable) before the PHY register writes.
 
+## Symbol map (expanded, from decoded kallsyms)
+
+Beyond the table above, the stock kallsyms (fully decoded — see
+s6e3ha0-init.md recovery method) gives the DSI driver surface:
+`DSI_Reset` (0x57CC78 rel.), `ddp_dsi_reset`, `DSI_SetMode`,
+`DSI_SetVdoFrmMode`, `ddp_dsi_is_busy`/`is_idle`, `DSI_Swap_Port`,
+`DSI_DisableClk`, `DSI_clk_ULP_mode`, `DSI_clk_HS_state/mode`,
+`_dsi_cmd_mode_parse_state`, `DSI_DumpRegisters`,
+`DSI_WaitForNotBusy`, `ddp_dsi_stop`, `ddp_dsi_build_cmdq`,
+`DSI_WaitVMDone`, `DSI_SleepOut`, `DSI_Wakeup`,
+`DSI_BackupRegisters`, `DSI_RestoreRegisters`,
+`DSI_BIST_Pattern_Test`, `DSI_PS_Control`, `DSI_TXRX_Control`,
+`Panel_Master_DDIC_config` (0x5BFDA4), `ddp_dsi_switch_lcm_mode`.
+
+Open puzzle: the VA range around `DSI_PHY_clk_setting`
+(0x585688 rel.) disassembles — under both delta 0 and the
+`+0x80000` delta proven at `lcm_init` — into a dense forest of
+tiny PMIC bitfield-setter thunks (lock/config/unlock/ret, one per
+register bitfield, mostly without kallsyms entries), and the
+register writes in `ddp_dsi_config`'s window are likewise mostly
+PMIC setters (regs 0x88xx). `DSI_PHY_clk_setting`'s own body is
+therefore not at its naive VA→fileoff mapping: this region's
+section delta differs (per-section VA/fileoff deltas, as with
+__start_rodata), or the body is reached via the setter forest.
+Immediate-constant scans find no `0x1401B000`/`0x10215000`
+materialization except one coincidental pair, so TX/DSI bases are
+loaded from globals/ioremap structures, not immediates.
+`ddp_dsi_power_on`'s PMIC sequence above was extracted at the
+wrapper level and is delta-independent (called via relative bl).
+
 ## Next steps
 
 1. Transcribe `DSI_PHY_clk_setting` register writes to MIPI_TX0
