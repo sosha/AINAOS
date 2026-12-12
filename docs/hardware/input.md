@@ -29,6 +29,12 @@ getevent + DTB.
 | Base address | **not exposed** (no `phys_addr` in sysfs; `MTKFB@0` DTB node has no `reg`) | sysfs / DTB |
 
 The stock framebuffer base is therefore not recorded — it is not exposed.
+(Note: the static DTB `memory@00000000` node claims only 488 MiB
+`0x40000000 + 0x1E800000`; runtime `/proc/meminfo` reports ≈2.65 GiB —
+the bootloader patches the memory description, so the static DTB is
+not authoritative for installed RAM. Forensic correction pass,
+2026-11-19. Stock touch/PMIC/AK4375 drivers are built into the
+kernel — no loadable modules exist on stock.)
 (The LK framebuffer base AINAOS reuses, observed on device as
 `0xF1FC0000`, is the LK left-over, tracked separately in #17, not the
 stock `mtkfb` allocation.)
@@ -43,7 +49,8 @@ stock `mtkfb` allocation.)
 | Sysfs path | `/devices/bus.2/11009000.I2C2/i2c-2/2-0020/input/input3` | `input-devices.txt` |
 | Raw input node | `/dev/input/event3` (`synaptics_dsx_i2c`) | `input-devices.txt` |
 | Framework wrapper | `mtk-tpd`, `/dev/input/event4` | `input-devices.txt` |
-| Interrupt | EINT6, `TOUCH_PANEL` (`mediatek,TOUCH_PANEL-eint` in the stock DTB) | extracted DTB |
+| Interrupt | EINT6, `TOUCH_PANEL` (`mediatek,TOUCH_PANEL-eint` in the stock DTB); trigger level+edge (`interrupts=<0x06 0x02>`), debounce 0 — salvaged from the 2026-11-19 forensic reports (`~/android` CLAUDE_VERIFICATION_REPORT, since deleted). EINT6 is an interrupt-controller line, **not** GPIO6; the physical GPIO carrying it is not established (forensic correction pass) | extracted DTB |
+| I2C4 speed | `def_speed` 0x8C (140) on BLU (AK4375 codec bus; Allview reference is 0x82) | DTB comparison, 2026-11-19 report |
 | Reset GPIO | **not exposed** — no reset property in the stock DTB (re-checked 2026-12-11: `TOUCH_PANEL@6` present, no synaptics/reset node) and nothing in sysfs; driven from the stock board file per `stock-runtime.md` | DTB / sysfs |
 
 Capabilities from `getevent -pl /dev/input/event3` (live, 2026-12-11):

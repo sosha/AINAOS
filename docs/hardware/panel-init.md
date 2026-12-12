@@ -1,5 +1,10 @@
 # Samsung S6E3HA0 Init Sequence Extraction & Panel Specification (#39)
 
+> **Superseded:** the recovered init sequence and register map now live in
+> `docs/hardware/s6e3ha0-init.md` (from the stock kernel binary) and
+> `docs/hardware/mt6795-dsi-init.md` (DSI/PHY). This early stub is kept
+> only for provenance; note it mislabels the TX0 base as DSI0.
+
 This document extracts panel specifications and initialization details for the Samsung S6E3HA0 WQHD display on the BLU Pure XL / MediaTek MT6795 from the LK reference material and stock runtime evidence.
 
 ---
