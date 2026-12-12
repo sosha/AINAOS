@@ -8,6 +8,8 @@
 //   - write() and getpid()/time() syscalls,
 //   - EFAULT on a kernel pointer and on an address past the user window,
 //   - yield() and sleep() round trips,
+//   - fb_info()/fb_flush() syscalls: draw a rect into the mapped
+//     framebuffer from EL0 and read it back (#56 EL0 draw path),
 //   - a direct EL0 load from kernel memory, which must kill the task instead of
 //     panicking the kernel.
 
@@ -77,6 +79,54 @@ user_program_start:
     mov x2, #(msg_sleep_end - msg_sleep)
     bl u_write
 
+    // fb_info(): map the framebuffer into our user window, draw a
+    // 40x20 brand-orange rect at (100,100) by direct pixel writes,
+    // fb_flush(), then read the centre pixel back (#56 EL0 draw path).
+    adr x26, fbinfo_buf                // static buffer (stack unused here)
+    mov x0, x26
+    mov x8, #9
+    svc #0
+    cbnz x0, u_fail
+    ldr x19, [x26]                     // mapped FB user VA
+    cbz x19, u_fail
+    ldr w20, [x26, #8]                 // width
+    cmp w20, #140
+    b.lo u_fail
+    ldr w21, [x26, #16]                // stride (bytes)
+    ldr w22, [x26, #12]                // height
+    cmp w22, #120
+    b.lo u_fail
+    movz w23, #0x6AFF
+    movk w23, #0xFF2B, lsl #16         // COL_ORANGE word 0xFF2B6AFF
+    mov x24, #100                      // y
+fb_y:
+    mov x25, #100                      // x
+fb_x:
+    mul x0, x24, x21
+    add x0, x0, x25, lsl #2
+    add x0, x0, x19
+    str w23, [x0]
+    add x25, x25, #1
+    cmp x25, #140
+    b.lo fb_x
+    add x24, x24, #1
+    cmp x24, #120
+    b.lo fb_y
+    mov x8, #10                        // fb_flush()
+    svc #0
+    cbnz x0, u_fail
+    mov x0, #110                       // centre pixel (120,110)
+    mul x0, x0, x21
+    add x0, x0, #480
+    add x0, x0, x19
+    ldr w0, [x0]
+    cmp w0, w23
+    b.ne u_fail
+    mov x0, #1
+    adr x1, msg_fb
+    mov x2, #(msg_fb_end - msg_fb)
+    bl u_write
+
     // Announce the isolation probe, then read a kernel address from EL0.
     mov x0, #1
     adr x1, msg_probe
@@ -121,6 +171,9 @@ msg_yield_end:
 msg_sleep:
     .ascii "EL0-USER: sleep ok\r\n"
 msg_sleep_end:
+msg_fb:
+    .ascii "EL0-USER: fb draw ok\r\n"
+msg_fb_end:
 msg_probe:
     .ascii "EL0-USER: probing kernel VA 0x40080000\r\n"
 msg_probe_end:
@@ -130,6 +183,9 @@ msg_readable_end:
 msg_fail:
     .ascii "EL0-USER: FAIL\r\n"
 msg_fail_end:
+    .align 8
+fbinfo_buf:
+    .skip 32                           // fb_info out {va,w,h,stride,fmt}
 
 .global user_program_end
 user_program_end:

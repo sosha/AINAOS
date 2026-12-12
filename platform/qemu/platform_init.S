@@ -84,6 +84,15 @@ platform_init:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     bl board_mm_init
+    // Publish the QEMU fake framebuffer mode (1440x2560 RGBA8888 at
+    // 0x48000000 — the same mode the shell `ui <addr>` command sets),
+    // so fb_info/SYS_FB_INFO and the first fb_ui_render work without
+    // an interactive `ui` command (EL0 draw path, #56).
+    movz x0, #0x4800, lsl #16        // 0x48000000
+    mov x1, #1440
+    mov x2, #2560
+    mov x3, #5760
+    bl fb_set_mode
     bl board_irq_init                // x0 = 33 (ignored; start.S re-reads it)
     ldp x29, x30, [sp], #16
     ret

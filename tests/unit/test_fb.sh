@@ -153,7 +153,7 @@ expect() {
     fi
 }
 
-expect "ui: fb=0x0000000000000000"       "ui reports null fb before setup"
+expect "ui: fb=0x0000000048000000"       "ui reports boot-published fake fb (platform_init, #56)"
 expect "bad hex"                         "ui rejects malformed address"
 expect "ui: fb=0x0000000048000000"       "ui rendered Slab-Metro dashboard at 0x48000000"
 expect "peek 0x0000000048000000 = 0xFF141414FF141414" "background ink (#141414)"

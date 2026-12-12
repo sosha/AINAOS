@@ -74,6 +74,27 @@ aina_getpid:
     svc #0
     ret
 
+// aina_fb_info(x0 = out) -> 0 / -errno. SYS_FB_INFO (9).
+// Fills out[0..23] = {u64 user_va, u32 width, u32 height, u32 stride,
+// u32 fmt} and maps the framebuffer into this task's user window, so
+// EL0 apps can draw by writing pixels directly at user_va (word =
+// 0xAARRGGBB-ish kernel pixel format, e.g. brand orange 0xFF2B6AFF).
+.global aina_fb_info
+.type aina_fb_info, @function
+aina_fb_info:
+    mov x8, #9
+    svc #0
+    ret
+
+// aina_fb_flush() -> 0. SYS_FB_FLUSH (10): cache clean + scanout
+// trigger after direct FB writes.
+.global aina_fb_flush
+.type aina_fb_flush, @function
+aina_fb_flush:
+    mov x8, #10
+    svc #0
+    ret
+
 // aina_time_ns() -> x0 = monotonic nanoseconds. SYS_TIME (8).
 .global aina_time_ns
 .type aina_time_ns, @function

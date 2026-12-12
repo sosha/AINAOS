@@ -11,6 +11,8 @@
 #   * write() with a kernel pointer returns -EFAULT,
 #   * write() with a pointer past the user window returns -EFAULT,
 #   * yield() and sleep() round-trip through the scheduler,
+#   * fb_info()/fb_flush() draw a rect from EL0 into the mapped
+#     framebuffer and read it back (#56 EL0 draw path),
 #   * an EL0 load from kernel memory (0x40080000) raises a lower-EL data abort
 #     and the kernel kills the task instead of panicking.
 set -eu
@@ -54,6 +56,7 @@ expect "EL0-USER: hello from EL0" "write() from EL0 reached the UART"
 expect "EL0-USER: EFAULT ok" "kernel pointer and out-of-window pointer returned EFAULT"
 expect "EL0-USER: yield ok" "yield() returned to the task"
 expect "EL0-USER: sleep ok" "sleep() woke the task through the timer"
+expect "EL0-USER: fb draw ok" "EL0 drew + read back a framebuffer rect (fb_info/fb_flush #56)"
 expect "EL0-USER: probing kernel VA 0x40080000" "user program reached the isolation probe"
 
 if grep -Eq 'EL0: killed task 1 ESR=0x0*[0-9A-Fa-f]+ FAR=0x0*40080000' "$log"; then

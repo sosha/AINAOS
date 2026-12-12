@@ -18,9 +18,14 @@ Design tokens (`COL_INK`, `COL_CARD`, `COL_PAPER`, `COL_MUTED`,
 RGBA8888) and the visual rules are in `docs/gui-spec.md` §3.2/§3.3 —
 this document covers the *programming* surface.
 
-> Scope note: the toolkit currently draws **kernel-side screens only**.
-> EL0 apps cannot draw yet (there is no framebuffer syscall; a future
-> draw-mailbox/SHM path is the planned route). "Launching an app" from
+> Scope note: the toolkit primitives draw **kernel-side screens only**.
+> EL0 apps draw differently: `SYS_FB_INFO` (9) maps the framebuffer
+> into the task's user window and returns {va, width, height, stride,
+> fmt}; EL0 writes pixels directly there and calls `SYS_FB_FLUSH` (10)
+> (cache clean + scanout trigger). `user/lib/libaina.S` wraps both
+> (`aina_fb_info`/`aina_fb_flush`); `user/el0test.S` proves the path
+> (draws a rect from EL0, reads it back). A windowed/mailbox EL0 UI
+> on top of this is future work. "Launching an app" from
 > the launcher therefore means opening a screen/drawer or dispatching a
 > registered capability (§Capability Registry in `docs/gui-spec.md` §5);
 > EL0 exec (`user/sh`, `user/init`) is driven by init/the shell, not yet
@@ -127,7 +132,8 @@ Closing any app/screen is the same gesture everywhere: tap (anywhere on
 non-HOME screens returns HOME), `screen home`, or the keypad LONG/HOME
 paths. There is no per-app window lifecycle yet — screens are global
 state (`g_ui_screen`/`g_ui_drawer`/`g_ui_focus_p1`), which is the demo
-scope. EL0 app windows are future work tied to `#45` + an EL0 draw path.
+scope. EL0 windows/compositing are future work tied to `#45`; the
+raw EL0 draw path (mapped FB + flush, see scope note) exists today.
 
 ## Small example: the DEMO screen
 
