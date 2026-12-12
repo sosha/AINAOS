@@ -21,7 +21,7 @@
 //   strings: aina_strlen, aina_strcmp, aina_strncmp
 //   output:  aina_putc, aina_puts, aina_printf (%s %d %u %x %c %%), 
 //   syscalls: aina_exit, aina_write, aina_read, aina_yield,
-//             aina_getpid, aina_time_ns
+//             aina_getpid, aina_time_ns, aina_fb_info, aina_fb_flush
 //
 // Compiled to an empty TU unless LIBAINA_BUILD is defined (the kernel
 // payload find picks up user/ sources too; same pattern as flat_hello.S).

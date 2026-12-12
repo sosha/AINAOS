@@ -381,3 +381,45 @@ Next:
   `7b9724f2...` (all slot fits + round-trips verified), flashed
   logo-only (8192 KB OKAY) with the phone left in fastboot for
   user-run boot + off-mode charging tests (photos pending).
+
+## 2026-12-10/11 — MMC + stage-2 boot verified on hardware (TWRP dd)
+
+- Device: BLU Pure XL (<redacted>), stock Android at start (`boot` p7
+  `cf2b71c1...`). Method: TWRP adb `dd` to `by-name/boot` (p7) with
+  readback prefix-hash verification; preloader (`boot0`) never written.
+- Observed: after the CNTPCT_EL0-freeze PMU-timer fallback and the MSDC
+  divider csinc fix, `mmc_init` completes on hardware (stage 9, rc=0,
+  OCR `0xC0FF8000`, hclk 200 MHz); GPT parses; a valid cache stage-2
+  blob CRC-verifies and jumps to `0x46200000`; a corrupted cache header
+  falls back to the built-in payload; expdb dump valid=2 corrupt=0.
+  Charge UI verified on device: orange bolt/colours after the BGRA
+  emit swap (#120), digit glyphs on matched backgrounds (#122).
+- Touch presence confirmed: sysfs `2-0020` on I2C bus 2, kernel driver
+  `synaptics_dsx_i2c` + `mtk-tpd`, F12 absolute reporting.
+- Restore: stock `boot` (p7) rewritten via TWRP dd, full-partition
+  readback `cf2b71c1...`, Android verified booting
+  (`sys.boot_completed=1`). AINAOS charge logo intentionally kept on
+  `logo` (p11, `63c70dcc...`); stock logo `dbef6882...` left in backup.
+- Next: device session for PDT photo-read (#45), GUI pixels (#125),
+  splash v4 + charge photos, silicon LLM tok/s (#70) — under #137.
+
+## 2026-12-12 — Host-side only (no device): review fixes + EL0 draw
+
+- Device: unavailable (in use as stock Android daily driver).
+- Image: `build/boot.img` at HEAD `0eec988`, sha256 `d9ebfbc4...`
+  (57,344 B; reproducible — rebuild verified byte-identical);
+  `build/logo-ainaos-charge.img` sha256 `6ad551e8...` (not flashed).
+- Observed (QEMU): PDT dump hang fixed (`5ef8f4a`, LR save in
+  `pdt_emit`); splash v4 generated (red "just ^" correction,
+  `32bc7e2`); clock FB-mirror/set-semantics/alarm fixes (`4093bda`);
+  `parse_dec` overflow saturation + splash font-portability
+  (`a637b7a`, closes #141); eMMC fake-store guards + programmed-clock
+  recording (`ac45d1f`); TOPRGU fallback gated to MT6795 builds
+  (`b1843b0`); EL0 framebuffer draw proven end-to-end with QEMU
+  fake-FB mode published at boot (`0eec988`, #56).
+- Tests: targeted QEMU re-runs PASS (test_clock, test_el0, test_el0sh,
+  test_fb, test_gui, test_lumen_home, test_touch_home, test_mmc,
+  test_reset, test_logo120, test_stage2full, test_shell).
+- Restore: n/a (nothing flashed).
+- Next: Tier-1 device session (#137) when the phone is available;
+  capture checklist in `docs/bringup/README.md`.
