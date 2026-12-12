@@ -1,26 +1,20 @@
-# S6E3HA0 panel init — research notes (#39)
+# S6E3HA0 panel init — recovered from stock kernel (#39)
 
-Status: **partial**. The panel identity, framebuffer geometry and the
-DISPSYS/MIPI register map are established from stock artifacts (below).
-The DSI init-command sequence itself is **not yet extracted**: it lives
-in the stock kernel's LCM driver table, and neither the `blu-xl`
-submodule nor public code indexes contain the MTK `gn_smd_s6e3ha0_wqhd`
-driver source (searches 2026-12-12, see "Upstream search"). This note
-records exactly what is verified, what was tried, and the next steps.
-Do not program the panel from mainline data until the sequence is
-recovered — a wrong init can hang the DSI host or stress the panel.
+Status: **recovered**. The DSI init-command sequence below was
+transcribed from the stock kernel's `gn_smd_s6e3ha0_wqhd` LCM driver
+(`lcm_init`, disassembled — see "Recovery method"). Panel identity,
+framebuffer geometry and the DISPSYS/MIPI register map come from
+stock artifacts. Programming the panel from this sequence still
+needs the DSI host/PHY programming of #40/#41; command IDs, order
+and delays here are exact as shipped.
 
-## Verified from stock artifacts
-
-### Panel identity
+## Panel identity
 
 - `/proc/cmdline` (stock runtime dump, `docs/hardware/stock-runtime/cmdline.txt`):
   `lcm=1-gn_smd_s6e3ha0_wqhd` — Samsung S6E3HA0, WQHD 1440×2560.
-- Stock kernel Image contains the same string exactly once
-  (`gn_smd_s6e3ha0_wqhd` at Image file offset `0xb9b1b8` in the
-  decompressed Image from `reference/firmware/boot.img`).
+- Stock kernel Image contains the name string at fileoff `0xB9B1B8`.
 
-### Framebuffer geometry (stock mtkfb)
+## Framebuffer geometry (stock mtkfb)
 
 From `docs/hardware/stock-runtime/fb.txt`:
 
@@ -32,87 +26,117 @@ bits_per_pixel=32
 modes=U:1440x2560p-0
 ```
 
-### DTB register map (extracted from stock boot.img)
+## DTB register map (extracted from stock boot.img)
 
-Stock `boot.img` (unpatched, `reference/firmware/boot.img`,
-sha256 `237b7273…` per `device-backup-manifest.txt`) carries a gzip
-kernel (decompresses to 14,860,324-byte Image) plus an appended DTB
-(27,929 bytes at kernel-blob offset 6438161). Decompiled with `dtc`
-1.6.1; display-relevant nodes:
+Stock `boot.img` (unpatched, `reference/firmware/boot.img`) carries a
+gzip kernel (14,860,324-byte Image) plus an appended DTB (27,929
+bytes at kernel-blob offset 6438161). Decompiled with `dtc` 1.6.1;
+display-relevant nodes:
 
-| Block | Base | Size | Notes |
-|---|---|---|---|
-| DISPSYS | 0x14000000 | 0x1000 + siblings | aggregate node below |
-| DISP_OVL0 | 0x1400C000 | 0x1000 | |
-| DISP_OVL1 | 0x1400D000 | 0x1000 | |
-| DISP_RDMA0/1/2 | 0x1400E000/0x1400F000/0x14010000 | 0x1000 | |
-| DISP_WDMA0/1 | 0x14011000/0x14012000 | 0x1000 | |
-| DISP_COLOR0/1 | 0x14013000/0x14014000 | 0x1000 | |
-| DISP_AAL | 0x14015000 | 0x1000 | |
-| DISP_GAMMA | 0x14016000 | 0x1000 | |
-| DISP_MERGE | 0x14017000 | 0x1000 | (+ further 0x14018000–0x14021000 siblings in the aggregate `reg` list) |
-| MIPI_TX0 | 0x10215000 | 0x1000 | DSI TX |
-| MIPI_TX1 | 0x10216000 | 0x1000 | |
-| MIPI_RX_ANA_CSI0/1/2 | 0x10217000/8/9 | 0x1000 | camera RX, not display |
-| DSI_TE_1 eint | — | — | TE interrupt node `mediatek, DSI_TE_1-eint` |
+| Block | Base | Size |
+|---|---|---|
+| DISPSYS (aggregate) | 0x14000000 | 0x1000 + siblings |
+| DISP_OVL0 | 0x1400C000 | 0x1000 |
+| DISP_OVL1 | 0x1400D000 | 0x1000 |
+| DISP_RDMA0/1/2 | 0x1400E000/0x1400F000/0x14010000 | 0x1000 |
+| DISP_WDMA0/1 | 0x14011000/0x14012000 | 0x1000 |
+| DISP_COLOR0/1 | 0x14013000/0x14014000 | 0x1000 |
+| DISP_AAL | 0x14015000 | 0x1000 |
+| DISP_GAMMA | 0x14016000 | 0x1000 |
+| DISP_MERGE | 0x14017000 | 0x1000 |
+| MIPI_TX0 | 0x10215000 | 0x1000 |
+| MIPI_TX1 | 0x10216000 | 0x1000 |
+| MIPI_RX_ANA_CSI0/1/2 | 0x10217000/8/9 | 0x1000 (camera RX) |
+| DSI_TE_1 eint | — | `mediatek, DSI_TE_1-eint` |
 
-The aggregate `DISPSYS@0x10002000` node lists all of the above in one
-`reg` array (including `0x10215000/0x10216000`) with a long IRQ list
-(SPI numbers in the 0x8a–0xcc range as stored). Full decompile is
-reproducible: split the boot.img kernel blob at the `d00dfeed` magic,
-trim to 27,929 bytes, `dtc -I dtb -O dts`.
+Reproduce: split the boot.img kernel blob at the `d00dfeed` magic,
+trim to 27,929 bytes, `dtc -I dtb -O dts`. The DTB has no panel init
+commands (MTK LCM init lives in the kernel driver, selected by the
+`lcm=` cmdline string).
 
-Note the DTB contains **no panel init commands** — on MTK platforms the
-LCM init sequence is a table in the kernel's LCM driver, selected by
-the `lcm=` cmdline string above.
+## Recovery method (stock kernel Image)
 
-## Upstream search (negative results, 2026-12-12)
+1. Decompress the gzip kernel from `reference/firmware/boot.img`.
+2. Decode the embedded kallsyms table (addresses at fileoff
+   `0xA33200`, 55,491 symbols; names at `0xA9FA00`; markers at
+   `0xB47600`; token table at `0xB47D00`). VA↔fileoff delta is a
+   uniform `+0x80000` (`VA = 0xFFFFFFC000000000 + 0x80000 + fileoff`)
+   once anchored via `linux_banner` (rodata) — the Image packs
+   sections while VA aligns them, bridged by the `text_offset`.
+3. The panel-name string VA (`0xFFFFFFC000C1B1B8`) is referenced by
+   absolute pointer at fileoff `0xD8F528`: the `lcm_driver` struct.
+   Fields match the MTK layout exactly (`set_util_funcs` +0x08,
+   `get_params` +0x10, `init` +0x18, `suspend` +0x20, `resume` +0x28,
+   `init_power` +0x30, `suspend_power` +0x38, `resume_power` +0x40,
+   `update` +0x48), confirming identity.
+4. `lcm_init` (VA `0xFFFFFFC000386B50`) is straight-line code:
+   GPIO reset, `mdelay`s via the util-func table, and DSI short
+   writes via `util[+80]` (send_cmdq) with a stack cmdq buffer.
+   Each send packs one u32: `[0x00][DI][CMD][PARAM0]` little-endian
+   (DI `0x05` = DCS short write, 0 params; `0x15` = 1 param).
 
-- `blu-xl` submodule: defconfig + device makefiles + firmware blobs
-  only — no kernel source, no DTB, no panel driver.
-- `vufa/android_kernel_mt6795` (MT6795 vendor kernel):
-  `drivers/misc/mediatek/lcm/` carries Truly panels only
-  (`nt35598_wqhd…`, `r63319/r63419/r63423_wqhd…`) — no Samsung panel.
-- Sourcegraph (fork/archived included) and GitHub code search:
-  no indexed hits for `gn_smd_s6e3ha0_wqhd` / `lcm_s6e3ha0` /
-  `s6e3ha0_wqhd` in MTK trees.
-- Mainline Linux has `drivers/gpu/drm/panel/panel-samsung-s6e3ha0.c`
-  (Exynos DRM) — same panel family, different SoC/DSI driver and
-  possibly different module/gate init. **Not** copied here; treat as
-  unverified reference only until cross-checked against the stock
-  binary table.
+## Init sequence (lcm_init, transcribed)
 
-## Kernel-binary extraction status
+Reset pin is GPIO6 (`0x8000006A` in MTK GPIO enum encoding):
 
-Decompressed stock Image is at hand (14,860,324 bytes). Attempts to
-locate the LCM driver struct via the name string failed so far:
+| Step | Action | Detail |
+|---|---|---|
+| 1 | GPIO6 mode/dir/out | mode=GPIO(0), dir=OUT(1), out=HIGH(1) |
+| 2 | delay | mdelay(10) |
+| 3 | GPIO6 out=LOW | reset asserted |
+| 4 | delay | mdelay(15) |
+| 5 | GPIO6 out=HIGH | reset released |
+| 6 | delay | mdelay(10) |
+| 7 | DSI send | cmd `0x11` Sleep Out (DI 0x05, no params) |
+| 8 | delay | mdelay(20) |
+| 9 | DSI send | cmd `0x35` TE On (DI 0x15, param 0x00) |
+| 10 | DSI send | cmd `0x53` Write CTRL Display Brightness (DI 0x15, param 0x20) |
+| 11 | DSI send | cmd `0x51` Write Display Brightness (DI 0x15, param 0x00) |
+| 12 | DSI send | cmd `0x55` Write CABC Minimum Brightness (DI 0x15) — param `0x00`, or `0x02` if util-func field at +192 == 1 |
+| 13 | delay | mdelay(120) |
+| 14 | DSI send | cmd `0x29` Display On (DI 0x05, no params) |
 
-- Absolute-pointer scan for the string VA under six candidate kernel
-  VA bases (PA `0x40000000±text_offset`, `0xFFFFFFC0…` variants): no hits.
-- ADRP+ADD scan for the string page under the same bases: no hits.
+Raw cmdq words (little-endian u32 as stored): `0x00110500`,
+`0x00351500`, `0x20531500`, `0x00511500`, `0x00551500` (or
+`0x02551500` when util+192==1), `0x00290500`.
 
-So the kernel VA base assumed by those scans is wrong, or the string
-is referenced only via a compared-at-runtime path (e.g. matched from
-the `lcm=` cmdline with `strcmp` reached via ADRP to a different
-anchor). Next steps, in order:
+Panel power rails are separate (`lcm_init_power`, VA
+`0xFFFFFFC0003869F0`, called by the framework before `init`);
+backlight level changes go through `lcm_setbacklight_cmdq`
+(VA `0xFFFFFFC0003868E4`), not this sequence.
 
-1. Recover the kernel VA base from the embedded kallsyms table
-   (token-compressed symbol table near the end of the Image;
-   `CONFIG_KALLSYMS` is typical on MTK vendor kernels). With `_text`
-   and symbol addresses known, ADRP/absolute scans become anchored.
-2. Alternatively pass the Image to a disassembler (capstone) and find
-   the code comparing against the `lcm=` string; follow to the
-   `lcm_driver` struct (name ptr + init fn ptr), then read the
-   init function's command table (`{cmd, count, params[]}` entries
-   in `.rodata`) and transcribe it here.
-3. Cross-check any recovered sequence against mainline
-   `panel-samsung-s6e3ha0` reset/exit/sleep command IDs for sanity.
+## get_params (lcm_get_params, VA 0xFFFFFFC000386D08)
+
+Fills a 736-byte zeroed struct. Nonzero fields written:
+
+| Offset | Value | Likely meaning |
+|---:|---:|---|
+| +0 | 2 | type = DSI |
+| +8 | 3 | |
+| +12 | 1 | |
+| +16 | 1440 | width |
+| +20 | 2560 | height |
+| +368 | 4 | DSI data lanes (in DSI sub-struct) |
+| +384 | 2 | DSI mode/format flags |
+| +392 | 2 | |
+| +400 | 256 | |
+| +484 | 1 (byte) | |
+| +492 | 1 (byte) | |
+| +532 | 390 | |
+| +544 | 3 | |
+| +556 | 1 | |
+| +564 | 1 | |
+| +632 | 1 | |
+
+Offsets past +368 are the DSI sub-structure (lane count 4 at +368 is
+the confident read); exact field names need the MTK 3.10
+`lcm_params` definition to label the rest — values above are exact.
 
 ## Feeds
 
-- #40 (DSI host/MIPI PHY): TX bases above; PHY register programming
-  still to be recovered from the same stock driver.
+- #40 (DSI host/MIPI PHY): TX bases from the DTB table; PHY register
+  programming still to be recovered from the stock DSI/PHY driver.
 - #41 (OVL0→RDMA0 pipeline): OVL0/RDMA0 bases above; LK already
   configures this path on device (current AINAOS reuses LK's FB).
-- #43 (backlight): PWM is typically via the panel's WLED registers in
-  the same init table (brightness commands) — recovered with step 2.
+- #43 (backlight): brightness commands `0x51`/`0x53`/`0x55` above;
+  runtime level via `lcm_setbacklight_cmdq`.
