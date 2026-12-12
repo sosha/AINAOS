@@ -190,24 +190,27 @@ by `tests/unit/test_lumen_home.sh`.
 Screens are selected by `g_ui_screen` (`0=HOME`/Diagnostics, `1=LOCK`,
 `2=HARNESS`, `3=CONSOLE`, `4=DEMO` — the `#56` toolkit example,
 `docs/toolkit.md` — `5=START` HOME, `#138` — `6=LUMEN` HOME boot default,
-Phase 3),
-driven from the shell (`screen home|start|diagnostics|lock|harness|console|demo`,
+Phase 3 — `7=NOTES`, `8=CALCULATOR`, `9=FILES` PDA apps, `#49`),
+driven from the shell (`screen home|start|diagnostics|lock|harness|console|demo|notes|calc|files`,
 `drawer core|capture|tools|system`) and by tile taps. All geometry is
 1440×2560-derived; touch mapping (`ui_hit_test`) uses the same tile
 constants, so colour-only changes cannot break input.
 
 1. **Boot Splash** 🚧 — static image from the `logo` partition
-   (`tools/make_logo.py`, splash v3 tracked in `#121`), pure-black charge
+   (`tools/make_logo.py`, splash v4 with the red handwritten
+   "just ^" tagline correction; v3 lineage in `#121`), pure-black charge
    frames in charge mode (`#122`). The originally-specified animated
    colour-band slide-in is **not implemented** and is dropped from the
-   target: WP7 has no such splash.
+   target: WP7 has no such splash. On-device photo verification of v4
+   pending under `#137`.
 2. **Lock Screen** ✅ (Metro, `#125` tranche 2) — flat `ink` ground, no
    bands: `ainaos v0.1` top-left (PAPER), giant hour (`12`) and minute
    (`09`) numerals at scale 22, MUTED `AINA: READY` live line, date at
    scale 5, up to two MUTED notification lines, and one orange
    `"PUSH THIS SLAB UP TO OPEN"` pill (INK text) as the only accent.
-   Tapping unlocks to HOME. (Numerals/date are declarative placeholders
-   until a clock source is wired.)
+   Tapping unlocks to HOME. (Numerals/date are still declarative
+   placeholders; a clock source now exists — the `#49` shell `clock`
+   wall clock — but the lock numerals are not wired to it yet.)
 3. **Home Screen** ✅ — WP7 start-screen tile grid (§3.3). The Harness
    tile shows live prompt/reply + tok/s when the LLM SHM is live,
    otherwise the static readiness text; tapping it opens the
@@ -218,8 +221,8 @@ constants, so colour-only changes cannot break input.
    - Four quick-action chips (STATUS / CAM / WIFI / PHONE): dark cards
      with accent-coloured labels (lime / lilac / sky / orange), tapping
      dispatches the matching capability.
-   - Input today is UART/shell (`llm <prompt>`, `llm bench [n]`) plus
-     injected tap/keypad/touch test commands. 📋 On-screen Slab keyboard
+   - Input today is UART/shell (`llm <prompt>`, `llm bench [n]`,
+     `llm load <path>`) plus injected tap/keypad/touch test commands. 📋 On-screen Slab keyboard
      with key-flash press feedback is **not implemented** (needs the touch
      driver, `#45`); token-level streaming to the GUI is likewise future
      work — the daemon generation loop itself exists (`#68`).
@@ -232,7 +235,16 @@ constants, so colour-only changes cannot break input.
 5. **Console Screen** ✅ — full-screen boot/UART log (screen 3), entered
    from the Console tile or long-press; SGR colours map to the token
    palette.
-6. **Pull-Down Control Center** 📋 — **not implemented**. Remains a
+6. **PDA Apps: Notes / Calculator / Files** ✅ (`#49`) —
+   kernel-side screens 7/8/9 in the Metro style: Notes (4 slots × 32 B,
+   shell `note <slot> <text>` sets, tap-to-focus bands, hit 20+slot),
+   Calculator (tap keypad `C / * − 7 8 9 + 4 5 6 = 1 2 3 0`, signed
+   display + pending-op glyph, div-by-zero→0), Files (GPT partition
+   rows from the boot-parsed globals, placeholder card when no valid
+   GPT). State is peekable globals (`g_notes_buf`, `g_calc_*`,
+   `g_files_count`); QEMU-verified by `tests/unit/test_pda.sh`.
+   Physical touch operation awaits #45/#137.
+7. **Pull-Down Control Center** 📋 — **not implemented**. Remains a
    Phase-B target (quick toggles, brightness/volume slabs, LLM daemon
    status slab) pending touch input (`#45`) and the panel/brightness
    driver path; it must follow the WP7 rules above when built.
@@ -252,8 +264,12 @@ To ensure current kernel work supports both the demo and future hardware
   - ✅ `SYS_SHM_MAP` — daemon ↔ GUI/shell mailbox (PA `0x58000000`;
     prompt/reply/tok-s fields, bench + generation fields per `#68`/`#70`).
   - ✅ Framebuffer access via the `gui_fb_*` bridge (`fb_info` geometry,
-    double-buffered `fb_ui_render` + blit); there is no direct `fb_flush`
-    syscall — rendering is kernel-side.
+    double-buffered `fb_ui_render` + blit) for kernel-side screens.
+    EL0 apps draw through `SYS_FB_INFO` (9, maps the FB into the task's
+    user window) + `SYS_FB_FLUSH` (10, cache clean + scanout trigger),
+    wrapped by `aina_fb_info`/`aina_fb_flush` in `user/lib/libaina.S`
+    and proven end-to-end by `user/el0test.S` (`#56`); on QEMU the fake
+    FB mode is published at boot by `platform_init`.
   - 🚧 `input_read` unified touch/key/UART queue — today input arrives via
     shell UART plus `tap`/`kpd`/`touch` injection commands that drive the
     same hit-test/keypad paths a real driver will feed.
@@ -263,5 +279,7 @@ To ensure current kernel work supports both the demo and future hardware
   Harness/LLM shell invokes real drivers as they land and returns clear
   status for post-demo stubs instead of crashing.
 - **LLM shell surface:** ✅ `llm <prompt>` (normal ≤8-token continuations,
-  EOS stop) and `llm bench [n]` (yield-free sustained tok/s, `#70`) in the
-  EL1 shell; methodology and QEMU numbers in `docs/llm-benchmark.md`.
+  EOS stop), `llm bench [n]` (yield-free sustained tok/s, `#70`), and
+  `llm load <path>` (weights from AINA-FS into the SHM external window,
+  daemon re-validates per request, `#68`) in the EL1 shell; methodology
+  and QEMU numbers in `docs/llm-benchmark.md`.
