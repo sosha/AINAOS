@@ -1015,7 +1015,9 @@ skip_ws:
 2:
     ret
 
-// parse_dec(x0) -> x0 = val, x1 = next ptr, w2 = 1 ok / 0 fail
+// parse_dec(x0) -> x0 = val, x1 = next ptr, w2 = 1 ok / 0 fail.
+// Overflow saturates: w2 = 0 and x0 = -1 (callers checking w2 fail
+// cleanly instead of acting on a wrapped value — #141 review).
 parse_dec:
 10:
     ldrb w9, [x0]
@@ -1026,6 +1028,7 @@ parse_dec:
 11:
     mov x3, #0
     mov w2, #0
+    mov w6, #0                       // overflow flag
     mov x4, #10
 1:
     ldrb w5, [x0]
@@ -1034,6 +1037,14 @@ parse_dec:
     cmp w5, #'9'
     b.hi 2f
     sub w5, w5, #'0'
+    movz x11, #0x9998
+    movk x11, #0x9999, lsl #16
+    movk x11, #0x9999, lsl #32
+    movk x11, #0x1999, lsl #48       // 1844674407370955160 = (2^64-10)/10
+    cmp x3, x11
+    b.ls 3f
+    mov w6, #1
+3:
     mul x3, x3, x4
     add x3, x3, x5
     mov w2, #1
@@ -1041,7 +1052,12 @@ parse_dec:
     b 1b
 2:
     mov x1, x0
+    cbnz w6, 4f
     mov x0, x3
+    ret
+4:
+    mov w2, #0
+    mov x0, #-1
     ret
 
 // ------------------------------------------------------------

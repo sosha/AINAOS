@@ -98,6 +98,20 @@ assert px == bytes([43, 106, 255, 255]), \
 assert raw_out == ml.to_logo_bgra(img.tobytes()), "stream != swapped RGBA"
 print("  ok: emitted slot stream is BGRA (orange -> 43,106,255,255)")
 
+# 4 needs the full font set (Gucina + Welcome Darling + Lucida); on a
+# checkout without them, skip the charge-build checks explicitly
+# instead of failing the suite (#141).
+_fonts_ok = True
+for _cands in (ml.FONT_CANDIDATES_BOLD, ml.FONT_CANDIDATES_REG,
+               ml.FONT_CANDIDATES_WELCOME, ml.FONT_CANDIDATES_LUCIDA):
+    try:
+        ml.find_font(_cands)
+    except SystemExit:
+        _fonts_ok = False
+if not _fonts_ok:
+    print("  skip: charge digit checks (Gucina/Welcome Darling/Lucida fonts not installed)")
+    sys.exit(0)
+
 # 4. charge build: digit overlay slots re-rendered per set (#122)
 from collections import Counter
 

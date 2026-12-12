@@ -128,6 +128,7 @@ printf '\r' >&4
 sleep 1
 send "clock alarm off"
 send "clock set 25:00:00"
+send "clock set 18446744073709551625:00:00"
 
 exec 4>&- 2>/dev/null || true
 kill "$qpid" 2>/dev/null || true
@@ -175,6 +176,8 @@ grep -qF "clock alarm OFF" "$log" \
     && ok "clock alarm off" || bad "clock alarm OFF line missing"
 grep -qF "usage: clock" "$log" \
     && ok "invalid set prints usage" || bad "usage line missing"
+[ "$(grep -acF 'usage: clock' "$log")" -ge 2 ] \
+    && ok "parse_dec overflow rejected (huge hour -> usage)" || bad "parse_dec overflow not rejected"
 
 if [ "$fail" -eq 0 ]; then
     echo "RESULT: PASS (wall-clock shell command: set/tz/alarm #49)"

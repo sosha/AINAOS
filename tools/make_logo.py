@@ -129,7 +129,23 @@ def render_default():
     d.text((20 + f_bold.getlength("aina"), 500), "os", font=f_reg,
            fill=MUTED, anchor="ls")
     wm = wm.crop(wm.getchannel("A").getbbox())
-    wm = wm.resize((wm.width, round(wm.height * 248 / 214)), Image.BICUBIC)
+    # Stretch so the measured body band (x-height, below the i-dot)
+    # matches the mockup's 248 px on any FreeType version (#141).
+    alpha = wm.getchannel("A")
+    apx = alpha.load()
+    ink_rows = [y for y in range(wm.height)
+                if any(apx[x, y] for x in range(0, wm.width, 4))]
+    bands = []
+    bstart = bprev = ink_rows[0]
+    for y in ink_rows[1:]:
+        if y - bprev > 3:
+            bands.append((bstart, bprev))
+            bstart = y
+        bprev = y
+    bands.append((bstart, bprev))
+    body_h = max(b - a + 1 for a, b in bands)
+    wm = wm.resize((wm.width, round(wm.height * 248 / body_h)),
+                   Image.BICUBIC)
     img.alpha_composite(wm, (1339 - wm.width + 1, 1430 - wm.height + 1))
 
     # Lowercase tagline below-right of the wordmark (demo ink x790..1320,

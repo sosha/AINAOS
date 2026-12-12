@@ -567,6 +567,10 @@ stage2:
 # stage-2 load address (boot/stage2full.ld), flatten it, and wrap it
 # with tools/stage2.py --text so the stage-1 loader copies it to
 # S2_LOAD_ADDR (0x46200000) and jumps to entry 0.
+# NOTE: deliberately NOT the default boot image — no INIT_SELFTEST
+# defines and no symtab pass, so it reaches the EL1 kernel shell with
+# symtab_empty (test_stage2full expects the shell). Aligning it with
+# $(TARGET) is a decision for whoever needs init-as-PID-1 via stage 2.
 S2FULL_ELF  := $(BUILD)/ainaos.$(PLATFORM).stage2full.elf
 S2FULL_FLAT := $(BUILD)/ainaos.$(PLATFORM).stage2full.bin
 

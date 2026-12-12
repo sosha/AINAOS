@@ -3,6 +3,9 @@
  * LK loads the kernel to 0x40080000. The ELF must be a single load region
  * with no segment at address 0, otherwise QEMU's DTB and some loaders
  * misbehave. See docs/toolchain.md.
+ *
+ * Layout must stay in sync with boot/linker.ld and boot/stage2full.ld
+ * (only the base address / ENTRY differ) — change all three together.
  */
 
 ENTRY(stage2_entry)

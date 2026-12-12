@@ -6,6 +6,9 @@
  * image there and jump straight to it: all absolute references
  * (__vectors_start2, __bss_start, ...) resolve to the load address.
  * ENTRY stays _start (the full kernel entry in boot/start.S).
+ *
+ * Layout must stay in sync with boot/linker.ld and boot/stage2.ld
+ * (only the base address / ENTRY differ) — change all three together.
  */
 
 ENTRY(_start)
