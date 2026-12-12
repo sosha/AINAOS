@@ -165,7 +165,7 @@ ifeq ($(MMC_STAGE_NOTES),1)
     AARCH64_FLAGS += -DMMC_STAGE_NOTES
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself faultelf coreelf soakelf scheddemo shellpoll kernshell irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
+.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself faultelf coreelf soakelf scheddemo shellpoll kernshell llmfself irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -279,6 +279,25 @@ $(KSHELL_ELF): $(PAYLOAD_SRCS) $(LDS) $(KSHELL_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(KSHELL_SYMTAB)
 
 kernshell: $(KSHELL_ELF)
+
+# LLM AINA-FS load test image (#68): kernshell sources + fs/ainafs with
+# -DFSRAM_SELFTEST (RAM FS image at 0x46000000 mounted at boot), for
+# the shell `llm load <path>` weights-from-disk path.
+LLMFS_ELF     := $(BUILD)/ainaos.$(PLATFORM).llmfs.elf
+LLMFS_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).llmfs.nosym.elf
+LLMFS_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).llmfs.S
+
+$(LLMFS_NOSYM): $(AFS_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DFSRAM_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS)
+
+$(LLMFS_SYMTAB): $(LLMFS_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(LLMFS_NOSYM) --out $@
+
+$(LLMFS_ELF): $(AFS_SRCS) $(LDS) $(LLMFS_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DFSRAM_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS) $(LLMFS_SYMTAB)
+
+llmfself: $(LLMFS_ELF)
 
 # Reset fallback test image (#48): full payload + hal/reset_hal.S with
 # -DRESET_HAL_TEST (fake TOPRGU register file). Used by

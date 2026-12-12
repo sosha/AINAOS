@@ -970,6 +970,31 @@ do_llm:
     cbnz w9, 12f
     adr x0, arg_llm_def
 12:
+#if defined(PLATFORM_MT6795) || defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+    // "llm load <path>": load weights from AINA-FS into the SHM external
+    // window (+1MB); daemon selects them per-request when the header
+    // magic checks out (#68). Root-level paths only. (Link-gated with
+    // the AINA syscalls: ainfs is absent from default QEMU payloads.)
+    ldrb w9, [x0, #0]
+    cmp w9, #'l'
+    b.ne llm_bench_check
+    ldrb w9, [x0, #1]
+    cmp w9, #'o'
+    b.ne llm_bench_check
+    ldrb w9, [x0, #2]
+    cmp w9, #'a'
+    b.ne llm_bench_check
+    ldrb w9, [x0, #3]
+    cmp w9, #'d'
+    b.ne llm_bench_check
+    ldrb w9, [x0, #4]
+    cbz w9, llm_load_path
+    cmp w9, #0x20
+    b.ne llm_bench_check
+    add x0, x0, #4
+    b llm_load_path
+#endif
+llm_bench_check:
     // "llm bench [n]": set one-shot SHM_BENCH=n (default 32), then run the
     // standard status prompt; daemon generates n yield-free continuations
     // and reports pure-compute tok/s in SHM_TOKS (#70).
@@ -1009,6 +1034,111 @@ llm_bench_set:
 llm_query:
     bl llm_host_query
     b exec_done
+
+#if defined(PLATFORM_MT6795) || defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+// llm_load_path(x0 = ptr just after "load"): read a weights file from
+// AINA-FS (root level) into the SHM external window at PA 0x58100000
+// (#68). The daemon re-checks the header magic per request and falls
+// back to embedded weights when absent/invalid.
+llm_load_path:
+    bl skip_ws
+    mov x20, x0                      // path
+    ldrb w9, [x20]
+    cbz w9, llm_load_bad
+    cmp w9, #'/'
+    b.ne 1f
+    add x20, x20, #1
+1:
+    mov x21, #0                      // name len
+llm_len_loop:
+    cmp x21, #64
+    b.hs llm_load_bad
+    ldrb w9, [x20, x21]
+    cbz w9, llm_len_done
+    cmp w9, #'/'
+    b.eq llm_load_bad              // root-level only
+    add x21, x21, #1
+    b llm_len_loop
+llm_len_done:
+    cbz x21, llm_load_bad
+    adrp x9, g_fs_mounted
+    add x9, x9, :lo12:g_fs_mounted
+    ldr x9, [x9]
+    cbz x9, llm_load_nofs
+    sub sp, sp, #256                 // inode scratch
+    adrp x0, g_fs_root_inode
+    add x0, x0, :lo12:g_fs_root_inode
+    ldr x0, [x0]
+    mov x1, x20
+    mov x2, x21
+    bl afs_lookup
+    cmp x0, #0
+    b.lt llm_load_badpop
+    mov x21, x0                      // inode
+    mov x0, x21
+    mov x1, sp
+    bl afs_read_inode
+    cbnz x0, llm_load_badpop
+    ldr w9, [sp, #4]                 // file size
+    movz w10, #0x70, lsl #16         // 0x700000 cap (SHM ext window)
+    cmp w9, w10
+    b.hi llm_load_bigpop
+    mov x22, #0                      // pos
+llm_read_loop:
+    mov x0, x21
+    mov x1, x22
+    movz x2, #0x5810, lsl #16        // SHM ext PA 0x58100000
+    add x2, x2, x22
+    mov x3, #4096
+    bl afs_read_file
+    cmp x0, #0
+    b.lt llm_load_errpop
+    cbz x0, llm_load_done
+    add x22, x22, x0
+    ldr w9, [sp, #4]
+    cmp x22, x9
+    b.lo llm_read_loop
+llm_load_done:
+    movz x9, #0x5810, lsl #16
+    ldr w9, [x9, #0x18]
+    movz w10, #0x4E41
+    movk w10, #0x4149, lsl #16       // "AINA"
+    cmp w9, w10
+    b.eq llm_load_ok
+    adr x0, msg_llm_load_magic
+    bl uart_puts
+    b llm_load_pop_done
+llm_load_ok:
+    adr x0, msg_llm_load_ok
+    bl uart_puts
+    mov x0, x22
+    bl uart_putdec
+    adr x0, msg_llm_load_bytes
+    bl uart_puts
+llm_load_pop_done:
+    add sp, sp, #256
+    b exec_done
+llm_load_badpop:
+    adr x0, msg_llm_load_bad
+    bl uart_puts
+    b llm_load_pop_done
+llm_load_bigpop:
+    adr x0, msg_llm_load_big
+    bl uart_puts
+    b llm_load_pop_done
+llm_load_errpop:
+    adr x0, msg_llm_load_err
+    bl uart_puts
+    b llm_load_pop_done
+llm_load_bad:
+    adr x0, msg_llm_load_bad
+    bl uart_puts
+    b exec_done
+llm_load_nofs:
+    adr x0, msg_llm_load_nofs
+    bl uart_puts
+    b exec_done
+#endif
 
 // skip_ws(x0) -> x0 pointing to first non-space byte
 skip_ws:
@@ -2640,6 +2770,13 @@ cmd_expdb:    .asciz "expdb"
 cmd_expdbdump: .asciz "expdbdump"
 cmd_stage2:   .asciz "stage2"
 arg_llm_def:  .asciz "status"
+msg_llm_load_ok:    .asciz "llm: loaded "
+msg_llm_load_bytes: .asciz " bytes\r\n"
+msg_llm_load_bad:   .asciz "usage: llm load <path>\r\n"
+msg_llm_load_nofs:  .asciz "llm: load: AINA-FS not mounted\r\n"
+msg_llm_load_big:   .asciz "llm: load: file too large for SHM window\r\n"
+msg_llm_load_err:   .asciz "llm: load: read error\r\n"
+msg_llm_load_magic: .asciz "llm: load: bad weights magic (daemon falls back to embedded)\r\n"
 arg_home:     .asciz "home"
 arg_lock:     .asciz "lock"
 arg_harness:  .asciz "harness"
