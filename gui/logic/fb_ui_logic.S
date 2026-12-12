@@ -1178,6 +1178,7 @@ fb_ui_render:
     bl gui_fb_set_base
 
     // Boot default: Lumen HOME (screen 6) on the first render only (Phase 3).
+#ifndef LUMEN_BOOT_OFF
     adrp x10, g_lumen_boot_set
     add x10, x10, :lo12:g_lumen_boot_set
     ldr w11, [x10]
@@ -1189,6 +1190,7 @@ fb_ui_render:
     mov w11, #6
     str w11, [x10]
 1:
+#endif
     adrp x10, g_ui_screen
     add x10, x10, :lo12:g_ui_screen
     ldr w10, [x10]

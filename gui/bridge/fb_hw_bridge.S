@@ -358,7 +358,7 @@ fb_blend_fill:
     csel x22, x22, x10, lo
     adrp x9, g_fb_stride
     add x9, x9, :lo12:g_fb_stride
-    ldr x26, [x9]
+    ldr w26, [x9]                    // 32-bit global! x-load would merge g_fb_ovl_en (next word) into stride high half -> ~4 GiB stride on HW (ovl_en=1), abort on row 1. QEMU ovl_en=0 masked it.
     mul x10, x20, x26
     add x25, x25, x10
     add x25, x25, x19, lsl #2        // x25 = top-left pixel ptr

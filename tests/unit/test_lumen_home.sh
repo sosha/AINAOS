@@ -75,7 +75,14 @@ send "ui 48000000"          || true
 # ---- Boot default = Lumen HOME (no screen command sent yet) ----
 send "$(peek_at 5 5)"       || true     # tab bar: #0A0A0A @ alpha220 over black
 send "$(peek_at 720 110)"   || true     # black canvas gap below tab bar
-send "$(peek_at 200 121)"   || true     # Phone tile gradient top row (#00A0DC)
+send "$(peek_at 200 121)"   || true     # Phone tile gradient top row (#00A0DC as AABBGGRR 0xFFDCA000)
+send "$(peek_at 160 558)"   || true     # Calendar '2' 2nd core cell (AA row-byte must survive paint loop)
+if grep -qF "0xFFFFFFFFFFFFFFFF" "$log"; then
+    echo "  ok: Calendar AA digit core is solid white (fb_draw_char_aa row-byte regression)"
+else
+    echo "  FAIL: Calendar AA digit core not white (fb_draw_char_aa row-byte regression)"
+    fail=1
+fi
 
 # ---- Tile tap: pressed state darkens the gradient ----
 send "tap 248 275"          || true     # Phone tile centre -> hit 30
@@ -87,10 +94,10 @@ send "$(peek_at 300 93)"    || true     # Apps underline accent #00A0DC
 send "tap 100 48"           || true     # Home tab -> hit 25
 send "$(peek_at 200 121)"   || true     # tiles back, press cleared
 send "tap 900 48"           || true     # Settings tab -> hit 28
-send "tap 720 2512"         || true     # Windows nav -> hit 51 (Home tab)
+send "tap 100 48"           || true     # Home tab -> hit 25 (no on-screen nav bar; HW buttons below panel)
 
-# ---- Back nav -> Diagnostics (orange, untouched) ----
-send "tap 100 2512"         || true     # Back nav -> hit 50
+# ---- LONG VolDown -> Diagnostics (orange, untouched) ----
+send "kpd 1 650"            || true     # LONG -> evt=4 -> Diagnostics
 send "$(peek_at 0 0)"       || true     # Diagnostics ink canvas
 send "$(peek_at 900 400)"   || true     # Diagnostics orange Harness tile (fill-only spot, #125t3 geometry)
 
@@ -106,6 +113,26 @@ send "kpd 1"                || true     # NEXT: focus Phone(0) -> Camera(1)
 send "$(peek_at 501 125)"   || true     # Camera tile white focus outline
 send "kpd 1 650"            || true     # LONG -> Diagnostics
 send "$(peek_at 0 0)"       || true     # Diagnostics ink canvas
+
+# ---- HW regression: fb_blend_fill stride load must be 32-bit ----
+# g_fb_stride (u32) sits directly below g_fb_ovl_en (u32, =1 on MT6795,
+# =0 on QEMU). A 64-bit load merged ovl_en into the stride high half:
+# ~4 GiB stride, abort on tab-bar row 1, Lumen never blits (on-device
+# boot hang, QEMU masked it). Simulate the HW neighbour value here.
+ovl_en_addr=$(nm build/ainaos.qemu.kshell.elf 2>/dev/null | awk '$3=="g_fb_ovl_en"{print $1}')
+if [ -n "$ovl_en_addr" ]; then
+    send "poke 0x$ovl_en_addr 1" || true
+    if send "screen home"; then
+        echo "  ok: Lumen renders with g_fb_ovl_en=1 (HW blend_fill stride regression)"
+    else
+        echo "  FAIL: Lumen render hung with g_fb_ovl_en=1 (blend_fill stride regression)"
+        fail=1
+    fi
+    send "$(peek_at 300 93)" || true     # Apps underline accent spot
+else
+    echo "  FAIL: g_fb_ovl_en symbol not found in kernshell ELF"
+    fail=1
+fi
 
 exec 3>&-
 kill "$qpid" 2>/dev/null || true
@@ -123,14 +150,12 @@ expect() {
 
 expect "0xFF090909FF090909"   "boot default HOME: tab bar translucent #0A0A0A over black"
 expect "0xFF000000FF000000"   "HOME canvas is solid black (no console/debug)"
-expect "0xFF00A0DCFF00A0DC"   "Phone tile gradient top is accent blue #00A0DC"
+expect "0xFFDCA000FFDCA000"   "Phone tile gradient top is accent blue (AABBGGRR 0xFFDCA000)"
 expect "tap: hit=30"          "tap Phone tile hit id 30"
-expect "0xFF0080B0FF0080B0"   "pressed tile darkened ~20% (blend black alpha 51)"
+expect "0xFFB08000FFB08000"   "pressed tile darkened ~20% (blend black alpha 51)"
 expect "tap: hit=26"          "tap Apps tab hit id 26"
 expect "tap: hit=25"          "tap Home tab hit id 25"
 expect "tap: hit=28"          "tap Settings tab hit id 28"
-expect "tap: hit=51"          "Windows nav hit id 51 returns to Home tab"
-expect "tap: hit=50"          "Back nav hit id 50 goes to Diagnostics"
 expect "0xFF141414FF141414"   "Diagnostics ink canvas unchanged after HOME round-trip"
 expect "0xFF2B6AFFFF2B6AFF"   "Diagnostics orange tile unchanged (no blue in Diagnostics)"
 expect "screen: home"         "screen home selects Lumen HOME"

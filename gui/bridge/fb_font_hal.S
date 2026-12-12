@@ -216,6 +216,7 @@ caa_row:
 caa_col:
     cmp x27, #8
     b.hs caa_next_row
+    ldrb w11, [x23, x26]                 // reload row byte: paint loop below clobbers x11 (sx counter)
     // coverage (w15): 2 = core, 1 = edge, 0 = skip
     mov w15, #0
     mov w17, #7

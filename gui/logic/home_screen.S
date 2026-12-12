@@ -64,12 +64,12 @@ home_tile_box:
     sub x9, x9, x10
     mov x10, #3
     udiv x22, x9, x10                    // tile_w = (W-96)/3
-    bl lumen_tab_height                  // x0 = tab_h (= nav_h)
+    bl lumen_tab_height                  // x0 = tab_h
     mov x25, x0                          // top offset base = tab_h + 24
     add x25, x25, #24
-    sub x9, x21, x0                      // H - nav_h
+    mov x9, x21                          // H (no bottom nav bar: HW buttons sit below the panel)
     sub x9, x9, x25                      // avail below top
-    sub x9, x9, #24                      // bottom margin above nav bar
+    sub x9, x9, #24                      // bottom margin
     mov x10, #144
     sub x9, x9, x10                      // minus 6 row gaps * 24
     mov x10, #7
@@ -310,8 +310,8 @@ hr_loop:
     mov x2, x24
     mov x3, x25
     mov x4, #8                           // radius 8 (spec)
-    LOAD32 w5, 0xFF00A0DC
-    LOAD32 w6, 0xFF008AC0
+    LOAD32 w5, 0xFFDCA000               // accent blue #00A0DC in AABBGGRR word format (R/B swapped vs RGB hex)
+    LOAD32 w6, 0xFFC08A00               // bottom #008AC0 likewise
     bl gui_fb_draw_gradient_rounded
 
     // Pressed state: darken the whole tile by ~20% (black at alpha 51).
@@ -443,7 +443,6 @@ hr_coming:
     bl gui_fb_draw_text_aa
 
 hr_navbar:
-    bl navbar_render
     add sp, sp, #16
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
@@ -482,34 +481,7 @@ home_tap:
     add x0, x0, x21
     b ht_ret
 ht_nav:
-    mov x0, x19
-    mov x1, x20
-    bl navbar_hit
-    cmp x0, #50
-    b.eq ht_back
-    cmp x0, #51
-    b.eq ht_windows
-    cmp x0, #52
-    b.eq ht_search
-    b ht_tiles
-ht_back:
-    mov w0, #0                           // Back -> Diagnostics (v0.1)
-    bl ui_set_screen
-    mov x0, #50
-    b ht_ret
-ht_windows:
-    adrp x9, g_lumen_tab
-    add x9, x9, :lo12:g_lumen_tab
-    str wzr, [x9]
-    adrp x9, g_lumen_pressed_p1
-    add x9, x9, :lo12:g_lumen_pressed_p1
-    str wzr, [x9]
-    bl fb_ui_render
-    mov x0, #51
-    b ht_ret
-ht_search:
-    mov x0, #52
-    b ht_ret
+    b ht_tiles                           // no on-screen nav bar (HW buttons below panel); back via LONG VolDown
 ht_tiles:
     mov x21, #0                          // idx
 ht_tile_loop:
