@@ -1,0 +1,52 @@
+MUSB (M)HDRC Register Dump
+FAddr       : 20
+Power       : 00
+Frame       : 0001
+Index       : 01
+Testmode    : 00
+TxMaxPp     : 1198
+TxCSRp      : 0140
+RxMaxPp     : 0800
+RxCSR       : 0000
+RxCount     : 0600
+ConfigData  : 00
+DevCtl      : 00
+MISC        : 00
+TxFIFOsz    : 00
+RxFIFOsz    : 00
+TxFIFOadd   : 0000
+RxFIFOadd   : 0000
+VControl    : 00000000
+HWVers      : 0000
+EPInfo      : 00
+RAMInfo     : 00
+LinkInfo    : 00
+VPLen       : 00
+HS_EOF1     : 00
+FS_EOF1     : 00
+LS_EOF1     : 00
+SOFT_RST    : 00
+DMA_CNTLch0 : 0000
+DMA_ADDRch0 : 00000000
+DMA_COUNTch0: 00000000
+DMA_CNTLch1 : 0000
+DMA_ADDRch1 : 00000000
+DMA_COUNTch1: 00000000
+DMA_CNTLch2 : 0000
+DMA_ADDRch2 : 00000000
+DMA_COUNTch2: 00000000
+DMA_CNTLch3 : 0000
+DMA_ADDRch3 : 00000000
+DMA_COUNTch3: 00000000
+DMA_CNTLch4 : 0000
+DMA_ADDRch4 : 00000000
+DMA_COUNTch4: 00000000
+DMA_CNTLch5 : 0000
+DMA_ADDRch5 : 00000000
+DMA_COUNTch5: 00000000
+DMA_CNTLch6 : 0000
+DMA_ADDRch6 : 00000000
+DMA_COUNTch6: 00000000
+DMA_CNTLch7 : 0000
+DMA_ADDRch7 : 00000000
+DMA_COUNTch7: 00000000

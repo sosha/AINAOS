@@ -186,6 +186,37 @@ TIMECON0=`0x0F0E0607`, TIMECON1=`0x1C230A1C`, TIMECON2=`0x13240000`
 (Early-porting fixed constants in the same source:
 `0x0B010102 / 0x120A0308 / 0x0A020000 / 0x00041201 / TIMECON4 0x00023000`.)
 
+## Live register ground truth (2026-12-12, stock Android debugfs dump)
+
+Captured via `/sys/kernel/debug/disp/dump` +
+`/sys/kernel/debug/musb-hdrc/regdump` over adb-root (`/dev/mem` is
+blocked even for RAM on this kernel — STRICT_DEVMEM). Full dumps in
+`docs/hardware/stock-runtime/disp-dump-20261212.txt` and
+`musb-*-20261212.txt`.
+
+- **MIPITX Clock: 390** — PLL_CLOCK=390 confirmed by live hardware
+  (the `get_params` +532 field inference was correct).
+- DSI0: CMD_MODE, FSM idle, LINE Counter 2560.
+  `COM_CTRL(+0x10)=0x12`, `MODE_CTRL(+0x14)=0` (CMD),
+  `TXRX_CTRL(+0x18)=0x0001023C`, `PSCTRL(+0x1C)=0x00030870`,
+  `MEM_CONTI(+0x90)=0x3C`, `PHY_PCPAT(+0x100)=0x55`,
+  `PHY_LCCON(+0x104)=0x01`.
+- **TIMECON0 (+0x110) = `0x090E0607`** — LPX=7 ✓, HS_PRPR=6 ✓,
+  HS_ZERO=14 ✓ (formulas exact), but **HS_TRAIL=9** (formula gave
+  15 — panel params override HS_TRAIL).
+- **TIMECON1 (+0x114) = `0x1C230A1C`** — bit-exact vs formula
+  (TA_GO=28, TA_SURE=10, TA_GET=35, DA_HS_EXIT=28) ✓✓
+- **TIMECON2 (+0x118) = `0x0B240000`** — CLK_ZERO=36 ✓ formula;
+  **CLK_TRAIL=11** (formula gave 19 — panel override); CONT_DET=0.
+- **TIMECON3 (+0x11C) = `0x000E1C05`** — bit-exact vs formula ✓✓
+- TIMECON4 (+0x120) = `0x00022E09` (early-porting constant in
+  generic source was `0x00023000` — stock differs).
+- MUSB idle state: `FAddr=0x20` (as dumped), `Power=0x00`,
+  `DevCtl=0x00`, `Index=0x01` — peripheral not enumerated at dump
+  time (adb runs over the same USB0 gadget; dump taken between
+  transfers). No MIPITX register section exists in `disp/dump`
+  (PLL_CON* values remain source-derived: CON2=`0x3C000000`).
+
 ## Next steps
 
 1. ~~Transcribe `DSI_PHY_clk_setting`~~ — done above from generic
