@@ -71,6 +71,28 @@ g_home_focus:
 .global g_home_focus_set
 g_home_focus_set:
     .zero 4                          // 1 once HOME focus has been moved/shown
+// ---- PDA app state (#49): Notes / Calculator / Files screens ----
+.global g_notes_buf
+g_notes_buf:
+    .zero 128                        // 4 slots x 32 bytes (NUL-terminated, shell `note` sets)
+.global g_note_focus
+g_note_focus:
+    .zero 4                          // focused notes slot 0..3
+.global g_calc_entry
+g_calc_entry:
+    .zero 4                          // current input magnitude
+.global g_calc_acc
+g_calc_acc:
+    .zero 4                          // accumulator / last result (signed)
+.global g_calc_op
+g_calc_op:
+    .zero 4                          // pending op: 0 none, 1 +, 2 -, 3 *, 4 /
+.global g_calc_fresh
+g_calc_fresh:
+    .zero 4                          // 1 = next digit replaces entry (display shows acc)
+.global g_files_count
+g_files_count:
+    .zero 4                          // GPT entries shown by Files screen (0 = no valid GPT)
 .global g_con_row_col
 g_con_row_col:
     .zero (CON_ROWS * 4)             // per-row RGBA8888 ANSI SGR color (0 = default COL_PAPER)
@@ -1182,6 +1204,12 @@ fb_ui_render:
     b.eq ui_screen_start
     cmp w10, #6
     b.eq ui_screen_home_tramp
+    cmp w10, #7
+    b.eq ui_screen_notes
+    cmp w10, #8
+    b.eq ui_screen_calc
+    cmp w10, #9
+    b.eq ui_screen_files
 
     // Screen 0: HOME (Metro Panorama + Accordion Drawers)
     LOAD_U32 w0, COL_INK
@@ -2365,6 +2393,357 @@ ui_screen_demo:
     bl gui_fb_draw_text
     b ui_blit_backbuf
 
+// ---- Screen 7: Notes (#49 PDA apps) --------------------------------------
+// 4 note slots (32 bytes each in g_notes_buf, set via shell `note`).
+// Tap a slot band to focus it (accent bar). Render loops may use
+// x19-x24 (fb_ui_render restores them; x25/x26 belong to the blit).
+ui_screen_notes:
+    LOAD_U32 w0, COL_INK
+    bl gui_fb_clear
+    mov x0, #48
+    mov x1, #48
+    mov x2, #1344
+    mov x3, #112
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #48
+    mov x1, #48
+    mov x2, #12
+    mov x3, #112
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+    mov x0, #76
+    mov x1, #84
+    adr x2, ui_notes_title
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    adrp x24, g_notes_buf
+    add x24, x24, :lo12:g_notes_buf
+    adrp x22, g_note_focus
+    add x22, x22, :lo12:g_note_focus
+    ldr w22, [x22]                   // focus slot
+    mov w19, #0                      // i
+notes_loop:
+    cmp w19, #4
+    b.hs notes_done
+    mov x20, #160
+    mul x20, x19, x20
+    add x20, x20, #200               // y = 200 + i*160
+    mov x0, #48
+    mov x1, x20
+    mov x2, #1344
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    cmp w19, w22
+    b.ne notes_nobar
+    mov x0, #48
+    mov x1, x20
+    mov x2, #12
+    mov x3, #140
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+notes_nobar:
+    mov x0, #80
+    add x1, x20, #18
+    mov x2, x19
+    add x2, x2, #1
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #2
+    bl gui_fb_draw_dec               // slot number
+    mov x9, #32
+    mul x9, x19, x9
+    add x2, x24, x9                  // slot text ptr
+    ldrb w10, [x2]
+    mov x0, #180
+    add x1, x20, #44
+    cbnz w10, notes_text
+    adr x2, ui_notes_empty
+    LOAD_U32 w3, COL_MUTED
+    b notes_draw
+notes_text:
+    LOAD_U32 w3, COL_PAPER
+notes_draw:
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    add w19, w19, #1
+    b notes_loop
+notes_done:
+    b ui_blit_backbuf
+
+// ---- Screen 8: Calculator (#49 PDA apps) -----------------------------------
+// Tap keypad (grid in tap_calc). State in g_calc_* (.bss section head).
+ui_screen_calc:
+    LOAD_U32 w0, COL_INK
+    bl gui_fb_clear
+    mov x0, #48
+    mov x1, #48
+    mov x2, #1344
+    mov x3, #112
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #48
+    mov x1, #48
+    mov x2, #12
+    mov x3, #112
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+    mov x0, #76
+    mov x1, #84
+    adr x2, ui_calc_title
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    // Display card: value = fresh ? acc : entry (signed)
+    mov x0, #48
+    mov x1, #200
+    mov x2, #1344
+    mov x3, #200
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    adrp x9, g_calc_fresh
+    add x9, x9, :lo12:g_calc_fresh
+    ldr w9, [x9]
+    adrp x10, g_calc_entry
+    add x10, x10, :lo12:g_calc_entry
+    adrp x11, g_calc_acc
+    add x11, x11, :lo12:g_calc_acc
+    ldr w12, [x10]
+    ldr w13, [x11]
+    cbz w9, calc_disp_entry
+    mov w12, w13
+calc_disp_entry:
+    mov w19, w12                     // display value (signed)
+    mov w20, #80                     // text x
+    cmp w19, #0
+    b.ge calc_disp_num
+    mov x0, #80
+    mov x1, #260
+    adr x2, ui_calc_minus
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #5
+    bl gui_fb_draw_text
+    mov w20, #124
+    neg w19, w19
+calc_disp_num:
+    mov x0, x20
+    mov x1, #260
+    mov x2, x19
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #5
+    bl gui_fb_draw_dec
+    // Pending-op glyph at the right of the display card
+    adrp x11, g_calc_op
+    add x11, x11, :lo12:g_calc_op
+    ldr w11, [x11]
+    cbz w11, calc_disp_done
+    cmp w11, #1
+    b.eq calc_op_plus
+    cmp w11, #2
+    b.eq calc_op_minus
+    cmp w11, #3
+    b.eq calc_op_mul
+    adr x2, ui_calc_div
+    b calc_op_draw
+calc_op_plus:
+    adr x2, ui_calc_plus
+    b calc_op_draw
+calc_op_minus:
+    adr x2, ui_calc_minus
+    b calc_op_draw
+calc_op_mul:
+    adr x2, ui_calc_mul
+calc_op_draw:
+    mov x0, #1200
+    mov x1, #260
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+calc_disp_done:
+    // Key grid: idx 0..15, origin (48,480), pitch (340,180), tile 312x160
+    mov w19, #0
+calc_key_loop:
+    cmp w19, #16
+    b.hs calc_keys_done
+    mov x9, #4
+    udiv x20, x19, x9                // row
+    msub x9, x19, x20, x9
+    mov x21, x9                      // col
+    mov x22, #340
+    mul x22, x21, x22
+    add x22, x22, #48                // x
+    mov x23, #180
+    mul x23, x20, x23
+    add x23, x23, #480               // y
+    mov x0, x22
+    mov x1, x23
+    mov x2, #312
+    mov x3, #160
+    adr x9, calc_keymap
+    ldrb w10, [x9, x19]              // key code
+    cmp w10, #15
+    b.eq calc_key_orange
+    cmp w10, #14
+    b.eq calc_key_orange
+    LOAD_U32 w4, COL_CARD
+    b calc_key_fill
+calc_key_orange:
+    LOAD_U32 w4, COL_ORANGE
+calc_key_fill:
+    bl gui_fb_draw_rect
+    adr x9, calc_labels
+    ldr x2, [x9, x19, lsl #3]        // label ptr
+    add x0, x22, #140
+    add x1, x23, #56
+    cmp w10, #14
+    b.eq calc_key_darklbl
+    cmp w10, #15
+    b.eq calc_key_darklbl
+    cmp w10, #10
+    b.lo calc_key_paperlbl
+    LOAD_U32 w3, COL_ORANGE          // operator keys: accent label
+    b calc_key_draw
+calc_key_paperlbl:
+    LOAD_U32 w3, COL_PAPER
+    b calc_key_draw
+calc_key_darklbl:
+    LOAD_U32 w3, COL_INK
+calc_key_draw:
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    add w19, w19, #1
+    b calc_key_loop
+calc_keys_done:
+    b ui_blit_backbuf
+
+// ---- Screen 9: Files (#49 PDA apps) ----------------------------------------
+// Partition list from the GPT globals (parsed at boot by the stage-2
+// loader; invalid on QEMU/no-MMC, which renders the placeholder card).
+ui_screen_files:
+    LOAD_U32 w0, COL_INK
+    bl gui_fb_clear
+    mov x0, #48
+    mov x1, #48
+    mov x2, #1344
+    mov x3, #112
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #48
+    mov x1, #48
+    mov x2, #12
+    mov x3, #112
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+    mov x0, #76
+    mov x1, #84
+    adr x2, ui_files_title
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    adrp x9, g_gpt_valid
+    add x9, x9, :lo12:g_gpt_valid
+    ldr w9, [x9]
+    adrp x10, g_gpt_part_count
+    add x10, x10, :lo12:g_gpt_part_count
+    ldr w10, [x10]
+    adrp x11, g_files_count
+    add x11, x11, :lo12:g_files_count
+    cbz w9, files_invalid
+    str w10, [x11]
+    cbz w10, files_invalid
+    mov w19, #0                      // i
+    mov w20, w10
+    cmp w20, #8
+    b.ls files_cap
+    mov w20, #8
+files_cap:
+    adrp x22, g_gpt_array_buf
+    add x22, x22, :lo12:g_gpt_array_buf
+    sub sp, sp, #48                  // name scratch (UTF16 -> ASCII)
+    mov x23, sp
+files_loop:
+    cmp w19, w20
+    b.hs files_rows_done
+    mov x9, #128
+    mul x9, x19, x9
+    add x9, x22, x9                  // entry ptr
+    add x12, x9, #56                 // name (UTF-16LE, 36 units)
+    mov w10, #0                      // j
+files_conv:
+    cmp w10, #12
+    b.hs files_conv_done
+    ldrh w11, [x12, x10, lsl #1]
+    cbz w11, files_conv_done
+    cmp w11, #128
+    b.lo files_conv_ok
+    mov w11, #'?'
+files_conv_ok:
+    strb w11, [x23, x10]
+    add w10, w10, #1
+    b files_conv
+files_conv_done:
+    strb wzr, [x23, x10]
+    mov x9, #90
+    mul x24, x19, x9
+    add x24, x24, #220               // row y
+    mov x0, #48
+    mov x1, x24
+    mov x2, #1344
+    mov x3, #80
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #80
+    add x1, x24, #20
+    mov x2, x23
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #2
+    bl gui_fb_draw_text
+    mov x9, #128
+    mul x9, x19, x9
+    add x9, x22, x9
+    ldr x2, [x9, #32]                // first LBA
+    mov x0, #700
+    add x1, x24, #20
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #2
+    bl gui_fb_draw_dec
+    add w19, w19, #1
+    b files_loop
+files_rows_done:
+    add sp, sp, #48
+    b ui_blit_backbuf
+files_invalid:
+    str wzr, [x11]
+    mov x0, #48
+    mov x1, #200
+    mov x2, #1344
+    mov x3, #200
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #80
+    mov x1, #260
+    adr x2, ui_files_none
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    b ui_blit_backbuf
+
 // ---- Screen 5: START — clean-blue Metro HOME (#138, under #125) --------
 // Additive sibling of screen 0: cool-white canvas, blue live tiles (AINA +
 // Phone/Messages/People), white app cards, hairline status rule. No debug
@@ -2691,6 +3070,10 @@ ui_tap:
     b.eq tap_start
     cmp w10, #6
     b.eq tap_lumen
+    cmp w10, #7
+    b.eq tap_notes
+    cmp w10, #8
+    b.eq tap_calc
     cbz w10, tap_home
 
     // On Lock or Harness screen, tapping unlocks / returns Home
@@ -2933,6 +3316,199 @@ tap_lumen:
     bl home_tap
     b tap_done
 
+// Screen 7 (Notes) tap: y bands [200,360)...[680,840) select slot 0..3.
+// Hit id = 20 + slot.
+tap_notes:
+    cmp x20, #200
+    b.lo tap_miss
+    cmp x20, #840
+    b.hs tap_miss
+    cmp x19, #48
+    b.lo tap_miss
+    cmp x19, #1392
+    b.hs tap_miss
+    sub x9, x20, #200
+    mov x10, #160
+    udiv w21, w9, w10              // slot (preserved across render)
+    adrp x10, g_note_focus
+    add x10, x10, :lo12:g_note_focus
+    str w21, [x10]
+    bl fb_ui_render
+    add x0, x21, #20
+    b tap_done
+
+// Screen 8 (Calculator) tap: key grid origin (48,480), pitch (340,180),
+// tile 312x160. Key codes: 0..9 digits, 10=/ 11=* 12=- 13=+ 14== 15=C.
+// Hit id returned = key code.
+tap_calc:
+    cmp x19, #48
+    b.lo tap_miss
+    cmp x20, #480
+    b.lo tap_miss
+    sub x9, x19, #48
+    mov x10, #340
+    udiv x21, x9, x10              // col
+    msub x9, x21, x10, x9
+    cmp x9, #312
+    b.hs tap_miss
+    cmp x21, #4
+    b.hs tap_miss
+    sub x9, x20, #480
+    mov x10, #180
+    udiv x22, x9, x10              // row
+    msub x9, x22, x10, x9
+    cmp x9, #160
+    b.hs tap_miss
+    cmp x22, #4
+    b.hs tap_miss
+    mov x9, x22
+    lsl x9, x9, #2
+    add x9, x9, x21                // idx 0..15
+    adr x10, calc_keymap
+    ldrb w21, [x10, x9]            // w21 = key code (hit id)
+    cmp w21, #14
+    b.eq calc_key_eq
+    cmp w21, #15
+    b.eq calc_key_clear
+    cmp w21, #10
+    b.lo calc_key_digit
+    // operator key: op = 14 - code  (+=1 -=2 *=3 /=4)
+    mov w9, #14
+    sub w9, w9, w21
+    adrp x10, g_calc_fresh
+    add x10, x10, :lo12:g_calc_fresh
+    ldr w11, [x10]
+    cbnz w11, calc_op_store
+    adrp x11, g_calc_op
+    add x11, x11, :lo12:g_calc_op
+    ldr w12, [x11]
+    cbz w12, calc_op_acc_eq_entry
+    bl calc_apply
+    adrp x11, g_calc_acc
+    add x11, x11, :lo12:g_calc_acc
+    str w0, [x11]
+    b calc_op_store
+calc_op_acc_eq_entry:
+    adrp x11, g_calc_entry
+    add x11, x11, :lo12:g_calc_entry
+    ldr w12, [x11]
+    adrp x11, g_calc_acc
+    add x11, x11, :lo12:g_calc_acc
+    str w12, [x11]
+calc_op_store:
+    adrp x11, g_calc_op
+    add x11, x11, :lo12:g_calc_op
+    str w9, [x11]
+    adrp x11, g_calc_fresh
+    add x11, x11, :lo12:g_calc_fresh
+    mov w12, #1
+    str w12, [x11]
+    b calc_key_done
+calc_key_digit:
+    adrp x10, g_calc_fresh
+    add x10, x10, :lo12:g_calc_fresh
+    ldr w11, [x10]
+    cbz w11, calc_digit_append
+    adrp x11, g_calc_entry
+    add x11, x11, :lo12:g_calc_entry
+    str wzr, [x11]
+    adrp x10, g_calc_fresh
+    add x10, x10, :lo12:g_calc_fresh
+    str wzr, [x10]
+calc_digit_append:
+    adrp x11, g_calc_entry
+    add x11, x11, :lo12:g_calc_entry
+    ldr w12, [x11]
+    movz w13, #0xE0FF
+    movk w13, #0x05F5, lsl #16       // 99999999
+    cmp w12, w13
+    b.hi calc_key_done             // cap: ignore further digits
+    mov x13, #10
+    mul w12, w12, w13
+    add w12, w12, w21
+    str w12, [x11]
+    b calc_key_done
+calc_key_eq:
+    adrp x11, g_calc_op
+    add x11, x11, :lo12:g_calc_op
+    ldr w12, [x11]
+    cbz w12, calc_key_done
+    bl calc_apply
+    adrp x11, g_calc_acc
+    add x11, x11, :lo12:g_calc_acc
+    str w0, [x11]
+    adrp x11, g_calc_entry
+    add x11, x11, :lo12:g_calc_entry
+    str w0, [x11]
+    adrp x11, g_calc_op
+    add x11, x11, :lo12:g_calc_op
+    str wzr, [x11]
+    adrp x11, g_calc_fresh
+    add x11, x11, :lo12:g_calc_fresh
+    mov w12, #1
+    str w12, [x11]
+    b calc_key_done
+calc_key_clear:
+    adrp x11, g_calc_entry
+    add x11, x11, :lo12:g_calc_entry
+    str wzr, [x11]
+    adrp x11, g_calc_acc
+    add x11, x11, :lo12:g_calc_acc
+    str wzr, [x11]
+    adrp x11, g_calc_op
+    add x11, x11, :lo12:g_calc_op
+    str wzr, [x11]
+    adrp x11, g_calc_fresh
+    add x11, x11, :lo12:g_calc_fresh
+    mov w12, #1
+    str w12, [x11]
+calc_key_done:
+    bl fb_ui_render
+    mov x0, x21
+    b tap_done
+
+// calc_apply() -> w0 = acc `op` entry (op 0: acc unchanged; /0 -> 0).
+calc_apply:
+    adrp x9, g_calc_acc
+    add x9, x9, :lo12:g_calc_acc
+    ldr w0, [x9]
+    adrp x9, g_calc_op
+    add x9, x9, :lo12:g_calc_op
+    ldr w1, [x9]
+    adrp x9, g_calc_entry
+    add x9, x9, :lo12:g_calc_entry
+    ldr w2, [x9]
+    cmp w1, #1
+    b.eq ca_add
+    cmp w1, #2
+    b.eq ca_sub
+    cmp w1, #3
+    b.eq ca_mul
+    cmp w1, #4
+    b.eq ca_div
+    ret
+ca_add:
+    add w0, w0, w2
+    ret
+ca_sub:
+    sub w0, w0, w2
+    ret
+ca_mul:
+    mul w0, w0, w2
+    ret
+ca_div:
+    cbz w2, ca_div0
+    sdiv w0, w0, w2
+    ret
+ca_div0:
+    mov w0, #0
+    ret
+
+// key codes by grid idx (row-major): 15=C 10=/ 11=* 12=- / 7 8 9 13=+ /
+// 4 5 6 14== / 1 2 3 0
+calc_keymap:
+    .byte 15, 10, 11, 12, 7, 8, 9, 13, 4, 5, 6, 14, 1, 2, 3, 0
+
 // ---- Screen 5 (START/HOME) hit-test (#138) ------------------------------
 // Same grid formula as tap_grid. Tile index 0..13 (0=AINA, 1=All apps,
 // 2=Phone, 3=Messages, 4=People, 5=Camera, 6=Photos, 7=Music, 8=Browser,
@@ -3123,6 +3699,33 @@ ui_lock_n1:    .asciz "KERNEL: MMU+GIC+NEON ONLINE"
 ui_lock_n2:    .asciz "DAEMON: EL0 LLM + 6 CAPABILITIES"
 ui_lock_open:  .asciz "PUSH THIS SLAB UP TO OPEN"
 ui_hws_title:  .asciz "AINA HARNESS WORKSPACE"
+ui_notes_title: .asciz "NOTES"
+ui_notes_empty: .asciz "(empty)"
+ui_calc_title:  .asciz "CALCULATOR"
+ui_files_title: .asciz "FILES"
+ui_files_none:  .asciz "GPT: NO VALID PARTITION TABLE"
+ui_calc_c:     .asciz "C"
+ui_calc_div:   .asciz "/"
+ui_calc_mul:   .asciz "*"
+ui_calc_minus: .asciz "-"
+ui_calc_plus:  .asciz "+"
+ui_calc_eq:    .asciz "="
+ui_d0: .asciz "0"
+ui_d1: .asciz "1"
+ui_d2: .asciz "2"
+ui_d3: .asciz "3"
+ui_d4: .asciz "4"
+ui_d5: .asciz "5"
+ui_d6: .asciz "6"
+ui_d7: .asciz "7"
+ui_d8: .asciz "8"
+ui_d9: .asciz "9"
+    .align 3
+calc_labels:
+    .quad ui_calc_c, ui_calc_div, ui_calc_mul, ui_calc_minus
+    .quad ui_d7, ui_d8, ui_d9, ui_calc_plus
+    .quad ui_d4, ui_d5, ui_d6, ui_calc_eq
+    .quad ui_d1, ui_d2, ui_d3, ui_d0
 ui_hws_prm:    .asciz "PROMPT:"
 ui_hws_k1:     .asciz "STATUS"
 ui_hws_k2:     .asciz "CAM"

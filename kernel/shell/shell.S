@@ -601,6 +601,12 @@ shell_execute:
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_note
+    bl str_eq
+    cbnz w0, do_note
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
     adr x1, cmd_drawer
     bl str_eq
     cbnz w0, do_drawer
@@ -1670,6 +1676,21 @@ do_screen:
     mov w21, #5
     cbnz w0, 1f
     mov x0, x20
+    adr x1, arg_notes
+    bl str_eq
+    mov w21, #7
+    cbnz w0, 1f
+    mov x0, x20
+    adr x1, arg_calc
+    bl str_eq
+    mov w21, #8
+    cbnz w0, 1f
+    mov x0, x20
+    adr x1, arg_files
+    bl str_eq
+    mov w21, #9
+    cbnz w0, 1f
+    mov x0, x20
     adr x1, arg_diag
     bl str_eq
     mov w21, #0
@@ -1682,6 +1703,47 @@ do_screen:
     mov x0, x20
     bl uart_puts
     adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+// note <slot 0..3> <text...> — set a Notes slot (max 31 chars) (#49).
+do_note:
+    mov x0, x19
+    bl skip_ws
+    bl parse_dec
+    cbz w2, note_bad
+    cmp x0, #4
+    b.hs note_bad
+    mov x21, x0                      // slot
+    mov x0, x1
+    bl skip_ws
+    mov x22, x0                      // text ptr
+    adrp x9, g_notes_buf
+    add x9, x9, :lo12:g_notes_buf
+    mov x10, #32
+    mul x10, x21, x10
+    add x23, x9, x10                 // slot base
+    mov w10, #0
+1:
+    cmp w10, #31
+    b.hs 2f
+    ldrb w11, [x22], #1
+    cbz w11, 2f
+    strb w11, [x23, x10]
+    add w10, w10, #1
+    b 1b
+2:
+    strb wzr, [x23, x10]
+    adr x0, msg_note_ok
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    bl fb_ui_render
+    b exec_done
+note_bad:
+    adr x0, msg_note_bad
     bl uart_puts
     b exec_done
 
@@ -2585,6 +2647,10 @@ arg_console:  .asciz "console"
 arg_demo:     .asciz "demo"
 arg_start:    .asciz "start"
 arg_diag:     .asciz "diagnostics"
+arg_notes:    .asciz "notes"
+arg_calc:     .asciz "calc"
+arg_files:    .asciz "files"
+cmd_note:     .asciz "note"
 arg_scan:     .asciz "scan"
 arg_check:    .asciz "check"
 arg_poll:     .asciz "poll"
@@ -2644,6 +2710,8 @@ msg_cap_unk:  .asciz "cap: unknown id\r\n"
 msg_tap_hit:  .asciz "tap: hit="
 msg_none:     .asciz "none\r\n"
 msg_screen_ok: .asciz "screen: "
+msg_note_ok:   .asciz "note OK "
+msg_note_bad:  .asciz "usage: note <0-3> <text>\r\n"
 msg_drawer_ok: .asciz "drawer: "
 msg_focus_ok:  .asciz "focus: updated\r\n"
 msg_kpd_evt:   .asciz "kpd: evt="
