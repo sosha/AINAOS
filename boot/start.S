@@ -745,9 +745,12 @@ bl expdb_log_str
 #else
     // Default: interactive shell (issue #26). Enable the UART RX interrupt and
     // route it, then run the shell as task 1; task 0 becomes the idle task.
-#ifdef SHELL_POLLED
-    // Polled RX test image: uart_getc_nb falls back to the hardware FIFO.
+#if defined(SHELL_POLLED) || defined(UART_MT6795)
+    // Polled RX: uart_getc_nb falls back to the hardware FIFO.
     // 0 = disabled sentinel, preserved through the board-agnostic path.
+    // MT6795 always boots polled: the device has no UART cable and its
+    // floating RX pin raises continuous RX interrupts that storm-starve
+    // the shell (keypad poll runs in the same loop). QEMU keeps IRQ mode.
     mov x0, #0
 #else
     // Board IRQ table (Phase 2): MT6795 UART0 INTID 123 (stock DTB
