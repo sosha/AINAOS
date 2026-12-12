@@ -1,9 +1,0 @@
-/system/bin/sh: cat: /proc/cmdline: Permission denied
-/proc/config.gz: No such file or directory
-
-
-
-Enforcing
-
-STDERR:
-
