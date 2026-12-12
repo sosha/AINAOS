@@ -116,10 +116,38 @@ itself, so the same logs always produce the same report — useful for
 attaching to a regression issue. `tests/unit/test_bench_report.sh` covers
 it (JSON shape, median, multi-log Markdown, empty logs, error exits).
 
-Memory footprint (daemon): 4 MB state-slab request (fixed `ST_*` layout,
-~0.7 MB actually spanned) + 8 MB SHM window request (kernel cap 16 MB;
-external blob lives at +1 MB). EL0 task stack is ~2 MB and includes the
-sampler's dynamic frame (≤16.5 KB at VOCAB=4096).
+Memory footprint (daemon, measured from the `ST_*` layout in
+`user/llm_neon.S` and the mapper requests in `user/llm_daemon.S`):
+
+| preset | weights blob | KV cache used (L·48·DIM·8 B) | state span allocated |
+|---|---|---:|---:|
+| demo   | 32,672 B | 24,576 B | 0xC3400 (784 KiB, fixed slots) |
+| small  | 192,800 B | 98,304 B | 0xC3400 |
+| medium | 1,051,168 B | 294,912 B | 0xC3400 |
+| large  | 5,400,608 B | 786,432 B | 0xC3400 |
+
+The state region is a fixed `0xC3400` span (slots sized for the
+largest preset: KV K/V at +0x3400/+0x63400, 0x60000 each) inside a
+4 MB slab request (`SYS_SHM_MAP` region 0); the 8 MB SHM window
+(region 1, kernel cap 16 MB) holds the mailbox plus the external
+weights blob at +1 MB. EL0 task stack is ~2 MB and includes the
+sampler's dynamic frame (≤16.5 KB at VOCAB=4096; all presets here
+use VOCAB=128).
+
+### Calibrated generation at scale (open, #67)
+
+Scaled presets above use seeded random weights — kernel/Python
+parity is exact (argmax + logit diff 0m on `status` for every
+preset, `tests/unit/test_llm_scale_qemu.sh`), but generation is
+not meaningful text. The demo blob is *constructed* calibrated
+(tuned gains reproduce the CORPUS replies); `--calibrated` now
+builds that construction at any scale (`tools/gen_tiny_llm.py
+--scale X --calibrated`) with identity-passthrough layers ≥2, but
+the tuned gains do not transfer: Python-side greedy generation
+matches 0/5 corpus replies at small/medium/large (first-token
+topic is correct at small/medium-status; sequence progression is
+not). Closing this needs either per-scale gain construction or an
+actual training loop in the generator — tracked on #67/#68.
 
 ## Scoping: QEMU ≠ silicon
 

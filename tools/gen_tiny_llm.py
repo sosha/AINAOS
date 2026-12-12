@@ -142,15 +142,23 @@ def build_calibrated_model():
         if l == 0:
             for t in range(5):
                 wv_m[18 + t][12 + t] = 2.0
-        else:
+        elif l == 1:
             for i in range(DIM):
                 wv_m[i][i] = 0.25
+        # l >= 2: zero V (near-identity passthrough — extra layers must
+        # not wash out the residual-stream topic/phase dims; the demo
+        # construction is tuned for exactly 2 layers, #67 at-scale fix)
         wv_q, wv_s = zip(*(quantize_q8_row(r) for r in wv_m))
         wo_q, wo_s = eye_scale(DIM, DIM, 1.0)
 
         w1_q, w1_s = eye_scale(FFN_DIM, DIM, 0.5)
         w3_q, w3_s = eye_scale(FFN_DIM, DIM, 0.5)
-        w2_q, w2_s = eye_scale(DIM, FFN_DIM, 0.25)
+        if l >= 2:
+            # zero FFN output projection: passthrough (see wv note above)
+            w2_q, w2_s = zip(*(quantize_q8_row([0.0] * FFN_DIM) for _ in range(DIM)))
+            w2_q, w2_s = list(w2_q), list(w2_s)
+        else:
+            w2_q, w2_s = eye_scale(DIM, FFN_DIM, 0.25)
         layers.append({
             "rms_att": rms_att,
             "wq": (list(wq_q), list(wq_s)),
@@ -445,6 +453,41 @@ def verify_scale(model, dim, ffn, layers, heads, vocab, max_seq):
     return n_params
 
 
+def verify_corpus_generation(model, dim, layers, vocab, max_seq):
+    """Greedy-generate each CORPUS response in the Python reference.
+
+    Returns (matched, total). Prints one `scale-corpus` line per prompt
+    with gen_match=1/0 so kernel tests can compare token-for-token.
+    """
+    matched = 0
+    for prompt, expected in CORPUS:
+        kv_k = [[[0.0] * dim for _ in range(max_seq)] for _ in range(layers)]
+        kv_v = [[[0.0] * dim for _ in range(max_seq)] for _ in range(layers)]
+        pos = 0
+        logits = None
+        for ch in prompt:
+            logits = forward_step(model, kv_k, kv_v, ord(ch), pos)
+            pos += 1
+        out = ""
+        for _ in range(64):
+            if logits is None or pos >= max_seq:
+                break
+            top = max(range(vocab), key=lambda i: logits[i])
+            if top == EOS_TOKEN:
+                break
+            out += chr(top)
+            if chr(top) == "\n":
+                break
+            logits = forward_step(model, kv_k, kv_v, top, pos)
+            pos += 1
+        ok = out == expected
+        matched += 1 if ok else 0
+        print(f"scale-corpus prompt={prompt.strip()!r} gen_match={1 if ok else 0} "
+              f"gen={out!r} expected={expected!r}")
+    print(f"scale-corpus summary matched={matched}/{len(CORPUS)}")
+    return matched, len(CORPUS)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--out", default="user/llm_weights.S")
@@ -453,13 +496,21 @@ def main():
                    help="Python reference forward pass (demo model)")
     p.add_argument("--scale", choices=sorted(SCALES),
                    help="Build a scaled model preset instead of the demo model")
+    p.add_argument("--calibrated", action="store_true",
+                   help="Use the calibrated (corpus-trained-by-construction) builder "
+                        "at the selected scale instead of seeded random weights (#67)")
     args = p.parse_args()
 
     if args.scale and args.scale != "demo":
         dim, ffn, layers, heads, vocab, max_seq = SCALES[args.scale]
         set_scale_dims(dim, ffn, layers, heads, vocab, max_seq)
-        model = build_scaled_model(dim, ffn, layers, heads, vocab)
+        if args.calibrated:
+            model = build_calibrated_model()
+        else:
+            model = build_scaled_model(dim, ffn, layers, heads, vocab)
         verify_scale(model, dim, ffn, layers, heads, vocab, max_seq)
+        if args.calibrated:
+            verify_corpus_generation(model, dim, layers, vocab, max_seq)
         if args.bin:
             emit_bin(model, args.bin)
         else:
