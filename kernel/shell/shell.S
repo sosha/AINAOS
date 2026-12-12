@@ -83,6 +83,54 @@ shell_run:
 
 #ifdef UART_MT6795
     bl kpd_init
+    // Boot register snapshot (#40/#58 ground truth): values LK left
+    // programmed, printed BEFORE touch_probe so the PDT lines stay
+    // newest in the console ring. PERI PDN0_STA (USB0 gate bit10),
+    // MIPI TX0 PLL_CON0-3/BG/TOP, DSI0 TIMECON0-3.
+    adr x0, msg_rd_peri
+    bl uart_puts
+    movz x20, #0x3018
+    movk x20, #0x1000, lsl #16       // 0x10003018 PERI PDN0_STA
+    mov x0, x20
+    bl boot_hex32
+    adr x0, msg_crlf
+    bl uart_puts
+    adr x0, msg_rd_tx0
+    bl uart_puts
+    movz x20, #0x5040
+    movk x20, #0x1021, lsl #16       // 0x10215040 TX0+0x40 TOP_CON
+    mov x0, x20
+    bl boot_hex32
+    add x0, x20, #4
+    bl boot_hex32                    // +0x44 BG_CON
+    add x0, x20, #16
+    bl boot_hex32                    // +0x50 PLL_CON0
+    adr x0, msg_crlf
+    bl uart_puts
+    adr x0, msg_rd_tx1
+    bl uart_puts
+    add x0, x20, #20
+    bl boot_hex32                    // +0x54 PLL_CON1
+    add x0, x20, #24
+    bl boot_hex32                    // +0x58 PLL_CON2
+    add x0, x20, #28
+    bl boot_hex32                    // +0x5C PLL_CON3
+    adr x0, msg_crlf
+    bl uart_puts
+    adr x0, msg_rd_tim
+    bl uart_puts
+    movz x20, #0xB110
+    movk x20, #0x1401, lsl #16       // 0x1401B110 DSI0 TIMECON0
+    mov x0, x20
+    bl boot_hex32
+    add x0, x20, #4
+    bl boot_hex32
+    add x0, x20, #8
+    bl boot_hex32
+    add x0, x20, #12
+    bl boot_hex32
+    adr x0, msg_crlf
+    bl uart_puts
     bl touch_probe
     // Resident LLM startup inference (#69): start PID daemon & run initial status prompt
     adr x0, arg_llm_def
@@ -2687,7 +2735,24 @@ debug_guard:
     ldp x29, x30, [sp], #16
     ret
 
+// boot_hex32(x0 = MMIO addr) — print "xxxxxxxxxxxxxxxx " (16 hex + space).
+boot_hex32:
+    stp x29, x30, [sp, #-16]!
+    stp x19, xzr, [sp, #-16]!
+    mov x19, x0
+    ldr w0, [x19]
+    bl uart_puthex
+    mov w1, #' '
+    bl uart_putc
+    ldp x19, xzr, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
 .section .rodata
+msg_rd_peri: .asciz "REGDUMP PERI_STA="
+msg_rd_tx0:  .asciz "REGDUMP TX0 TOP/BG/CON0: "
+msg_rd_tx1:  .asciz "REGDUMP TX0 CON1/2/3: "
+msg_rd_tim:  .asciz "REGDUMP TIMECON0-3: "
 msg_banner:
     .asciz "\r\nAINAOS shell v0.1\r\nType 'help' for commands.\r\n"
 msg_prompt:
