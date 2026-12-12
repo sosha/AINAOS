@@ -75,6 +75,15 @@ platform_reset_fallback:
     ldp x29, x30, [sp], #16
     ret
 #else
+#ifndef PLATFORM_MT6795
+    // Non-MT6795 builds (QEMU virt): 0x10007000 is unmapped, so writing
+    // it would take a synchronous abort instead of letting the caller
+    // report refusal cleanly. Return 0: the shell prints its "fallback
+    // returned" line and the syscall handlers convert to -EIO (#48 review).
+    mov x0, #0
+    ldp x29, x30, [sp], #16
+    ret
+#else
     movz x9, #0x7000
     movk x9, #0x1000                 // TOPRGU_BASE = 0x10007000
     ldr w10, =WDT_MODE_EN_VALUE
@@ -92,5 +101,6 @@ platform_reset_fallback:
 1:
     wfi
     b 1b
+#endif
 #endif
 .size platform_reset_fallback, . - platform_reset_fallback
