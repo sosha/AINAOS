@@ -106,6 +106,16 @@ starting inside it (prologue + `bl`-target validation), then
 transcribe `DSI_PHY_clk_setting`/`DSI_PHY_TIMCONFIG` from their
 gap bodies.
 
+Also recovered: a DISPSYS descriptor array at Image fileoff
+`0xDB2000` (nearest symbol `_einittext` under delta +0x80000):
+eleven u32 physical bases `0x1401B000, 0x1401C000, 0x1401D000,
+0x1401E000, 0x1401F000, 0x14020000, 0x14021000, 0x14022000,
+0x14023000, 0x10215000, 0x10216000`, NUL-terminated, followed by
+small-int groups ({2,4,9,-1}, {3,5,10,-1}, {1,2,15,-1}, … —
+likely IRQ/clock ids per block). This is the table the DSI/TX
+ioremap setup walks; code referencing it (via its VA under the
+data-section delta) is the entry to the PHY programming.
+
 ## Next steps
 
 1. Transcribe `DSI_PHY_clk_setting` register writes to MIPI_TX0
