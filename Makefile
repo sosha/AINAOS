@@ -165,7 +165,7 @@ ifeq ($(MMC_STAGE_NOTES),1)
     AARCH64_FLAGS += -DMMC_STAGE_NOTES
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself faultelf coreelf soakelf scheddemo shellpoll kernshell llmfself irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
+.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself faultelf coreelf soakelf scheddemo shellpoll kernshell llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -366,6 +366,21 @@ $(FLAT_ELF): user/flat_hello.S user/lib/libaina.S user/flat.ld
 
 $(FLAT_AINA): $(FLAT_ELF) $(MKAINABIN)
 	$(PYTHON) $(MKAINABIN) --elf $(FLAT_ELF) --out $@
+
+# EL0 framebuffer example (#56): draws via SYS_FB_INFO mapped FB +
+# SYS_FB_FLUSH, self-verifies by readback. Exercised as an init
+# service by tests/unit/test_fbhello.sh.
+FBHELLO_ELF  := $(BUILD)/fbhello.elf
+FBHELLO_AINA := $(BUILD)/fbhello.aina
+
+$(FBHELLO_ELF): user/fbhello.S user/lib/libaina.S user/flat.ld
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DFLAT_USER_BUILD -DLIBAINA_BUILD -T user/flat.ld -o $@ user/fbhello.S user/lib/libaina.S
+
+$(FBHELLO_AINA): $(FBHELLO_ELF) $(MKAINABIN)
+	$(PYTHON) $(MKAINABIN) --elf $(FBHELLO_ELF) --out $@
+
+fbhello: $(FBHELLO_AINA)
 
 $(EXEC_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(FLAT_AINA)
 	@mkdir -p $(BUILD)

@@ -135,6 +135,19 @@ state (`g_ui_screen`/`g_ui_drawer`/`g_ui_focus_p1`), which is the demo
 scope. EL0 windows/compositing are future work tied to `#45`; the
 raw EL0 draw path (mapped FB + flush, see scope note) exists today.
 
+## Small EL0 example: fbhello
+
+`user/fbhello.S` is the same idea from EL0: a standalone flat app
+(`make fbhello` → `build/fbhello.aina`) that calls
+`aina_fb_info()`/`aina_fb_flush()`, draws an ink background, orange
+border, card panel, lime accent bar and a checker strip by writing
+pixels into the mapped FB (its own `fb_rect`/`fb_pixel` loops over
+the fbinfo va/stride), flushes, then reads sample pixels back and
+prints `FBHELLO: PASS`. `tests/unit/test_fbhello.sh` installs it as
+an init service via AINA-FS (`/bin/custom`) and checks the PASS line.
+Use it as the template for EL0-drawn apps; kernel screens remain the
+path for the built-in surfaces above.
+
 ## Small example: the DEMO screen
 
 `ui_screen_demo` in `gui/logic/fb_ui_logic.S` (screen 4) is a complete
