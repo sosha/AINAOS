@@ -116,11 +116,81 @@ likely IRQ/clock ids per block). This is the table the DSI/TX
 ioremap setup walks; code referencing it (via its VA under the
 data-section delta) is the entry to the PHY programming.
 
+## PHY clock setting (from generic MTK source, same driver family)
+
+`DSI_PHY_clk_setting`/`DSI_PHY_TIMCONFIG` transcribed from
+`drivers/misc/mediatek/dispsys/mt6795/ddp_dsi.c` in
+`STUFF/MTK SOURCE CODE/MT6795.kernel-master.zip` (function names and
+structure match the stock binary symbols exactly; register offsets
+from `ddp_reg.h` in the same tree). TX register block (base
+`0x10215000` for DSI0): CON `0x00`, CLOCK_LANE `0x04`, DATA_LANE0–3
+`0x08/0x0C/0x10/0x14`, TOP_CON `0x40`, BG_CON `0x44`, PLL_CON0
+`0x50`, PLL_CON1 `0x54`, PLL_CON2 `0x58`, PLL_CON3 `0x5C`, PLL_CHG
+`0x60`, PLL_TOP `0x64`, PLL_PWR `0x68`, PHY_SEL `0x7C`.
+
+Sequence per DSI module (lane_swap_en=0 path, our panel):
+
+1. BG_CON: `RG_DSI_BG_CORE_EN=1`, `RG_DSI_BG_CKEN=1`; mdelay(1)
+2. TOP_CON: `RG_DSI_LNT_HS_BIAS_EN=1`
+3. CON: `RG_DSI_CKG_LDOOUT_EN=1`, `RG_DSI_LDOCORE_EN=1`
+4. PLL_PWR: `DA_DSI_MPPLL_SDM_PWR_ON=1`
+5. PLL_PWR: `DA_DSI_MPPLL_SDM_ISO_EN=0`; mdelay(1)
+6. PLL_CON0: TXDIV0/TXDIV1/PREDIV=0 from data-rate table
+   (`data_Rate = PLL_CLOCK*2`; ≥500→txdiv=1, ≥250→2, ≥125→4,
+   >62→8, ≥50→16); PLL_CON2 PCW fields from
+   `pcw = data_Rate*txdiv/13` (H = pcw&0x7F, frac bytes by
+   repeated ×256 mod 13); if SSC enabled: PLL_CON1
+   `SSC_PH_INIT=1`, `SSC_PRD=0x1B1`, PLL_CON3
+   `SSC_DELTA=SSC_DELTA1=(delta1*data_Rate*txdiv*262144+281664)/563329`
+   (delta1 = ssc_range or 5)
+7. PLL_CON1: `SDM_FRA_EN=1`
+8. CLOCK_LANE: `RG_DSI_LNTC_LDOOUT_EN=1`; DATA_LANE0–3:
+   `RG_DSI_LNTn_LDOOUT_EN=1` per lane (LANE_NUM=4)
+9. PLL_CON0: `RG_DSI0_MPPLL_PLL_EN=1`; mdelay(1)
+10. PLL_CHG: `SDM_PCW_CHG` 0→1 pulse; PLL_CON1 `SSC_EN` per params
+11. TOP_CON: `RG_DSI_PAD_TIE_LOW_EN=0`; mdelay(1)
+
+For this panel (`lcm_get_params` fields: type=2 at +0, width@+16,
+height@+20, 4 at +368 (lanes in the DSI sub-struct), 390 at +532 —
+inferred PLL_CLOCK, see s6e3ha0-init.md caveat): data_rate=780,
+txdiv=1, pcw=60 (frac bytes 0), so PLL_CON2 = `0x3C000000` and
+SSC_DELTA = 1815 (`0x07170717` packed) with delta1=5.
+
+## PHY timing (DSI_PHY_TIMCONFIG)
+
+Computes from `ui = 1000/(PLL_CLOCK*2)+1` and
+`cycle_time = 8000/(PLL_CLOCK*2)+1` (or the pll_div path when
+PLL_CLOCK=0), then:
+
+- `HS_TRAIL = max(1, (4+60)/cycle) + 10`
+- `HS_PRPR = (0x40 + 5*ui)/cycle` (min 1)
+- `HS_ZERO = (0xC8 + 10*ui)/cycle`, minus HS_PRPR if larger
+- `LPX = 0x50/cycle` (min 1); `TA_GET = 5*LPX`,
+  `TA_SURE = 3*LPX/2`, `TA_GO = 4*LPX`
+- `DA_HS_EXIT = (0x3C + 0x80*ui)/cycle`
+- `CLK_TRAIL = 0x64/cycle + 10` (min 2), `CLK_ZERO = 0x190/cycle`
+- `CLK_HS_PRPR = 0x40/cycle` (min 1), `CLK_HS_EXIT = 2*LPX`,
+  `CLK_HS_POST = (0x3C + 0x80*ui)/cycle`
+
+Packed into DSI0 regs TIMECON0–3 at `0x1401B000+0x110/0x114/0x118/0x11C`
+(byte order `[LPX, HS_PRPR, HS_ZERO, HS_TRAIL]`,
+`[TA_GO, TA_SURE, TA_GET, DA_HS_EXIT]`,
+`[CONT_DET, 0, CLK_ZERO, CLK_TRAIL]`,
+`[CLK_HS_PRPR, CLK_HS_POST, CLK_HS_EXIT, 0]`).
+For PLL_CLOCK=390 (ui=2, cycle=11): HS_TRAIL=15, HS_PRPR=6,
+HS_ZERO=14, LPX=7, TA_GET=35, TA_SURE=10, TA_GO=28,
+DA_HS_EXIT=28, CLK_TRAIL=19, CLK_ZERO=36, CLK_HS_PRPR=5,
+CLK_HS_EXIT=14, CLK_HS_POST=28 →
+TIMECON0=`0x0F0E0607`, TIMECON1=`0x1C230A1C`, TIMECON2=`0x13240000`
+(CONT_DET=0 assumed), TIMECON3=`0x000E1C05`.
+(Early-porting fixed constants in the same source:
+`0x0B010102 / 0x120A0308 / 0x0A020000 / 0x00041201 / TIMECON4 0x00023000`.)
+
 ## Next steps
 
-1. Transcribe `DSI_PHY_clk_setting` register writes to MIPI_TX0
-   (0x10215000): PLL divider programming from the HS clock target in
-   `lcm_get_params` (see s6e3ha0-init.md fields at +368..).
+1. ~~Transcribe `DSI_PHY_clk_setting`~~ — done above from generic
+   MTK source (`ddp_dsi.c` in MT6795.kernel-master.zip), including
+   computed PLL/timing values for this panel.
 2. Transcribe `DSI_Config_VDO_Timing` (not needed for command mode
    unless switching) and `ddp_dsi_config` dispatch.
 3. Cross-check `Panel_Master_dsi_config_entry` — likely the DSI
