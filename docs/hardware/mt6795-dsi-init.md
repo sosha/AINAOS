@@ -95,6 +95,17 @@ loaded from globals/ioremap structures, not immediates.
 `ddp_dsi_power_on`'s PMIC sequence above was extracted at the
 wrapper level and is delta-independent (called via relative bl).
 
+Update (same day): delta is **per-section** — scoring `bl`-target
+symbol hits per candidate delta gives a perfect 133/133 at
+delta −0xC4000 for `memset`'s section vs +0x80000 proven at
+`lcm_init`. The setter forest spans fileoff `0x57002C–0x58C9DC`
+(1,629 thunks, 0x34 bytes each) with real driver code in the
+inter-setter gaps; DSI bodies live in those gaps under per-chunk
+deltas. Next step: anchor each gap chunk's delta from a symbol
+starting inside it (prologue + `bl`-target validation), then
+transcribe `DSI_PHY_clk_setting`/`DSI_PHY_TIMCONFIG` from their
+gap bodies.
+
 ## Next steps
 
 1. Transcribe `DSI_PHY_clk_setting` register writes to MIPI_TX0
