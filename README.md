@@ -92,7 +92,7 @@ AINAOS/
   device/blu-pure-xl/  — correct scatter, partitions, panel notes
   tools/               — build gates, mkbootimg, stage2, backup    (partial)
   tests/               — toolchain smoke test, QEMU and unit tests
-  docs/                — bringup log, hardware truth, build docs
+  docs/                — bringup log, hardware truth, build docs, research notes (docs/research/)
   reference/           — gitignored blobs and old Linux tree       (local)
   blu-xl/              — FROZEN reference: abandoned Linux port (submodule)
   STUFF/               — local toolkit and ROMs (untracked)
