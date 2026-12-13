@@ -123,7 +123,7 @@ on the 1440x2560 panel by LK):
 | 3..50 | 856x856 charging animation: 4 fill bands x 12 wave frames (band area measured ~8% / 21% / 65% / 93%) |
 | 51..83 | 30x46 digit glyphs `0`-`9` + `%` (47x46), three color sets — LK overlays the percentage on the wave frames |
 | 84 | 856x856 over-voltage warning ("Over Voltage please disconnect the charger") |
-| 85 | 856x856 "Charging" bolt screen |
+| 85 | 856x856 bolt screen LK shows while plugged in at 100% (AINAOS: green bolt + "fully charged / disconnect from charger") |
 | 86 | 856x856 "Power is low" bolt screen |
 | 87 | Full-size near-black (max channel 40), faint center graphic — left stock |
 | 88 / 89 | 856x856 "Charging paused. Battery temperature is too low/high." |
@@ -148,6 +148,16 @@ grow slots). Slot 87 stays stock. Verified host-side: sha256
 byte-identical. Whether LK actually composites the `%` overlay during
 off-mode charging (and over which set) still needs the on-device
 observation in #122/#137.
+
+Slot 85 is only 13856 compressed bytes on stock, so a two-line caption
+does not fit at the single-line 52 px size (measured 15544 B). Multi-line
+captions therefore render at 40 px / 50 px leading (12748 B, fits).
+Keep this in mind when changing that screen's text.
+
+Slot 0 uses `BRAND/splash-beta.png` re-roled onto the dark ink palette
+(`make_logo.build(..., ink=True)`): the mockups in `BRAND/` are
+dark-on-white, but the panel splash should be ink with paper glyphs.
+`make_logo.py --png-ink` exposes the same transform for standalone use.
 
 ```sh
 python3 tools/make_logo_charge.py --stock backups/stock-20261130/logo.img \

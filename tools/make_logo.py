@@ -179,7 +179,39 @@ def load_png_rgba(path):
     return img.convert("RGBA")
 
 
-def build(stock_path, out_path, png_path):
+# On-device splash is dark-on-ink; the mockups in BRAND/ are dark-on-white.
+# ping_ink() re-roles a light mockup onto the ink palette (white bg -> INK,
+# dark glyphs -> PAPER, mid tones -> MUTED) and keeps the brand red
+# annotation red, so a PNG can be used directly without a white flash.
+INK_RGB = INK[:3]
+PAPER_RGB = PAPER[:3]
+MUTED_RGB = MUTED[:3]
+RED_RGB = RED[:3]
+
+
+def png_to_ink(img):
+    """Re-role a dark-on-white mockup onto the on-device ink palette."""
+    from PIL import Image, ImageChops, ImageOps
+
+    rgb = img.convert("RGB")
+    luma = rgb.convert("L")
+    # text (dark, luma ~0) -> PAPER; background (white, luma ~255) -> INK
+    body = ImageOps.colorize(ImageOps.invert(luma), black=INK_RGB,
+                             white=PAPER_RGB, mid=MUTED_RGB)
+    # brand-red annotation (r >> g,b) is kept as-is
+    r, g, b = rgb.split()
+    mask = ImageChops.darker(ImageChops.subtract(r, g),
+                             ImageChops.subtract(r, b))
+    mask = mask.point(lambda v: 255 if v > 60 else 0)
+    mask = ImageChops.multiply(mask, img.split()[3])
+    red = Image.new("RGB", img.size, RED_RGB)
+    body = Image.composite(red, body, mask)
+    out = body.convert("RGBA")
+    out.putalpha(img.split()[3])
+    return out
+
+
+def build(stock_path, out_path, png_path, ink=False):
     stock = open(stock_path, "rb").read()
     if len(stock) != 8388608:
         raise SystemExit("make_logo: stock logo must be 8 MiB, got %d"
@@ -200,6 +232,8 @@ def build(stock_path, out_path, png_path):
                          % (len(raw0), W * H * 4))
 
     img = load_png_rgba(png_path) if png_path else render_default()
+    if png_path and ink:
+        img = png_to_ink(img)
     if png_path:
         img.save(png_path + ".norm.png")  # normalized RGBA for reference
     raw = to_logo_bgra(img.tobytes())
@@ -238,13 +272,17 @@ def main():
     ap.add_argument("--png", default=None,
                     help="optional 1440x2560 PNG to use instead of the "
                          "built-in design (also saved normalized next to it)")
+    ap.add_argument("--png-ink", action="store_true",
+                    help="re-role the supplied --png mockup onto the dark "
+                         "ink palette (white bg -> ink) instead of using it "
+                         "verbatim")
     ap.add_argument("--save-render", default=None,
                     help="also save the built-in design render as this PNG")
     args = ap.parse_args()
     if args.save_render and not args.png:
         render_default().save(args.save_render)
         print("make_logo: render saved to %s" % args.save_render)
-    build(args.stock, args.out, args.png)
+    build(args.stock, args.out, args.png, args.png_ink)
 
 
 if __name__ == "__main__":

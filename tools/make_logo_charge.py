@@ -63,6 +63,7 @@ FRAME_BG = (0, 0, 0, 255)
 # over the teal wave fill on that fill colour. Ours: black, then orange.
 DIGIT_SET_BG = [FRAME_BG, ORANGE, ORANGE]
 DIGIT_FG = PAPER
+GREEN = (46, 204, 113, 255)   # "fully charged" bolt (owner request 2026-12-13)
 DIGIT_CHARS = ["%"] + [str(d) for d in range(10)]  # identified from stock slots 51..61
 RING = (70, 70, 70, 255)
 CX, CY, R = S // 2, S // 2, 330   # charge circle geometry (stock: ~92..758 bbox)
@@ -138,20 +139,30 @@ def bolt(d, cx, cy, h, fill):
     d.polygon(pts, fill=fill)
 
 
-def bolt_screen(caption, with_circle):
-    """Slots 85/86: bolt + caption on ink."""
+def bolt_screen(caption, with_circle, fill=None):
+    """Slots 85/86: bolt + caption on ink. `caption` may be a list of lines."""
     from PIL import Image, ImageDraw, ImageFont
 
+    if fill is None:
+        fill = ORANGE
     _, fr_path = fonts()
-    f = ImageFont.truetype(fr_path, 52)
+    lines = caption if isinstance(caption, (list, tuple)) else [caption]
+    # Stock slot 85 is only 13856 compressed bytes; a two-line caption at
+    # 52 px overflows it, so multi-line captions use a smaller size/spacing.
+    size = 52 if len(lines) == 1 else 40
+    step = 62 if len(lines) == 1 else 50
+    f = ImageFont.truetype(fr_path, size)
     img = Image.new("RGBA", (S, S), FRAME_BG)
     d = ImageDraw.Draw(img)
     if with_circle:
         d.ellipse([CX - R - 26, CY - R - 26, CX + R + 26, CY + R + 26],
                   outline=RING, width=4)
         d.ellipse([CX - R, CY - R, CX + R, CY + R], outline=(90, 90, 90, 255), width=5)
-    bolt(d, CX, CY - 60, 300, ORANGE)
-    _text(d, (CX, CY + 160), caption, f, PAPER)
+    bolt(d, CX, CY - 70 if len(lines) > 1 else CY - 60, 300, fill)
+    y = CY + 140 if len(lines) > 1 else CY + 160
+    for line in lines:
+        _text(d, (CX, y), line, f, PAPER)
+        y += step
     return img
 
 
@@ -215,7 +226,10 @@ def slot_images():
             gw, gh = (46, 47) if ch == "%" else (30, 46)
             imgs[51 + s * 11 + j] = digit_glyph(ch, gw, gh, bg)
     imgs[84] = warning_screen(["Over-voltage:", "please disconnect", "the charger"])
-    imgs[85] = bolt_screen("charging", with_circle=False)
+    # Owner request 2026-12-13: at 100% LK shows this bolt frame, so it must
+    # say so instead of "charging" — green bolt, all-lowercase caption.
+    imgs[85] = bolt_screen(["fully charged", "disconnect from charger"],
+                           with_circle=False, fill=GREEN)
     imgs[86] = bolt_screen("Power is low", with_circle=True)
     imgs[88] = warning_screen(["charging paused.", "Battery temperature", "is too low."])
     imgs[89] = warning_screen(["charging paused.", "Battery temperature", "is too high."])
@@ -234,7 +248,7 @@ for _i in (84, 85, 86, 88, 89):
 def build(stock_path, out_path, preview_dir):
     # Stage 1: slot 0 via make_logo's own splice (asserts + round-trip).
     stage0 = out_path + ".stage0.img"
-    make_logo.build(stock_path, stage0, "BRAND/splash-beta.png")
+    make_logo.build(stock_path, stage0, "BRAND/splash-beta.png", ink=True)
     data = bytearray(open(stage0, "rb").read())
     os.remove(stage0)
     stock = open(stock_path, "rb").read()
