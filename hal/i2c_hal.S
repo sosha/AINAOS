@@ -1091,7 +1091,7 @@ ts_loop:
     bl uart_puts
     adrp x0, g_touch_addr
     add x0, x0, :lo12:g_touch_addr
-    ldr x0, [x0]
+    ldr w0, [x0]                          // load addr, not 64-bit (fixes addr=0x51A... bug)
     bl uart_puthex_min
     adr x0, msg_tscan_mid2
     bl uart_puts
@@ -1128,12 +1128,35 @@ touch_probe:
     stp x19, x20, [sp, #-16]!
     sub sp, sp, #48                       // +0 wr2, +4 mfr, +8 prod(10)->+18 NUL
 
-    bl i2c2_init
 #ifdef PLATFORM_MT6795
+    // Stock s3528: ONLY_S2202_RESET_PIN undefined, no explicit GPIO reset pin.
+    // Device verified: VGP1=3000mV works, I2C2/0x20 responds.
+    // Set SCL2/SDA2 pinmux to I2C function mode (mode 1) FIRST.
+    movz x10, #0x5740
+    movk x10, #0x1000, lsl #16            // GPIO mode reg @0x10005740
+    ldr w11, [x10]
+    mov w12, #7
+    lsl w12, w12, #6
+    bic w11, w11, w12                       // clear SCL mode bits
+    lsl w12, w12, #3
+    bic w11, w11, w12                       // clear SDA mode bits (same word)
+    movz w12, #1
+    lsl w13, w12, #6                        // SCL mode = 1
+    orr w11, w11, w13
+    lsl w13, w12, #9                        // SDA mode = 1
+    orr w11, w11, w13
+    str w11, [x10]
+    dsb sy
+
+    // Enable VGP1 power rail (via PWRAP), then wait for DSX boot
     bl touch_vgp1_enable
-    bl touch_reset_pulse
-    bl touch_vgp1_vosel_scan
-    bl touch_i2c_scan                  // leaves correct pinmux/addr/timing set
+    movz x0, #0xD830
+    movk x0, #0x3, lsl #16            // 200ms wait for DSX boot
+    bl udelay
+
+    // Probe I2C2/0x20 with correct timing
+    bl touch_i2c_scan                  // sets pinmux (redundant now), then probes
+    // touch_vgp1_vosel_scan skipped: stock VGP1=3000mV verified working
 #endif
 
     // DSX may need boot time after power-on/reset (s3528 delay_time.booting):
@@ -1531,7 +1554,7 @@ msg_tscan_mid: .asciz " a=0x"
 msg_tscan_mid2: .asciz " rc=0x"
 msg_tretry: .asciz "TRETRY n="
 ts_addrs: .word 0x20, 0x38, 0x22
-ts_timings: .word 0x051A, 0x073F
+ts_timings: .word 0x012A, 0x001C     // 100kHz (s=2,step=43), 300kHz (s=1,step=29) - I2C source is 17062kHz
 tve_cands: .quad 0x053E, 0x03D4
 tve_cands2: .quad 0x056A, 0x03E0
 msg_hwcid_pre: .asciz "HWCID=0x"

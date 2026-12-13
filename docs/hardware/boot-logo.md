@@ -51,6 +51,33 @@ fastboot reboot
 Restore stock splash (e.g. with stock Android):
 `fastboot flash logo backups/stock-20261130/logo.img`.
 
+### Flashing from TWRP (no fastboot) — use the raw block node
+
+TWRP's `/dev/block/platform/mtk-msdc.0/by-name/` only exposes boot, cache,
+recovery, system and userdata; **there is no `logo` symlink**. Writing to
+that path silently creates a junk regular file in the tmpfs and the
+partition is never touched (observed 2026-12-13: three "successful"
+`dd ... of=.../by-name/logo` flashes left the logo partition byte-identical).
+
+Use the raw node and write the **whole file** (the logo is 8 MiB; the old
+`bs=51200 count=1` habit writes only 50 KB, so slots 3..50 — the charging
+wave frames — never land):
+
+```sh
+# logo (mmcblk0p11, 8 MiB) — no count: dd copies to EOF
+adb push build/logo-ainaos.img /tmp/logo.img
+adb shell "dd if=/tmp/logo.img of=/dev/block/mmcblk0p11 bs=4096; sync"
+
+# boot (mmcblk0p7, 16 MiB)
+adb push build/boot.img /tmp/boot.img
+adb shell "dd if=/tmp/boot.img of=/dev/block/mmcblk0p7 bs=4096; sync"
+
+# verify
+adb shell "dd if=/dev/block/mmcblk0p11 bs=4096 count=2048 | sha256sum"
+```
+
+The readback sha256 must equal the host file's sha256 exactly.
+
 The generated `logo-ainaos.img` is a build artifact — never commit it
 (`make check-no-blobs`); only the generator tool is in the repo.
 
@@ -182,6 +209,18 @@ design changes; do not hand-edit it.
   (within ~2 px); charge image rebuilt (sha256 `6ad551e8…`, build
   artifact, not flashed — on-device `logo` still carries the accepted
   v3 charge image `63c70dcc…` pending a flash session).
+- 2026-12-13: **false-positive flashes found.** The `by-name/logo`
+  writes above were going to a tmpfs file, not p11 (no symlink in
+  TWRP); separately `bs=51200 count=1` truncated logo writes to 50 KB.
+  Reflashed via `/dev/block/mmcblk0p11 bs=4096` (full 8 MiB), readback
+  sha256 `98c50144d944c263e8f45fd395c893c0873861d19578d2057af10d46a2fde050`
+  exact; all 90 slots decompress to their expected RGBA sizes. `boot`
+  (p7) reflashed to `6012fc60…` readback-exact. Slot 0 in this image is
+  the `BRAND/splash-beta.png` render **as supplied** — white background,
+  black wordmark, shortened tagline — rather than the inverted-ink v4
+  design; confirm with the owner which one is wanted. Stock restore
+  copies on-device now also include `stock-recovery.img` plus
+  `README.txt` (hashes match `backups/stock-20261130/MANIFEST.sha256`).
 
 ## Device verification - charge UI and splash (#120, #122, #137)
 

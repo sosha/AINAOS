@@ -234,7 +234,7 @@ for _i in (84, 85, 86, 88, 89):
 def build(stock_path, out_path, preview_dir):
     # Stage 1: slot 0 via make_logo's own splice (asserts + round-trip).
     stage0 = out_path + ".stage0.img"
-    make_logo.build(stock_path, stage0, None)
+    make_logo.build(stock_path, stage0, "BRAND/splash-beta.png")
     data = bytearray(open(stage0, "rb").read())
     os.remove(stage0)
     stock = open(stock_path, "rb").read()
