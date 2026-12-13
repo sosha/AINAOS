@@ -96,7 +96,13 @@ device** (next flashing session).
   bounded; timeout/ACK errors soft-reset and re-initialise the bus
   (`i2c_recover`, counted in `g_i2c_recover_count`) instead of hanging.
   Shell: `i2c scan [<bus>]` prints ACKing slaves. On QEMU the stock
-  device map ACKs from a mock bitmap.
+  device map ACKs from a mock bitmap. **Clocking correction (2026-12,
+  `lineage-kernel.md` §4):** the kernel's `i2c->clk` is 17062 kHz
+  (273 MHz bus / 16), not 26 MHz, and TIMING fields store value−1 —
+  so the current `0x051A` default runs at ~53 kHz, not ~100 kHz as the
+  `i2c_hal.S` comment claims. Kernel-correct values: 100 kHz =
+  `0x012A`, 300 kHz (GT9xx touch clock) = `0x001C`. Fix when the touch
+  bring-up next touches `i2c_init` timing.
 - **Touch (`#45`):** `touch_probe` selects RMI4 page 0 (`[0xFF,0x00]`)
   and reads F01 Query0 (manufacturer id) + product id from slave `0x20`
   on I2C2. `touch_poll` reads the F11-style packet (2 finger-status

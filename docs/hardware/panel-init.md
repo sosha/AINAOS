@@ -47,3 +47,19 @@ This document extracts panel specifications and initialization details for the S
 ## 4. Status & Unblocked Work
 - With `gn_smd_s6e3ha0_wqhd` confirmed as the sole target panel (replacing older incorrect assumptions of `r63417` or `nt35590`), subsequent display driver implementations (#40, #41, #43) target DSI command mode init sequences directly without guesswork.
 
+## 5. Panel power rails (kernel reference, 2026-12-13)
+
+From the LineageOS kernel tree (`lineage-kernel.md` §4) — the *R63419*
+sibling panel's power sequence, recorded as DSI/power background; the
+S6E3HA0 above remains the PureXL target:
+
+- Panel rail is MT6331 **LDO VGP1**: enable via `DIGLDO_CON6 (0x0554)`
+  bit10, voltage via `DIGLDO_CON19 (0x056E)` VOSEL bits[6:4]
+  (5 = 2.8 V = `VOL_DEFAULT`); `hwPowerOn` is refcounted with no
+  built-in delay, and the `STBTD` stabilization field (CON6 bits[9:8])
+  is never programmed in-tree (preloader default).
+- LCD bias is a separate **TPS65132** I2C chip at `0x3E`: EN GPIO high,
+  5 ms, then `reg 0x00 = 0x0E`, `reg 0x01 = 0x0E`; suspend pulls EN low.
+  Panel reset after bias: RST 1 → 1 ms → 0 → 10 ms → 1 → 10 ms, then the
+  init table. (EN GPIO number is DCT-generated — not in the kernel tree.)
+

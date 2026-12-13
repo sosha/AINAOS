@@ -221,6 +221,44 @@ not under the usual upstream driver paths.)
   BOOTMODE/BOOTACKDIS/BOOTWDLY/BOOTSUPP, `mt_sd.h:416-425`) — no kernel
   code programs it; preloader-owned. Nothing to copy for bare metal.
 
+### I2C controllers & clocking (drivers/misc/mediatek/i2c/mt6795/)
+
+- Registers (`mt_i2c.h:60-83`): `DATA_PORT+0x00`, `SLAVE_ADDR+0x04`,
+  `INTR_MASK+0x08`, `INTR_STAT+0x0C`, `CONTROL+0x10`, `TRANSFER_LEN+0x14`,
+  `TRANSAC_LEN+0x18`, `DELAY_LEN+0x1C`, `TIMING+0x20`, `START+0x24`,
+  `EXT_CONF+0x28`, `FIFO_STAT+0x30`, `FIFO_THRESH+0x34`, `FIFO_ADDR_CLR
+  +0x38`, `IO_CONFIG+0x40`, `HS+0x48`, `SOFTRESET+0x50`. FIFO is **8
+  bytes** (`mt_i2c.h:89`) — matches AINAOS's ≤8-byte PIO constraint.
+  CONTROL bits: RS b1, DMA_EN b2, CLK_EXT_EN b3, DIR_CHANGE b4,
+  ACKERR_DET_EN b5, TRANSFER_LEN_CHANGE b6; kernel sets
+  `ACKERR_DET_EN|CLK_EXT_EN` (+RS for HS/repeated-start, +DIR_CHANGE
+  for WRRD) at probe (`i2c.c:840-852`).
+- **Clock source is NOT 26 MHz:** the driver hardcodes
+  `i2c->clk = 17062` (kHz) with the real derivation commented out —
+  `mt_get_bus_freq()/16`, bus freq 273000 kHz → 17062 kHz (`i2c.c:828`).
+  AINAOS's `i2c_hal` comment ("~100 kHz at 26 MHz") is therefore wrong
+  twice over (source and encoding); see corrected values below.
+- **Divider math** (`i2c_set_speed`, `i2c.c:150-270`):
+  `sclk = hclk / (2 · sample · step)`, sample 1..8, step 1..64 (FS) or
+  1..8 (HS), picks the closest result ≤ target (FS ≤ 400 kHz, HS ≤
+  3400 kHz). Register fields store **value−1**: FS `TIMING` bits[10:8]
+  = sample−1, bits[5:0] = step−1; HS bits[14:12] = sample−1,
+  bits[10:8] = step−1 plus `HS` reg bit0 = 1.
+  Corrected values at hclk = 17062 kHz:
+  - **100 kHz:** sample=2, step=43 → `TIMING = 0x012A` (99.2 kHz)
+  - **300 kHz** (GT9xx touch `I2C_MASTER_CLOCK`): sample=1, step=29 →
+    `TIMING = 0x001C` (294 kHz; step=28 would give 304.7 kHz > target)
+  - AINAOS's current `0x051A` = sample 6 × step 27 → **52.7 kHz** at the
+    real source clock (safe but ~2× slower than intended; the comment's
+    "sample_cnt=5, step_cnt=26 → 100 kHz at 26 MHz" ignores both the
+    −1 field encoding and the 17062 kHz source).
+- DTS `def_speed` (100/110/120/130 on I2C0–3) is a placeholder: probe
+  reads it into the wrong field (`&pdev->id`, `i2c.c:1504`) and the
+  driver defaults to `MAX_ST_MODE_SPEED` (100 kHz) unless the client
+  sets its own speed. Ignore the DTS values.
+- Bus clock gates: PERICFG bits 23..27 for I2C0..4 (§2) — AINAOS
+  ungates per-bus in `i2c_init`, matching.
+
 ### USB MUSB + PHY (drivers/misc/mediatek/usb20/)
 
 - **This tree builds MU3D/USB3, not MUSB:** defconfig has
@@ -286,6 +324,22 @@ not under the usual upstream driver paths.)
   regs `0x072C` / `0x885C` (`pmic_auxadc.c:119-127,292-320`). Fuel
   gauge: `FGADC_CON0 = 0x8C28` (MT6332). Divider/reference scaling
   still open (gap 3 in `power.md`).
+- **VGP1 LDO (touch + panel rail):** MT6331 `DIGLDO_CON6 = 0x0554`
+  holds `RG_VGP1_STBTD` bits[9:8] and `RG_VGP1_EN` bit10;
+  `DIGLDO_CON19 = 0x056E` holds `RG_VGP1_VOSEL` bits[6:4] (+CAL
+  bits[11:8]). VOSEL table (`pmic.c:4470-4478`): 0=1200, 1=1300,
+  2=1500, 3=1800, 4=2000, **5=2800 (= VOL_DEFAULT)**, 6=3000, 7=3300 mV.
+  `hwPowerOn()` (`mt_pm_ldo.c:52`) is refcounted: `vol_sel` then enable,
+  **no built-in delay**; `set_rg_vgp1_stbtd` has **no callers** in this
+  tree, so STBTD stays at its preloader-set default (datasheet value,
+  not in tree). Consumer timing is in the drivers: touch wrapper waits
+  10 ms, enables, then GT9xx reset (2 ms / ≥6 ms / int-sync, §Touch);
+  panel `lcm_init` enables TPS65132 bias (EN GPIO high, 5 ms, regs
+  `0x00/0x01 = 0x0E`), then RST 1→1 ms→0→10 ms→1→10 ms, then the init
+  table. AINAOS's empirical enable (EN-bit RMW preserving LK's VOSEL/
+  STBTD + 5 ms + `EN_STATUS(0x0112)` bit4 poll) is compatible — it
+  inherits LK's 2.8 V vosel if LK set it; verify VOSEL=5 explicitly
+  before relying on the rail voltage.
 
 ### Keypad (drivers/misc/mediatek/keypad/)
 
