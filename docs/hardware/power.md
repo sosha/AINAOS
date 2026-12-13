@@ -89,8 +89,13 @@ MT6331 `0x0166` (SET `0x0168`, CLR `0x016A`), MT6332 `0x80C2` (`0x80C4`);
 b0 = `RG_WDTRSTB_EN`, b1 = `RG_WDTRSTB_MODE`. Digital reset = CLR b1,
 SET b0 on both chips; full reset = SET both bits. Shortcut already in
 tree (`mtk_wdt.c`): `pwrap_write(0x0168, 0x3); pwrap_write(0x80C4, 0x3)`.
-Power-off remains via RTC BBPU (bit2 clear; RTC physical base still
-unresolved — `RTC_BASE` is commented out in the kernel header). The
+Power-off remains via RTC BBPU: the kernel HAL unlocks
+(`rtc_writeif_unlock` → `RTC_PROT` unlock1/2 + trigger), writes
+`KEY|AUTO|PWREN` with bit2 clear to `RTC_BBPU`, and triggers
+(`mtk_rtc_hal.c:240-254`) — all through `pwrap_write`, so no MMIO base
+is needed. `RTC_BASE = 0x8000` is the historical define (commented out
+at `mt_rtc_hw.h:14`, no active definition in-tree), so BBPU at PWRAP
+address `0x8000` is best-available until silicon confirmation. The
 `hal/reset_hal.S` TOPRGU fallback stays primary until the PWRAP sequence
 is silicon-confirmed (#137); see `lineage-kernel.md` §4.
 

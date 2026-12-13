@@ -61,6 +61,17 @@ Capabilities from `getevent -pl /dev/input/event3` (live, 2026-12-11):
 0..65535 — i.e. 10-point multitouch over the full 1440x2560 panel.
 (Earlier shorthand "0..1440 / 0..2560" rounded the reported maxima.)
 
+EINTC register map (kernel `mach/eint.h`, base `EINTC@0x1000B000`,
+SPI 153; verified 2026-12-14): `STA+0x000`, `INTACK+0x040`,
+`MASK+0x080` (SET `+0x0C0`, CLR `+0x100`), `SENS+0x140` (SET/CLR
+`+0x180/+0x1C0`), `SOFT+0x200`, `POL+0x300` (SET/CLR `+0x340/+0x380`),
+debounce enables `D0..D2_EN+0x400/420/440`, `DBNC+0x500` (SET/CLR
+`+0x600/+0x700`, 4-bit fields), `DEINT_CON+0x800`/`SEL+0x840`,
+`EEVT+0x900`, `RAW_STA+0xA00`, `EMUL+0xF00`. 192 EINT lines; the stock
+DTB lists 189–192 as deint-capable (`mt6795.dtsi:315-327`). This is the
+programming surface for wiring EINT6 (touch) in the #45 driver;
+per-device EINT numbers/pins themselves are DCT-generated.
+
 Identification used `getevent -pl` plus `/proc/bus/input/devices`; no live
 `getevent -l` touch stream was captured, as the capability listing already
 provides the device name and event codes. The EINT6 line does not appear in

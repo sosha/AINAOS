@@ -379,3 +379,36 @@ not under the usual upstream driver paths.)
   image at `0x40080000`; no DTB handoff is assumed).
 - All "confirmed" values above still need the usual #137 silicon
   confirmation before code pokes them (same rule as `power.md`).
+
+## 6. Second-pass sweep (2026-12-14)
+
+Items re-checked after the first extraction; recorded so nobody
+re-derives (or guesses) them later:
+
+- **DCT `codegen.dws` is present but not safely decodable.**
+  `mach/mt6795/gionee6795_lwt_l1/dct/dct/codegen.dws` (32 KiB) holds 97
+  named `GPIO_*` entries (incl. `GPIO_CTP_EINT_PIN`, `GPIO_CTP_RST_PIN`,
+  UART/I2C/MSDC pins), but the per-record pin fields don't validate:
+  the trailing u32 after each name gives e.g. MSDC0_DAT0=16 /
+  MSDC0_CLK=15, which are not plausible eMMC pins, and short alias
+  records (e.g. URXD2) use a different layout. **Do not guess pin
+  numbers from this file** — regenerate with the DCT tool or measure on
+  device. This closes the "generated headers absent" gap as
+  *unrecoverable from this tree*, not merely unread.
+- **RTC:** HAL writes go through `pwrap_write` (`rtc_write`), so
+  power-off needs no MMIO base: unlock (`RTC_PROT` unlock1/2 +
+  trigger), `RTC_BBPU = KEY|AUTO|PWREN` with bit2 clear, trigger
+  (`mtk_rtc_hal.c:240-254`). `RTC_BASE = 0x8000` is commented out in
+  `mt_rtc_hw.h:14` with no active definition in-tree — 0x8000 remains
+  best-available for BBPU at PWRAP address `0x8000`, silicon-confirm.
+- **Battery DOD tables** (`cust_battery_meter_table.h`, Gionee L1):
+  per-temperature `{dod%, mV}` tables — T0 (−10 °C) spans 4161 mV at
+  0% DOD to 3582 mV at 100% DOD. AINAOS's injected curve endpoints
+  (4200/3000 mV) sit outside the kernel range; the table is a sibling
+  reference for shape, not a PureXL calibration. NTC: 10k pull-up
+  24 kΩ to 2.8 V (`RBAT_PULL_UP_R/VOLT`).
+- **UART fractional divisor:** `UART_FRACDIV_L/M` at `+0x54/+0x58` and
+  `UART_HIGHSPEED+0x24` exist for exact baud (input clock 26 MHz) —
+  recorded in `uart.md`; relevant to #80-class divisor work.
+- **EINTC map** recorded in `input.md` (STA/INTACK/MASK/SENS/POL/DBNC/
+  DEINT offsets from `eint.h`) for the EINT6 touch wiring.

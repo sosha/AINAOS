@@ -77,6 +77,21 @@ busy-polls in this mode instead of `wfi`, so no input is lost between timer
 ticks. With an IRQ routed, the ring is authoritative (the handler drains the
 FIFO), so an empty ring reports empty.
 
+## MT6795 register details (kernel cross-check, 2026-12-14)
+
+From `platform_uart.h` in the LineageOS kernel tree (see
+`lineage-kernel.md`): 16550-style registers at 32-bit stride
+(THR/RBR `+0x00`, IER `+0x04`, IIR/FCR `+0x08`, LCR `+0x0C`, MCR `+0x10`,
+LSR `+0x14`, MSR `+0x18`, DLL/DLH under DLAB, EFR under LCR=0xBF),
+input clock **26 MHz** (`UART_SYSCLK = MTK_SYSCLK_26`). MTK extensions:
+`UART_HIGHSPEED+0x24` (high-speed mode select for exact high baud
+rates), `UART_FRACDIV_L+0x54` / `UART_FRACDIV_M+0x58` (fractional
+divisor — the precision path for 921600 baud, cf. #80),
+`UART_RXTRI_AD+0x50`, `UART_SLEEP_EN+0x48`, `UART_DMA_EN+0x4C`,
+`UART_ACTIVE_EN+0x60`, `UART_RX_SEL+0x90` (USB-PHY UART switch side).
+Board console is UART3 (`0x11005000`, SPI 94); UART0 is the USB-debug
+port — see `lineage-kernel.md` §1.
+
 ## API
 
 | Function | Signature | Description |
