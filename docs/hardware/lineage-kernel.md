@@ -418,3 +418,44 @@ re-derives (or guesses) them later:
   recorded in `uart.md`; relevant to #80-class divisor work.
 - **EINTC map** recorded in `input.md` (STA/INTACK/MASK/SENS/POL/DBNC/
   DEINT offsets from `eint.h`) for the EINT6 touch wiring.
+
+## 7. Device-tree repo (2026-12-14)
+
+`lineageos-purexl-device-tree-968740a….zip` turned out to be the
+**Allview X2 Xtreme LineageOS 14.1 device tree**
+(`device/allview/x2xtreme`, README spec: MT6795, 3 GB RAM, 64 GB storage,
+3450 mAh) — not a kernel-DTS repo, and not PureXL-specific. Extracts kept
+in gitignored `reference/lineage-device-tree/` (BoardConfig.mk, device.mk,
+ramdisk rc/fstab/ueventd, power_profile.xml, `appended.dtb` +
+decompiled `shipped.dts`); ZIP deleted after verified copy. The
+**appended DTB** in `prebuilt/kernel` (gzip zImage; FDT at offset
+6434952, 27929 bytes) is richer than the kernel-tree DTS source — it was
+built with the generated `cust_eint.dtsi` present — so it recovers
+board assignments the kernel tree lacked:
+
+- **EINTC assignments recovered (17):** ACCDET@0 (debounce 256000 µs),
+  MSDC1_INS@1 (1000 µs), FINGER@3, WIFI@4, **TOUCH_PANEL@6**
+  (`interrupts=<6 2>`, debounce 0 — matches `input.md`), EXT_BUCK_OC@7,
+  ALS@8, SENSOR_HUB@9, MSE@12, MHALL@13 (256000 µs), IRQ_NFC@41,
+  FOCUS_KEY@84 (50000 µs), NFC@98, GYRO@105, DSI_TE_1@107, TAKEN_KEY@124
+  (50000 µs), MHL@134. Physical GPIO per EINT line still needs pinmux
+  data (DCT), but line numbers/debounce/trigger are now firm.
+- **I2C4 confirmed present** in shipped DTB (kernel-tree dtsi had it
+  commented out): `def_speed=0x8C`, child `ak4375-codec@0x10` status ok.
+- **USB0 IRQ = SPI 73 in the shipped DTB too** (`<0 0x49 8>`) — the
+  stock-DTB-cited SPI 154 in `usb-scoping.md` is now contradicted by
+  two independent DTBs; treat 73 as likely, still verify on device (#137).
+- **BoardConfig boot layout** (cross-checks AINAOS boot work):
+  `BOARD_KERNEL_BASE=0x40078000`, kernel_offset `0x80000` → load
+  `0x40080000` ✓; ramdisk_offset → `0x44000000` ✓ (matches DTS initrd);
+  tags_offset → `0x4E000000`; second_offset → `0x40F00000` (= mkbootimg
+  `SECOND_ADDR` ✓). Cmdline: `bootopt=64S3,32N2,64N2
+  androidboot.selinux=permissive` (no console= — console from DTS
+  chosen/defconfig as before). Partitions: boot/recovery 16 MiB, **cache
+  424 MiB**, system ~2.8 GiB, userdata ~54.9 GiB, flash block 128 KiB.
+- **Battery:** `power_profile.xml` says 3000 mAh; the README spec sheet
+  says 3450 mAh (X2 Xtreme marketing) — internal inconsistency, recorded
+  only; AINAOS's voltage curve doesn't depend on either.
+- fstab confirms by-name layout on MSDC0 (system/userdata/cache/
+  protect_f/protect_s/frp), microSD on MSDC1, USB storage via USB3_XHCI;
+  recovery uses the `mt_usb/musb-hdrc.0` gadget path (stock naming).

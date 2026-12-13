@@ -69,8 +69,14 @@ debounce enables `D0..D2_EN+0x400/420/440`, `DBNC+0x500` (SET/CLR
 `+0x600/+0x700`, 4-bit fields), `DEINT_CON+0x800`/`SEL+0x840`,
 `EEVT+0x900`, `RAW_STA+0xA00`, `EMUL+0xF00`. 192 EINT lines; the stock
 DTB lists 189–192 as deint-capable (`mt6795.dtsi:315-327`). This is the
-programming surface for wiring EINT6 (touch) in the #45 driver;
-per-device EINT numbers/pins themselves are DCT-generated.
+programming surface for wiring EINT6 (touch) in the #45 driver.
+**Recovered 2026-12-14** from the shipped appended DTB
+(`lineage-kernel.md` §7): all 17 assignments — ACCDET@0 (256 ms
+debounce), MSDC1_INS@1 (1 ms), FINGER@3, WIFI@4, TOUCH_PANEL@6
+(type 2, debounce 0), EXT_BUCK_OC@7, ALS@8, SENSOR_HUB@9, MSE@12,
+MHALL@13 (256 ms), IRQ_NFC@41, FOCUS_KEY@84 (50 ms), NFC@98, GYRO@105,
+DSI_TE_1@107, TAKEN_KEY@124 (50 ms), MHL@134. The physical GPIO carrying
+each EINT line still needs pinmux/DCT data (or measurement).
 
 Identification used `getevent -pl` plus `/proc/bus/input/devices`; no live
 `getevent -l` touch stream was captured, as the capability listing already
