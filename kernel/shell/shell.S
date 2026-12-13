@@ -167,6 +167,39 @@ shell_run:
     bl boot_hex32
     adr x0, msg_crlf
     bl uart_puts
+    // GPIO mode[20] @0x10005740: pins 100-104 fields (102=SCL2 bits[8:6],
+    // 103=SDA2 bits[11:9]) + I2C2 INTR_STAT/FIFO_STAT leftovers (LK state).
+    adr x0, msg_rd_gpio
+    bl uart_puts
+    movz x20, #0x5740
+    movk x20, #0x1000, lsl #16       // 0x10005740 GPIO mode[20]
+    mov x0, x20
+    bl boot_hex32
+    adr x0, msg_rd_i2cs
+    bl uart_puts
+    movz x20, #0x900C
+    movk x20, #0x1100, lsl #16       // 0x1100900C I2C2 INTR_STAT
+    mov x0, x20
+    bl boot_hex32
+    add x0, x20, #0x24
+    bl boot_hex32                    // +0x30 FIFO_STAT
+    adr x0, msg_crlf
+    bl uart_puts
+    // PWRAP raw state as LK left it (EN/INIT_DONE2/RDATA/CMD @0x1000D000).
+    adr x0, msg_rd_pwrap
+    bl uart_puts
+    movz x20, #0xD098
+    movk x20, #0x1000, lsl #16       // 0x1000D098 WACS2_EN
+    mov x0, x20
+    bl boot_hex32
+    add x0, x20, #4
+    bl boot_hex32                    // INIT_DONE2
+    add x0, x20, #8
+    bl boot_hex32                    // CMD
+    add x0, x20, #12
+    bl boot_hex32                    // RDATA
+    adr x0, msg_crlf
+    bl uart_puts
 #endif
 #ifdef SHELL_MARKERS
     SHELL_MARK 460, 0xFFFF0000, msg_mkC   // C blue: REGDUMP done
@@ -2814,6 +2847,9 @@ msg_rd_peri: .asciz "REGDUMP PERI_STA="
 msg_rd_tx0:  .asciz "REGDUMP TX0 TOP/BG/CON0: "
 msg_rd_tx1:  .asciz "REGDUMP TX0 CON1/2/3: "
 msg_rd_tim:  .asciz "REGDUMP TIMECON0-3: "
+msg_rd_gpio: .asciz "REGDUMP GPIOMODE20(p102/103): "
+msg_rd_i2cs: .asciz "I2C2 STAT/FIFO: "
+msg_rd_pwrap: .asciz "REGDUMP PWRAP EN/INIT2/CMD/RDATA: "
 msg_banner:
     .asciz "\r\nAINAOS shell v0.1\r\nType 'help' for commands.\r\n"
 msg_prompt:

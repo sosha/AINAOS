@@ -36,6 +36,7 @@
 .equ I2C_TIMING,        0x20
 .equ I2C_START,         0x24
 .equ I2C_EXT_CONF,      0x28
+.equ I2C_FIFO_STAT,     0x30
 .equ I2C_FIFO_ADDR_CLR, 0x38
 .equ I2C_IO_CONFIG,     0x40
 .equ I2C_HS,            0x48
@@ -62,6 +63,14 @@
 g_i2c_probe_rc:     .zero 8
 .global g_i2c_recover_count
 g_i2c_recover_count: .zero 8               // soft-reset recoveries performed (#44)
+.global g_i2c_last_stat
+g_i2c_last_stat:    .zero 8               // INTR_STAT at last xfer timeout/error (diag)
+.global g_i2c_last_fifo
+g_i2c_last_fifo:    .zero 8               // FIFO_STAT at last xfer timeout/error (diag)
+.global g_pwrap_fsm
+g_pwrap_fsm:        .zero 8
+.global g_pwrap_rdata
+g_pwrap_rdata:      .zero 8
 .global g_i2c_scan_count
 g_i2c_scan_count:   .zero 8
 .global g_touch_last_x
@@ -78,6 +87,13 @@ g_touch_poll_rc:    .zero 8
 g_touch_mock_packet: .zero 32             // QEMU: F11 packet bytes served from reg 0x12
 g_i2c_mock_reg:     .zero 4
 g_i2c_last_bus:     .zero 4
+
+.section .data
+.balign 4
+.global g_touch_addr
+g_touch_addr:       .word 0x20              // DSX slave addr (scan may update, MT6795)
+.global g_touch_timing
+g_touch_timing:     .word 0x051A            // I2C TIMING reg value (scan may update)
 
 .section .text
 .align 4
@@ -141,10 +157,15 @@ i2c_init:
     bl udelay
     mov w10, #3
     str w10, [x19, #I2C_IO_CONFIG]        // open-drain
-    mov w10, #0x051A
-    str w10, [x19, #I2C_TIMING]
-    mov w10, #3
-    str w10, [x19, #I2C_HS]               // TIME_DEFAULT_VALUE
+    adrp x10, g_touch_timing
+    add x10, x10, :lo12:g_touch_timing
+    ldr w10, [x10]
+    cbz w10, 1f
+    b 2f
+1:  mov w10, #0x051A
+2:  str w10, [x19, #I2C_TIMING]
+    mov w10, #0
+    str w10, [x19, #I2C_HS]               // HS disabled (stock non-HS: HS bit0=0, mt6795 i2c.c)
     mov w10, #0x8001
     str w10, [x19, #I2C_EXT_CONF]         // standard-mode start condition
     mov w10, #I2C_CTRL_BASE
@@ -290,6 +311,16 @@ poll_loop:
     b.ne xfer_comp
     subs w11, w11, #1
     b.ne poll_loop
+    // Timeout: latch INTR_STAT (w12) + FIFO_STAT for the diag print, then recover.
+    stp x29, x30, [sp, #-16]!
+    adrp x9, g_i2c_last_stat
+    add x9, x9, :lo12:g_i2c_last_stat
+    str x12, [x9]
+    ldr x12, [x25, #I2C_FIFO_STAT]
+    adrp x9, g_i2c_last_fifo
+    add x9, x9, :lo12:g_i2c_last_fifo
+    str x12, [x9]
+    ldp x29, x30, [sp], #16
     mov w10, #I2C_INTR_ALL
     str w10, [x25, #I2C_INTR_STAT]
     mov w0, w19
@@ -651,6 +682,446 @@ poll_none:
 // id. Prints the historic first line; the product line follows.
 .global touch_probe
 .type touch_probe, @function
+#ifdef PLATFORM_MT6795
+// ---- PWRAP WACS2 diag + LDO_VGP1 enable attempt (#45 touch power) ----
+// PMIC_WRAP @0x1000D000: WACS2_CMD +0xA0, RDATA +0xA4, VLDCLR +0xA8
+// [drivers/misc/mediatek/pmic_wrap/mt6795/pwrap_hal.{c,h}].
+// CMD = (write<<31)|((adr>>1)<<16)|wdata; RDATA FSM bits16-18
+// (6 = wait-vldclr), SYNC_IDLE bit20, INIT_DONE2 bit21.
+// MT6331 regs [mach/mt6795/include/mach/upmu_hw.h]: HWCID@0x0100,
+// EN_STATUS1@0x0112 (VGP1 status = bit4), VGP1 RG_EN = CON0 bit10.
+// VGP1_CON0 address candidates: 0x03D4 (LDO gap order) and 0x053E
+// (SYSLDO_CON17); each try is verified via EN_STATUS1 bit4.
+.equ PWRAP_BASE,        0x1000D000
+.equ PWRAP_WACS2_CMD,   0xA0
+.equ PWRAP_WACS2_RDATA, 0xA4
+.equ PWRAP_WACS2_VLDCLR, 0xA8
+
+// pwrap_wait_idle(x0=base) -> x0 = 0 ok, -1 timeout.
+pwrap_wait_idle:
+    mov x9, x0
+    mov w10, #0x10000
+1:  ldr w11, [x9, #PWRAP_WACS2_RDATA]
+    ubfx w12, w11, #16, #3
+    cbnz w12, 2f
+    tst w11, #0x100000
+    b.eq 2f
+    tst w11, #0x200000
+    b.ne 3f
+2:  subs w10, w10, #1
+    b.ne 1b
+    mov x0, #-1
+    ret
+3:  mov x0, #0
+    ret
+
+// pwrap_read16(x0=pmic byte adr) -> x0 = data or -1.
+pwrap_read16:
+    stp x29, x30, [sp, #-16]!
+    stp x19, x20, [sp, #-16]!
+    movz x9, #0xD000
+    movk x9, #0x1000, lsl #16        // PMIC_WRAP_BASE 0x1000D000 (truncation-safe)
+    mov x19, x0                      // adr (x10 is wait_idle's counter!)
+    mov x0, x9
+    bl pwrap_wait_idle
+    cbnz x0, pr_fail
+    mov x11, x19
+    lsr x11, x11, #1
+    lsl x11, x11, #16
+    str w11, [x9, #PWRAP_WACS2_CMD]
+    mov w10, #0x10000
+pr_wv:
+    ldr w11, [x9, #PWRAP_WACS2_RDATA]
+    ubfx w12, w11, #16, #3
+    stp x29, x30, [sp, #-16]!
+    adrp x13, g_pwrap_fsm
+    add x13, x13, :lo12:g_pwrap_fsm
+    str x12, [x13]
+    adrp x13, g_pwrap_rdata
+    add x13, x13, :lo12:g_pwrap_rdata
+    str x11, [x13]
+    ldp x29, x30, [sp], #16
+    cmp w12, #6
+    b.eq pr_ok
+    subs w10, w10, #1
+    b.ne pr_wv
+    b pr_fail
+pr_ok:
+    mov x0, x11
+    and x0, x0, #0xFFFF
+    mov w10, #1
+    str w10, [x9, #PWRAP_WACS2_VLDCLR]
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+pr_fail:
+    mov x0, #-1
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// pwrap_write16(x0=adr, x1=data) -> x0 = 0 ok, -1 timeout.
+pwrap_write16:
+    stp x29, x30, [sp, #-16]!
+    stp x19, x20, [sp, #-16]!
+    movz x9, #0xD000
+    movk x9, #0x1000, lsl #16        // PMIC_WRAP_BASE 0x1000D000 (truncation-safe)
+    mov x19, x0                      // adr
+    mov x20, x1                      // wdata
+    mov x0, x9
+    bl pwrap_wait_idle
+    cbnz x0, pw_fail
+    mov x12, x19
+    lsr x12, x12, #1
+    lsl x12, x12, #16
+    movz w13, #0x8000, lsl #16
+    orr x12, x12, x13
+    orr x12, x12, x20
+    str w12, [x9, #PWRAP_WACS2_CMD]
+    mov x0, xzr
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+pw_fail:
+    mov x0, #-1
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// touch_vgp1_enable() -> x0 = 1 if EN_STATUS1.VGP1 ends set, else 0.
+touch_vgp1_enable:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    // HWCID (retry x3: first PWRAP transaction after boot can time out)
+    mov x21, #3
+tve_hwcid:
+    mov x0, #0x0100
+    bl pwrap_read16
+    mov x19, x0
+    cmn x19, #1
+    b.ne 1f
+    subs x21, x21, #1
+    b.ne tve_hwcid
+1:  adr x0, msg_hwcid_pre
+    bl uart_puts
+    mov x0, x19
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
+    mov x21, #0                           // candidate idx: 0=0x53E, 1=0x3D4
+tve_loop:
+    adr x10, tve_cands
+    ldr x20, [x10, x21, lsl #3]           // candidate CON0 addr (table reordered)
+    mov x0, x20
+    bl pwrap_read16
+    mov x22, x0                           // old CON0 value
+    adr x0, msg_vgp1_try
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex_min
+    adr x0, msg_vgp1_val
+    bl uart_puts
+    mov x0, x22
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
+    cmn x22, #1
+    b.eq tve_next                         // read failed: skip write
+    orr x22, x22, #0x400                  // RG_VGP1_EN bit10
+    mov x0, x20
+    mov x1, x22
+    bl pwrap_write16
+    mov x0, #5000
+    bl udelay
+    mov x0, #0x0112
+    bl pwrap_read16
+    mov x19, x0
+    adr x0, msg_enstat_pre
+    bl uart_puts
+    mov x0, x19
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
+    tst x19, #0x10
+    b.ne tve_on
+tve_next:
+    add x21, x21, #1
+    cmp x21, #2
+    b.lo tve_loop
+    mov x0, xzr
+    b tve_ret
+tve_on:
+    mov x0, #1
+tve_ret:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+#endif
+
+#ifdef PLATFORM_MT6795
+// touch_pinmux_scan() -> x0 = mode found (1..7) or 0 if all timed out.
+// GPIO mode[20] @0x10005740 (GPIO base 0x10005000 + 0x600 + 20*16, VAL_REGS
+// stride 16): pin102 field bits[8:6], pin103 bits[11:9] (3 bits/pin,
+// mt_gpio_base.c). LK leaves both at mode 0 (REGDUMP-swept 0x0), so the
+// SCL2/SDA2 pins are plain GPIO and the controller talks to nothing.
+// Scan finds the I2C2 function empirically in one boot: correct mode
+// yields ACK (rc=0) or ACKERR (-121); wrong modes time out (-110).
+// touch_vgp1_vosel_scan() -> x0 = 1 if a combo ACKed, else 0.
+// VGP1 CON1 candidates: 0x056A (DIGLDO_CON17, mirrors SYSLDO_CON17) and
+// 0x03E0 (LDO gap order). VOSEL = bits[6:4] (upmu_hw.h MT6331 RG_VGP1_*).
+// Android reports VGP1 at 3000 mV; LK-left VOSEL may be at a low default.
+touch_vgp1_vosel_scan:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    sub sp, sp, #32                       // +0 cand addr, +8 orig CON1, +16 wr buf
+    mov x21, #0                           // cand idx
+tv_loop:
+    adr x10, tve_cands2
+    ldr x20, [x10, x21, lsl #3]
+    str x20, [sp, #0]
+    mov x0, x20
+    bl pwrap_read16
+    str x0, [sp, #8]                      // orig CON1 (keep other bits)
+    adr x0, msg_tvscan_pre
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex_min
+    adr x0, msg_vgp1_val
+    bl uart_puts
+    ldr x0, [sp, #8]
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
+    cmn x0, #1
+    b.eq tv_next_cand
+    mov x22, #0                           // vosel
+tv_vloop:
+    ldr x0, [sp, #8]
+    mov x11, #7
+    lsl x11, x11, #4
+    bic x0, x0, x11
+    mov x11, x22
+    lsl x11, x11, #4
+    orr x0, x0, x11
+    mov x1, x0
+    ldr x0, [sp, #0]
+    bl pwrap_write16
+    mov x0, #3000
+    bl udelay
+    bl i2c2_init
+    mov w9, #0xFF
+    strb w9, [sp, #16]
+    mov w9, wzr
+    strb w9, [sp, #17]
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
+    add x1, sp, #16
+    mov w2, #2
+    mov x3, xzr
+    mov w4, wzr
+    bl i2c2_write_read
+    mov x19, x0
+    adr x0, msg_tvscan_mid
+    bl uart_puts
+    mov x0, x22
+    bl uart_putdec
+    adr x0, msg_tscan_mid2
+    bl uart_puts
+    mov x0, x19
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
+    cbz x19, tv_found
+    add x22, x22, #1
+    cmp x22, #8
+    b.lo tv_vloop
+tv_next_cand:
+    add x21, x21, #1
+    cmp x21, #2
+    b.lo tv_loop
+    mov x0, xzr
+    b tv_ret
+tv_found:
+    mov x0, #1
+tv_ret:
+    add sp, sp, #32
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// touch_reset_pulse() - dump GPIO56 state, pulse DSX reset low->high.
+// GPIO_CTP_RST_PIN=GPIO56 in the only cust_gpio_usage.h in the BLU kernel
+// source (included by gionee6795_lwt_l1 board.c); stock s3528 sequence:
+// VGP1 on, reset pin OUT=1 (deassert, active-low), delay. GPIO regs:
+// base 0x10005000, dir +0x000, dout +0x400, din +0x500 (pos=pin/32,
+// 16B stride), mode +0x600 (pos=pin/5, 3 bits/pin) [mt_gpio_base.h/.c].
+touch_reset_pulse:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    movz x19, #0x5000
+    movk x19, #0x1000, lsl #16        // GPIO base 0x10005000
+    // print DIR/DOUT/DIN words for pos1 (pins 32..63) + MODE reg pos11 raw
+    adr x0, msg_rst_pre
+    bl uart_puts
+    add x0, x19, #0x10                // dir[1]
+    ldr x0, [x0]
+    bl uart_puthex_min
+    adr x0, msg_rst_mid
+    bl uart_puts
+    add x0, x19, #0x410               // dout[1]
+    ldr x0, [x0]
+    bl uart_puthex_min
+    adr x0, msg_rst_mid2
+    bl uart_puts
+    add x0, x19, #0x510               // din[1]
+    ldr x0, [x0]
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
+    // mode[11] field for pin56: reg 0x100056B0, shift 3
+    movz x10, #0x56B0
+    movk x10, #0x1000, lsl #16
+    ldr w11, [x10]
+    ubfx w11, w11, #3, #3
+    mov x20, x11                      // save mode (x19=base)
+    // set mode=0 (GPIO), dir=OUT(bit24 of pos1), out=0 (assert)
+    ldr w11, [x10]
+    mov w12, #7
+    lsl w12, w12, #3
+    bic w11, w11, w12
+    str w11, [x10]
+    add x11, x19, #0x10
+    ldr w12, [x11]
+    mov w13, #1
+    lsl w13, w13, #24
+    orr w12, w12, w13
+    str w12, [x11]
+    add x11, x19, #0x410
+    ldr w12, [x11]
+    bic w12, w12, w13
+    str w12, [x11]
+    dsb sy
+    mov x0, #10000
+    bl udelay
+    // deassert: out=1
+    ldr w12, [x11]
+    orr w12, w12, w13
+    str w12, [x11]
+    dsb sy
+    mov x0, #50000
+    bl udelay
+    adr x0, msg_rst_done
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+touch_i2c_scan:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    sub sp, sp, #16                       // +0 wr buf, +8 addr idx, +12 timing idx
+    // Set SCL2/SDA2 pinmux: GPIO102/103 mode 1 (device-verified: mode 1
+    // ACKERRs where mode 0 times out; fields in GPIO mode[20] @0x10005740).
+    movz x10, #0x5740
+    movk x10, #0x1000, lsl #16
+    ldr w11, [x10]
+    mov w12, #7
+    lsl w12, w12, #6
+    bic w11, w11, w12
+    lsl w12, w12, #3
+    bic w11, w11, w12
+    movz w12, #1
+    lsl w13, w12, #6
+    orr w11, w11, w13
+    lsl w13, w12, #9
+    orr w11, w11, w13
+    str w11, [x10]
+    dsb sy
+    str wzr, [sp, #8]                     // addr idx = 0
+    str wzr, [sp, #12]                    // timing idx = 0
+ts_next_timing:
+    str wzr, [sp, #8]                     // addr idx = 0 (next timing)
+ts_loop:
+    // timing = {0x051A, 0x073F}[tidx]
+    ldr w20, [sp, #12]
+    adr x10, ts_timings
+    ldr w11, [x10, x20, lsl #2]
+    adrp x10, g_touch_timing
+    add x10, x10, :lo12:g_touch_timing
+    str w11, [x10]
+    // addr = {0x20, 0x38, 0x22}[aidx]
+    ldr w20, [sp, #8]
+    adr x10, ts_addrs
+    ldr w20, [x10, x20, lsl #2]
+    adrp x10, g_touch_addr
+    add x10, x10, :lo12:g_touch_addr
+    str w20, [x10]
+    bl i2c2_init
+    mov w9, #0xFF
+    strb w9, [sp, #0]
+    mov w9, wzr
+    strb w9, [sp, #1]
+    mov w0, w20
+    mov x1, sp
+    mov w2, #2
+    mov x3, xzr
+    mov w4, wzr
+    bl i2c2_write_read
+    mov x21, x0                           // rc
+    adr x0, msg_tscan_pre
+    bl uart_puts
+    ldr w0, [sp, #8]
+    bl uart_putdec
+    adr x0, msg_tscan_mid
+    bl uart_puts
+    adrp x0, g_touch_addr
+    add x0, x0, :lo12:g_touch_addr
+    ldr x0, [x0]
+    bl uart_puthex_min
+    adr x0, msg_tscan_mid2
+    bl uart_puts
+    mov x0, x21
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
+    cbz x21, ts_found                     // ACK only: ACKERR also occurs when bus clocks but slave rejects (timing/reset)
+    ldr w20, [sp, #8]
+    add w20, w20, #1
+    str w20, [sp, #8]
+    cmp w20, #3
+    b.lo ts_loop
+    ldr w20, [sp, #12]
+    add w20, w20, #1
+    str w20, [sp, #12]
+    cmp w20, #2
+    b.lo ts_next_timing
+    mov x0, #0
+    b ts_ret
+ts_found:
+    mov x0, #1
+ts_ret:
+    add sp, sp, #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+#endif
+
 touch_probe:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
@@ -658,12 +1129,20 @@ touch_probe:
     sub sp, sp, #48                       // +0 wr2, +4 mfr, +8 prod(10)->+18 NUL
 
     bl i2c2_init
+#ifdef PLATFORM_MT6795
+    bl touch_vgp1_enable
+    bl touch_reset_pulse
+    bl touch_vgp1_vosel_scan
+    bl touch_i2c_scan                  // leaves correct pinmux/addr/timing set
+#endif
 
     mov w9, #0xFF
     strb w9, [sp, #0]
     mov w9, #0
     strb w9, [sp, #1]
-    mov w0, #SYN_I2C_ADDR
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
     add x1, sp, #0
     mov w2, #2
     mov x3, #0
@@ -673,7 +1152,9 @@ touch_probe:
 
     mov w9, #1
     strb w9, [sp, #0]
-    mov w0, #SYN_I2C_ADDR
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
     add x1, sp, #0
     mov w2, #1
     add x3, sp, #4
@@ -683,7 +1164,9 @@ touch_probe:
 
     mov w9, #2
     strb w9, [sp, #0]
-    mov w0, #SYN_I2C_ADDR
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
     add x1, sp, #0
     mov w2, #1
     add x3, sp, #8
@@ -724,6 +1207,18 @@ probe_err_save:
     bl uart_puts
     mov x0, x19
     bl uart_puthex
+    adr x0, msg_i2c_stat_pre
+    bl uart_puts
+    adrp x9, g_i2c_last_stat
+    add x9, x9, :lo12:g_i2c_last_stat
+    ldr x0, [x9]
+    bl uart_puthex_min
+    adr x0, msg_i2c_fifo_pre
+    bl uart_puts
+    adrp x9, g_i2c_last_fifo
+    add x9, x9, :lo12:g_i2c_last_fifo
+    ldr x0, [x9]
+    bl uart_puthex_min
     adr x0, msg_tp_crlf
     bl uart_puts
 probe_done:
@@ -789,7 +1284,9 @@ pdt_dumpq:
     cmp w28, #0xFF
     b.eq dq_none
     strb w28, [sp, #8]
-    mov w0, #SYN_I2C_ADDR
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
     add x1, sp, #8
     mov w2, #1
     add x3, sp, #0
@@ -862,7 +1359,9 @@ touch_pdt_dump:
     strb w9, [sp, #68]
     mov w9, wzr
     strb w9, [sp, #69]
-    mov w0, #SYN_I2C_ADDR
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
     add x1, sp, #68
     mov w2, #2
     mov x3, #0
@@ -882,7 +1381,9 @@ pdt_loop:
     cmp w19, #0x15
     b.lo pdt_done
     strb w19, [sp, #68]
-    mov w0, #SYN_I2C_ADDR
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
     add x1, sp, #68
     mov w2, #1
     add x3, sp, #64
@@ -997,6 +1498,28 @@ hex_digits:
     .ascii "0123456789abcdef"
 msg_tp_ok:   .asciz "touch: I2C2 0x20 mfr_id=0x"
 msg_tp_err:  .asciz "touch: I2C2 0x20 rc=0x"
+msg_tpmux_pre: .asciz "TPMUX mode="
+msg_tpmux_mid: .asciz " rc=0x"
+msg_tscan_pre: .asciz "TSCAN i="
+msg_tscan_mid: .asciz " a=0x"
+msg_tscan_mid2: .asciz " rc=0x"
+ts_addrs: .word 0x20, 0x38, 0x22
+ts_timings: .word 0x051A, 0x073F
+tve_cands: .quad 0x053E, 0x03D4
+tve_cands2: .quad 0x056A, 0x03E0
+msg_hwcid_pre: .asciz "HWCID=0x"
+msg_fsm_pre: .asciz " FSM=0x"
+msg_enstat_pre: .asciz " ENSTAT1=0x"
+msg_vgp1_try: .asciz "VGP1 try a=0x"
+msg_tvscan_pre: .asciz "TVSCAN c=0x"
+msg_rst_pre: .asciz "RST56 dir/dout/din=0x"
+msg_rst_mid: .asciz "/0x"
+msg_rst_mid2: .asciz "/0x"
+msg_rst_done: .asciz "RST56 pulsed modewas=0x"
+msg_tvscan_mid: .asciz " v="
+msg_vgp1_val: .asciz " val=0x"
+msg_i2c_stat_pre: .asciz " stat=0x"
+msg_i2c_fifo_pre: .asciz " fifo=0x"
 msg_tp_prod: .asciz "touch: prod="
 msg_tp_crlf: .asciz "\r\n"
 msg_i2c_scan_hdr: .asciz "i2c scan bus="
