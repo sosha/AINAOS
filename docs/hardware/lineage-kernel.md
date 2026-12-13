@@ -1,8 +1,14 @@
 # LineageOS PureXL Kernel — Hardware Notes for AINAOS
 
-**Source:** `lineageos-purexl-kernel` (local checkout, not vendored in-tree).
+**Source:** `lineageos-purexl-kernel`, extracted to the gitignored local
+reference area `reference/lineage-kernel/` (356 files, ~8 MB: DTS files,
+defconfig, and the mmc-host/usb20/pmic/ldo/keypad/lcm/i2c/uart/rtc driver
+dirs and mach headers cited below; Goodix/fuel-gauge firmware blobs
+excluded). The original Downloads checkout was deleted after copying.
 Linux 3.10.104 (`Makefile`: VERSION=3, PATCHLEVEL=10, SUBLEVEL=104,
 NAME="TOSSUG Baby Fish") — a MediaTek BSP tree for the MT6795 / BLU Pure XL.
+Citations below use paths relative to that tree (= relative to
+`reference/lineage-kernel/` for the copied subset).
 Board DTS: `arch/arm64/boot/dts/gionee6795_lwt_l1.dts` (the Pure XL target in
 `PLAN.md`), which includes `mt6795.dtsi` + `cust_eint.dtsi`. **Note:**
 `cust_eint.dtsi` is not present in this checkout (it is build-generated from
