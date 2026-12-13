@@ -1136,6 +1136,10 @@ touch_probe:
     bl touch_i2c_scan                  // leaves correct pinmux/addr/timing set
 #endif
 
+    // DSX may need boot time after power-on/reset (s3528 delay_time.booting):
+    // retry the page-select probe at 0/250/750/1750 ms before giving up.
+    mov w19, #0                           // attempt
+tp_retry:
     mov w9, #0xFF
     strb w9, [sp, #0]
     mov w9, #0
@@ -1148,7 +1152,29 @@ touch_probe:
     mov x3, #0
     mov w4, #0
     bl i2c2_write_read
-    cbnz x0, probe_err_save
+    mov x20, x0                           // rc
+    cbz x20, tp_ready
+    adr x0, msg_tretry
+    bl uart_puts
+    mov x0, x19
+    bl uart_putdec
+    adr x0, msg_tscan_mid2
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
+    add w19, w19, #1
+    cmp w19, #4
+    b.hs tp_giveup
+    movz x0, #0xD090
+    movk x0, #0x3, lsl #16            // 250000 us
+    bl udelay
+    b tp_retry
+tp_giveup:
+    mov x0, x20
+    b probe_err_save
+tp_ready:
 
     mov w9, #1
     strb w9, [sp, #0]
@@ -1503,6 +1529,7 @@ msg_tpmux_mid: .asciz " rc=0x"
 msg_tscan_pre: .asciz "TSCAN i="
 msg_tscan_mid: .asciz " a=0x"
 msg_tscan_mid2: .asciz " rc=0x"
+msg_tretry: .asciz "TRETRY n="
 ts_addrs: .word 0x20, 0x38, 0x22
 ts_timings: .word 0x051A, 0x073F
 tve_cands: .quad 0x053E, 0x03D4
