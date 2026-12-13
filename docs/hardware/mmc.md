@@ -90,6 +90,27 @@ stays 1-bit throughout, `BUSWIDTH=0`, PIO only, no DMA).
 > the fix, `mmc_init` completes on hardware (stage 9, `rc=0`, OCR
 > `0xC0FF8000`, hclk 200 MHz — see Testing).
 
+### Kernel-tree cross-check (2026-12-13)
+
+The LineageOS MT6795 tree (`docs/hardware/lineage-kernel.md` §4) confirms
+the map above and adds, reference-only unless noted:
+
+- HS400/DDR divider modes use the legacy formula then **register
+  div = computed >> 1** (both-edge), `CKMOD=2` DDR / `3` HS400
+  (`sd.c:2176-2196`). We stay in mode 0 (legacy SDR) — no change.
+- CKSTB programming: poll with ×3 retry after CKMOD/CKDIV writes
+  (`sd.c:1004-1037`); we poll bounded + retry once — compatible.
+- Board phases are all-falling-edge, drive=2 on all lanes, zero pad
+  delays (`gionee6795_lwt_l1/core/board.c:464-496`); `PAD_TUNE+0xEC`
+  fields (DATWRDLY/DATRRDLY/CMDRDLY/CMDRRDLY/CLKTXDLY, 5 bits each) and
+  per-lane `DAT_RDDLY0/1+0xF0/F4` are the tuning knobs if HS200+ is ever
+  attempted. PERICFG engates for MSDC30_0..3 are bits 13..16 (left
+  enabled by LK; we don't touch them, per Clocking above).
+- eMMC boot-mode registers (`EMMC_CFG0` BOOTSTART etc.) exist only as
+  defines in the kernel — the sequence is preloader-owned; nothing to
+  copy. `MSDC_CFG` bit layout (CKSTB b7 RO, CKDIV b8-15, CKMOD b16-17
+  W1C, HS400-src b18) cross-checked against `mt_sd.h:280-292`.
+
 ## Initialization sequence
 
 `mmc_init()` follows the vendor probe order (`sd.c` `msdc_drv_probe`

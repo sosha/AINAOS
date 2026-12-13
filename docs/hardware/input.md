@@ -72,6 +72,14 @@ sourced from the DTB.
 - Touch controller, I2C bus/address and INT (EINT6) named above; the reset
   GPIO is not exposed by the stock system and remains the one unknown —
   the #45 touch driver work will need it from the vendor board files.
+  Cross-check (2026-12, `lineage-kernel.md` §4): the LineageOS MT6795
+  kernel tree's defconfig (X2 Xtreme sibling) selects a Goodix
+  GT9XX-hotknot touch instead, with the full GT9xx register map
+  (`0x814A` sensor id, `0x814E` coords, slave `0x5D` strap `0x14`,
+  I2C2, falling-edge INT). That is config-dependent BSP selection; the
+  Synaptics evidence above is from the actual PureXL stock runtime and
+  stays authoritative — if a unit ever scans GT9xx instead of `0x20`,
+  fall back to the GT9xx protocol.
 - Framebuffer stride/format recorded; base not exposed by stock.
 - Panel confirmed as `gn_smd_s6e3ha0_wqhd`.
 

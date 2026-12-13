@@ -1,6 +1,8 @@
 # USB Phase 3 Blocker Report (#58)
 
-Status: blocked (silicon register map unknown). This report records why
+Status: blocked (register map now kernel-sourced — see "Kernel-tree
+update" below — but silicon-unconfirmed, and the EP0/FIFO driver work
+remains). This report records why
 Phase 3 (device-mode CDC-ACM) cannot be advanced from the tree alone,
 and what evidence would unblock it. It supplements
 `docs/hardware/usb-scoping.md` (Phase 1/2 status) and does not replace it.
@@ -47,6 +49,33 @@ QEMU `virt` has no MUSB device model, so a "QEMU MUSB device-mode
 enumeration spike" on the Phase 2 descriptors cannot be built here.
 The only QEMU-visible USB code is the Phase 1 `musb_probe_selftest`
 (read-only probing of `0x11200000`).
+
+## Kernel-tree update (2026-12-13)
+
+The LineageOS MT6795 kernel tree (`docs/hardware/lineage-kernel.md` §4)
+supplies most of the previously-missing register map — item 3 above is
+now substantially **unblocked on paper** (still silicon-unconfirmed):
+
+- **PERICFG reset:** RMW bit29 of `PERICFG+0x00` (phys `0x10003000`):
+  set, hold 10 ms, clear, then PHY power-on, then
+  `USB_L1INTM=0x105`, `INTRTXE=1`, `INTRUSBE=0xF7`
+  (`usb20_otg_if.c:120-135`, verified verbatim).
+- **PHY window:** byte registers at `0x11210800 + offset`. Power-on
+  (`usb20_phy.c:316-356`): clock on + 50 µs; clear force-UART
+  (`0x6B/0x04`, `0x6E/0x01`, `0x21/0x03`); BC11 SW off (`0x1A/0x80`);
+  DP/DM 100K pulls off (`0x22`); OTG enable (`0x20/0x10`); release
+  force-suspend (`0x6A/0x04`) + 800 µs; force device mode
+  (`0x6C` CLR 0x10/SET 0x2E, `0x6D=0x3E`). HS slew-rate calibration and
+  BC1.2 detect sequences are in the same file.
+- **IRQ discrepancy stands:** this tree's DTS + ISR use **SPI 73** for
+  USB0; the stock-DTB-derived SPI 154 above is unresolved — verify on
+  device (#137). IDDIG is external EINT 63, level-low, 64-unit debounce.
+- **Context:** this tree's defconfig compiles MUSB **out** and uses
+  MU3D/USB3 (`0x11270000`) instead — the in-tree reference gadget path
+  is MU3D. Our descriptor blob targets the MUSB HDRC block, so the EP0/
+  CSR/FIFO work (items 1–2) remains first-of-kind here even with the PHY
+  map filled in; clock gating is clkmgr (`MT_CG_INFRA_USB*`) plus the
+  PERI bit10 gate from `usb-scoping.md`.
 
 ## Next step
 

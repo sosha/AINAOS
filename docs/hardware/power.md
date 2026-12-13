@@ -1,14 +1,16 @@
 # Charger, battery and power (issue #47)
 
 Status: partial. The charger register interface and the battery curve are
-implemented and covered in QEMU; the MT6397 AUXADC path that turns a real
-battery into millivolts is **not** implemented because its register offsets
-are unverified. This document records what is known, what is assumed, and
+implemented and covered in QEMU; the PMIC AUXADC path that turns a real
+battery into millivolts is **not** implemented because its channel
+registers are unverified. This document records what is known, what is assumed, and
 the exact gaps a hardware session needs to close.
 
 Evidence base: stock read-only captures in `docs/hardware/stock-runtime/`
 (`i2c-devices.txt` and the bus map summarised in `stock-runtime.md`),
-`PLAN.md` §2.5/§4, and the TI bq24192 datasheet for the register bit layout.
+`PLAN.md` §2.5/§4, the TI bq24192 datasheet for the register bit layout,
+and the LineageOS MT6795 kernel tree (`docs/hardware/lineage-kernel.md`)
+for the PMIC_WRAP window and PMIC identity.
 
 ## Charger: bq24192 on I2C2 0x6b
 
@@ -47,21 +49,50 @@ Transfers go through `i2c2_write_read()` from `hal/i2c_hal.S`, the same
 ## Battery voltage: gap
 
 The MT6795 does not read pack voltage from the charger; stock uses the
-MT6397 PMIC AUXADC behind the PMIC_WRAP window at `0x1000D000` (`PLAN.md`
-§2.5). To convert a channel reading into millivolts we still need:
+PMIC AUXADC behind the PMIC_WRAP window at `0x1000D000` (`PLAN.md`
+§2.5; SPI161 per `mt6795.dtsi:344`). **PMIC identity correction
+(2026-12):** earlier drafts assumed MT6397. The LineageOS kernel tree's
+PWRAP HAL defines dual slaves **MT6331 + MT6332** and its defconfig
+leaves `CONFIG_MTK_PMIC_MT6397` unset — treat MT6331/MT6332 as the
+PureXL PMIC pair until silicon says otherwise (see
+`lineage-kernel.md` §3.4). PWRAP window offsets are now known from
+`pwrap_hal.h` (`MUX_SEL+0x00`, `WRAP_EN+0x04`, `MAN_EN/CMD/RDATA
++0x60..0x68`, `WACS0_EN/CMD/RDATA +0x70..0x7C`, `INT_EN/FLG/CLR
++0xAC..0xB8`, `CRC_EN+0xCC`, `TIMER_EN+0xD0`; MT6332 bank base `0x8000`).
+To convert a channel reading into millivolts we still need:
 
-1. the PMIC_WRAP command/status/data window offsets for an indirect MT6397
-   register access (or confirmation that the SPIs are already mapped);
+1. silicon confirmation of the PWRAP indirect-access sequence above (the
+   offsets are kernel-sourced, not yet exercised on our hardware);
 2. the AUXADC control register that selects the battery channel and starts a
-   conversion, plus its ready/valid bit;
+   conversion, plus its ready/valid bit — **now answered from the kernel
+   tree** (`drivers/misc/mediatek/power/mt6795/pmic_auxadc.c`, see
+   `lineage-kernel.md` §4): MT6332 channel 0 = BATSNS (battery), ch5 =
+   VCHRIN; data registers MT6331 `0x0700` / MT6332 `0x8800` (+2 per
+   channel), ready = bit15, value = low 12 bits; request registers
+   `0x072C` / `0x885C`. WACS2 encoding for indirect access:
+   `cmd = (write<<31) | ((adr>>1)<<16) | wdata` to `WACS2_CMD+0xA0`.
+   Still needs silicon confirmation (gap 1) before `battery_mv()` can
+   return real numbers;
 3. the channel's resistor divider ratio and reference (what the stock
    `fuel gauge`/`battery` HAL uses), which sets the mV scale factor.
+   The MT6332 fuel gauge register `FGADC_CON0 = 0x8C28` is identified in
+   the kernel tree; the scaling itself is still open.
 
 None of these are in the stock captures we hold, and guessing them would
 produce a plausible-looking but wrong percentage. So `battery_mv()` returns
 `-ENODEV` (`-19`) under `PLATFORM_MT6795` and the shell prints
 `battery: mv=unknown` instead of a number. That is deliberate, not a TODO
 left by accident.
+
+**PMIC reset (answers #48's PMIC map, kernel-sourced):** `TOP_RST_MISC`
+MT6331 `0x0166` (SET `0x0168`, CLR `0x016A`), MT6332 `0x80C2` (`0x80C4`);
+b0 = `RG_WDTRSTB_EN`, b1 = `RG_WDTRSTB_MODE`. Digital reset = CLR b1,
+SET b0 on both chips; full reset = SET both bits. Shortcut already in
+tree (`mtk_wdt.c`): `pwrap_write(0x0168, 0x3); pwrap_write(0x80C4, 0x3)`.
+Power-off remains via RTC BBPU (bit2 clear; RTC physical base still
+unresolved — `RTC_BASE` is commented out in the kernel header). The
+`hal/reset_hal.S` TOPRGU fallback stays primary until the PWRAP sequence
+is silicon-confirmed (#137); see `lineage-kernel.md` §4.
 
 Until then the percentage curve is exercised only with injected voltages.
 
