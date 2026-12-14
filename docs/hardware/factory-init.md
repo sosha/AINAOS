@@ -149,3 +149,34 @@ protect_s` appear in fstab (see `lineage-kernel.md` §7).
 | Camera AF | #66 | 7 candidate AF chips named |
 | Power/thermal | #47 | fuelgauged/kpoc services; charger-mode MD32 boot |
 | USB OTG | #58/#106 | `/dev/mt_otg_test`; recovery musb-hdrc gadget path (§7) |
+
+---
+
+## 7. `factory_init.rc` (Downloads) — mostly duplicate, few unique bits
+
+`C:\Users\user\Downloads\factory_init.rc` (483 lines, md5 `a6534bde…`;
+preserved at `reference/lineage-device-tree/factory_init.rc`) is the
+AOSP-core `init.rc` from a factory/eng build with MTK additions — imports
+`init.environrc`/`init.ssd.rc`/`init.no_ssd.rc`/`init.ssd_nomuser.rc`/
+`init.fon.rc`/`init.trustonic.rc`, `mount_all /fstab.mt6795`, by-name
+chmod/chown for `proinfo/nvram/para/boot/recovery/secro/seccfg`. Versus
+`init.mt6795.rc` (§4) it is **mostly a subset** (the MTK hardware services
+— sensors, thermal, fuel gauge — live in `init.mt6795.rc`, not here).
+Unique to this file:
+
+- **Factory-mode trigger:** `on property:sys.mtk.no.factoryimage=1 →
+  start factory_no_image` (`/system/bin/factory`); `=0 →
+  factory_with_image` (`/sbin/factory`). The factory-test binary itself
+  is not in any tree we hold.
+- **`mmc_ffu` service** (`/system/bin/sh /system/bin/mmc_ffu`, oneshot) —
+  Gionee eMMC firmware-update hook; script not in tree.
+- **Modem daemons:** `ccci_fsd`, `ccci_mdinit` (vs `md_ctrl` in the big file).
+- **USB ACM gadget:** `/sys/class/android_usb/android0/f_acm/instances` —
+  the factory build exposes a CDC-ACM function (`f_acm`), a useful
+  precedent for #58's gadget work (though AOSP gadgetd, not bare metal).
+- Stale MT6516-era nodes (`/dev/mt6516-IDP`, `mt6516-isp`, `mt6516_jpeg`,
+  `mt9p012`) — cruft, ignore. `insmod ccci_plat.ko/ccci.ko/m4u.ko` all
+  commented out.
+
+Verdict: keep for the factory-trigger/`mmc_ffu`/`f_acm` facts; the
+hardware inventory proper remains §1–§6 above.

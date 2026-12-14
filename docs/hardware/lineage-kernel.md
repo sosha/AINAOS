@@ -504,3 +504,18 @@ connectivity over UART2/STP (char majors, launcher mode), six camera-AF
 candidates, `/dev/fpc1020`, DRV2605 vibrator, `tpd_setting` touch params,
 charger-mode MD32 boot, and the full service/node inventory. The device
 variant is preserved at `reference/lineage-device-tree/factory_init.project.rc`.
+
+## 10. TWRP recovery images (2026-12-14)
+
+`STUFF/IMGs/twrp-3.1.0-0-x2xtreme.img` (and the identical-layout
+`lineage-recovery.img`) mined offline: gzip zImage at page 1 (no
+embedded ikconfig), appended DTB at offset 6437000 (27929 bytes —
+byte-size identical to the Lineage prebuilt DTB in §7). Kernel strings
+confirm the touch stack (§Touch, `input.md`): Gionee `gn_s3718`
+Synaptics DSX driver (`synaptics_dsx_i2c/fw_update/rmi_dev/
+test_reporting`), F01/F11/F12/F54 handlers, `config_id` probe print.
+The sibling `synaptics/` driver dir was copied from the kernel ZIP into
+`reference/lineage-kernel/drivers/input/touchscreen/mediatek/synaptics/`
+(260 KB incl. `tpd_custom_synaptics.h` with `TPD_I2C_ADDR 0x20`);
+`gn_s3718` itself is not in that ZIP. `twrp-3.2.1-0-twrp.img` uses a
+different layout (ramdisk-first) and was not mined.

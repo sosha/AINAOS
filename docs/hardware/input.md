@@ -49,9 +49,10 @@ stock `mtkfb` allocation.)
 | Sysfs path | `/devices/bus.2/11009000.I2C2/i2c-2/2-0020/input/input3` | `input-devices.txt` |
 | Raw input node | `/dev/input/event3` (`synaptics_dsx_i2c`) | `input-devices.txt` |
 | Framework wrapper | `mtk-tpd`, `/dev/input/event4` | `input-devices.txt` |
-| Interrupt | EINT6, `TOUCH_PANEL` (`mediatek,TOUCH_PANEL-eint` in the stock DTB); trigger level+edge (`interrupts=<0x06 0x02>`), debounce 0 — salvaged from the 2026-11-19 forensic reports (`~/android` CLAUDE_VERIFICATION_REPORT, since deleted). EINT6 is an interrupt-controller line, **not** GPIO6; the physical GPIO carrying it is not established (forensic correction pass) | extracted DTB |
+| Interrupt | EINT6, `TOUCH_PANEL` (`mediatek,TOUCH_PANEL-eint` in the stock DTB); trigger level+edge (`interrupts=<0x06 0x02>`), debounce 0. **Strong evidence the physical line is GPIO6**: the shipped BLU kernel's `synaptics_rmi4_probe` configures GPIO6 as input with pull-up immediately before the reset/power sequence (2026-12-14, stock-kernel disassembly) | extracted DTB + stock kernel |
 | I2C4 speed | `def_speed` 0x8C (140) on BLU (AK4375 codec bus; Allview reference is 0x82) | DTB comparison, 2026-11-19 report |
-| Reset GPIO | **not exposed** — no reset property in the stock DTB (re-checked 2026-12-11: `TOUCH_PANEL@6` present, no synaptics/reset node) and nothing in sysfs; driven from the stock board file per `stock-runtime.md` | DTB / sysfs |
+| Reset GPIO | **GPIO102** (confirmed from the shipped BLU kernel's `synaptics_rmi4_probe`: mode=GPIO, dir=out, out=1, then active-low pulse 20 ms) | stock kernel disassembly |
+| Power | **VGP1 @ 3000 mV** (`hwPowerOn(powerId=10, 3000, "TP")`; VOSEL=6) plus **GPIO90** driven high as a rail/switch enable before power-on | stock kernel disassembly |
 
 Capabilities from `getevent -pl /dev/input/event3` (live, 2026-12-11):
 `INPUT_PROP_DIRECT`; `BTN_TOUCH`, `BTN_TOOL_FINGER`, `KEY_POWER`,
@@ -86,9 +87,9 @@ sourced from the DTB.
 
 ## Status against #5 acceptance
 
-- Touch controller, I2C bus/address and INT (EINT6) named above; the reset
-  GPIO is not exposed by the stock system and remains the one unknown —
-  the #45 touch driver work will need it from the vendor board files.
+- Touch controller, I2C bus/address, INT (EINT6/GPIO6), reset GPIO (102) and
+  power (VGP1 3.0 V + GPIO90) are now named from stock runtime and stock
+  kernel disassembly. The #45 driver work can use them directly.
   Cross-check (2026-12, `lineage-kernel.md` §4): the LineageOS MT6795
   kernel tree's defconfig (X2 Xtreme sibling) selects a Goodix
   GT9XX-hotknot touch instead, with the full GT9xx register map
@@ -97,14 +98,31 @@ sourced from the DTB.
   Synaptics evidence above is from the actual PureXL stock runtime and
   stays authoritative — if a unit ever scans GT9xx instead of `0x20`,
   fall back to the GT9xx protocol.
+  **TWRP confirmation (2026-12-14):** the in-tree TWRP 3.1.0 recovery
+  kernel (`STUFF/IMGs/twrp-3.1.0-0-x2xtreme.img`, extracted offline)
+  binds Gionee's `gn_s3718` Synaptics DSX driver
+  (`synaptics_dsx_i2c.c`, `synaptics_dsx_fw_update.c`,
+  `synaptics_dsx_rmi_dev.c`, `synaptics_dsx_test_reporting.c`) — probe
+  prints `mtk-tpd: synaptics I2C Touchscreen Driver` and
+  `synaptics config_id = %s`, and rejects non-Synaptics parts by
+  manufacturer ID. The sibling `synaptics/` driver dir from the Lineage
+  kernel ZIP is copied to `reference/lineage-kernel/` (its
+  `tpd_custom_synaptics.h` sets `TPD_I2C_ADDR 0x20`, matching sysfs);
+  `gn_s3718` itself is not in that ZIP — same DSX codebase, Gionee
+  customizations. Still missing for #45: RST GPIO number (generated
+  headers), PDT-derived F11 data register (driver assumes `0x12`), and
+  the live `config_id`/FW version string (one `dmesg` line in TWRP).
 - Framebuffer stride/format recorded; base not exposed by stock.
 - Panel confirmed as `gn_smd_s6e3ha0_wqhd`.
 
 ## AINAOS driver status (#44 I2C, #45 touch — QEMU-first)
 
 Implemented in `hal/i2c_hal.S`, exercised on QEMU by
-`tests/unit/test_touch_home.sh` + `test_gui.sh`; **not yet run on the
-device** (next flashing session).
+`tests/unit/test_touch_home.sh` + `test_gui.sh`. **Hardware-verified
+2026-12-14:** the MT6795 probe (GPIO102 reset + GPIO90/VGP1 3.0 V power +
+split write/read) ACKs at `0x20` and completes the F01 identity reads
+(expdb: `PROBE final=0x0`); physical-tap polling is implemented and
+awaiting its tap test (see `docs/bringup-log.md`, image `7040399e`).
 
 - **I2C (`#44`):** all five MT6795 buses (I2C0 `0x11007000`, I2C1
   `0x11008000`, I2C2 `0x11009000`, I2C3 `0x11010000`, I2C4 `0x11011000`,
@@ -127,9 +145,17 @@ device** (next flashing session).
   `ABS_MT_POSITION_X/Y` 0..1439 / 0..2559; the shell `touch poll` and
   `touch inject …` forms feed the existing `ui_tap` path. On QEMU a
   mock regfile serves the F01 queries and an injectable packet.
-- **Remaining for device verification:** confirm the real F11 data
-  register address (PDT-derived; the driver currently uses `0x12`,
-  the common DSX layout — verify against the on-device PDT), wire
-  EINT6, find the reset GPIO in the vendor board files, then check
-  `i2c scan 2` finds `0x20`, probe prints mfr `0x01`, and physical taps
-  land on the right tiles with no phantom touches.
+- **RMI4 layout (vendor-verified 2026-12-14):** PDT entries are 6 bytes
+  `[query][cmd][ctrl][data][intr_src][fn]` from `0xE9` down to `>0x0A`;
+  the probe caches the F01/F11/F12 bases from the PDT (no hardcoded data
+  base), sets F01 Ctrl0 `CONFIGURED`, derives the finger count from F11
+  Query1 bits[2:0], and `touch_poll` reads status bytes + the 5-byte
+  finger-0 record `[x>>4][y>>4][x_lo|y_lo<<4][wx|wy<<4][z]` (2-bit status).
+  The shell idle loop polls touch on MT6795 and taps `ui_tap` on the
+  down-edge only; edges are expdb-logged (`TPD1=`/`TPD0=`).
+- **Remaining for device verification:** physical tap test — confirm taps
+  land on the intended Lumen HOME tiles with no phantom/repeated taps
+  (watch the `TPD1=` coords in expdb), and check coordinate orientation
+  on the 1440x2560 panel. EINT6 interrupt-driven input remains optional
+  (polled path works without it); F12/multi-touch is not implemented
+  (finger 0 only, sufficient for taps).
