@@ -2,8 +2,8 @@
 
 Everything a stranger needs to reproduce the AINAOS bring-up: build it,
 run it in QEMU, flash it to a BLU Pure XL, and know what evidence to
-expect. Device photos and the demo video are the only pieces still
-pending a hardware session (checklist at the bottom).
+expect. Most evidence is captured (see the checklist); the demo videos
+and a few frames are still pending a hardware session.
 
 ## Contents
 
@@ -37,7 +37,8 @@ qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M -nographic -nic none \
 ```
 
 Reference hashes at HEAD `0eec988` (2026-12-12, reproducible builds —
-rebuilding from the same tree reproduces these byte-for-byte):
+rebuilding from the same tree reproduces these byte-for-byte). The two
+kernshell rows are 2026-12-14 (touch bring-up images):
 
 | Artifact | Bytes | SHA-256 |
 |---|---|---|
@@ -45,6 +46,8 @@ rebuilding from the same tree reproduces these byte-for-byte):
 | `build/logo-ainaos-charge.img` | 8,388,608 | `6ad551e8b81031d7db0a499327732a8f010aaf793f7179f496db1c599faa99d3` |
 | stock `boot.img` (restore) | 16,777,216 | `cf2b71c189bdff37da6a46dc9f115481b950142946069fe3f292627e8b2e47e4` |
 | stock `logo.img` (restore) | 8,388,608 | `dbef688215262b8448376b75e92bff59d62f5a22712cb4f96b5a9d1401d9e03f` |
+| `build/boot-kshell.img` (touch-verified, on device) | 53,248 | `c55c999c58010e7879748e9870b31c4fd0140ea99fb8bf319521a79eb3408f43` |
+| `build/boot-kshell.img` (windowed EL0, built — flash pending) | 55,296 | `fe0ae3d9f540d0139c7578c3cc0ea94addbc4e73bd72adf5046c34a6222bcf98` |
 
 Splashes/logo tooling needs the Gucina fonts plus Welcome Darling and
 Lucida Handwriting (`tools/make_logo.py` header lists search paths and
@@ -90,15 +93,28 @@ Full chronology in `../bringup-log.md`. Highlights:
   (`5ef8f4a`), splash v4 (`32bc7e2`), clock/TOPRGU/stage2full packed
   (#48/#49/#105), EL0 framebuffer draw proven (`0eec988`). QEMU suites
   targeted re-runs all PASS (see git log).
+- **2026-12-14** — Touch bring-up completed on hardware: stock-kernel
+  disassembly revealed the GPIO90 rail-switch enable + VGP1 3.0 V
+  sequence behind the 0x20 NACKs; split write/read fixed the F01
+  reads (`PROBE final=0x0` in expdb, decoded PDT: F34/F01/F12 — this
+  panel reports via **F12**, no F11); physical taps verified on
+  Lumen HOME + Diagnostics (#45 closed). See `../bringup-log.md`.
+- **2026-12-15** — Windowed EL0 stack QEMU-verified (#56): the HOME
+  "AppDemo" tile launches an EL0 app into a compositor surface;
+  routed taps cycle its accent square (`tests/unit/test_appdemo.sh`).
+  On-device EL0 verification pending (image `fe0ae3d9…` built,
+  unflashed — phone busy with parallel work).
 
 ## Pending capture checklist (next device session, #137)
 
 - [ ] Boot splash v4 frame (LK display is brief — photograph at power-on)
-- [ ] PDT dump lines (`DSX PDT:`, `Fxx d.. q..`, `PDTend n=..`,
-      `F01Q/F11Q/F12Q`) from Diagnostics → Console fullscreen at boot
-- [ ] HOME + Diagnostics screens at 1440×2560 (#125 pixels)
+- [x] PDT dump lines — captured via expdb 2026-12-14 (decoded F34/F01/F12
+      bases in `../bringup-log.md`); console photo taken same day
+- [ ] HOME screen frame at 1440×2560 (#125 pixels) — Diagnostics
+      console was photographed 2026-12-14; HOME frame still to shoot
 - [ ] Off-mode charging wave/digits with the v4 charge logo
 - [ ] 5-minute demo video (boot → shell → display → LLM demo) + 2-minute cut
 
-Issues: #73 (this pack), #137 (device verification), #45 (touch),
-#125 (GUI), #58/#106 (USB/fastboot, blocked on hardware register map).
+Issues: #73 (this pack), #137 (device verification), #45 (touch —
+closed, hardware-verified), #125 (GUI), #58/#106 (USB/fastboot,
+blocked on hardware register map).
