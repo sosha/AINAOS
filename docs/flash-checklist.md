@@ -70,20 +70,68 @@ fastboot reboot
 
 ## Safe Restore Procedure
 
-1. **Reboot to stock Android** via fastboot:
+### A. Stock Android Restore (PC-free)
+1. **Boot to TWRP**: Power + VolUp → Terminal
+2. **Flash stock boot**:
    ```bash
-   fastboot reboot
+   dd if=/sdcard/ainaos-stock/stock-boot.img of=/dev/block/mmcblk0p7
+   sync
    ```
-2. **Verify stock state**:
-   - `su -c id` → `uid=100 (system)` (not root)
-   - `cat /proc/partitions` shows original partitions
-   - `dmesg` contains `Stock Android` messages
+   - SHA256: `cf2b71c1...` (16 MB image)
+3. **Reboot**:
+   ```bash
+   reboot
+   ```
+4. **Verify stock state**:
+   - `su -c id` → not root (uid=100)
+   - `dmesg | grep -i stock` shows stock messages
+   - Touch works (sysfs `2-0020` bound to `synaptics-tpd`)
 
-3. **Restore second backup** (if needed):
+### B. Kernshell Bring-up Test (for I2C2 fix verification)
+1. **Prerequisite**: Attach UART0 to GPIO113/114 before reboot
+   - Voltage: 1.8V TTL
+   - Pinout reference: see `docs/hardware/hardware-notes.md`
+2. **Flash kernshell**:
    ```bash
-   fastboot flash nvram %USERPROFILE%\AINAOS-nvram-second-copy\nvram.img
-   fastboot reboot
+   su -c "dd if=/sdcard/ainaos-stock/boot-kshell.img of=/dev/block/mmcblk0p7"
+   sync
+   reboot
    ```
+3. **UART Monitoring** (kernshell has no adbd):
+   - Look for `TSCAN PM=` marker (kernshell entry)
+   - Monitor I2C0 probe sequence at `0x11007000`:
+     - ACK from `0x08` (power key) ✅
+     - **ACK from `0x20` at I2C0** ✅ (if GPIO102 fix correct) ❌ (NACK if broken)
+4. **Expected UART output** (success):
+   ```
+   TSCAN PM=0x...
+   I2C0: probing 0x08... ACK
+   I2C0: probing 0x20... ACK  <-- Touch at 0x20 responding
+   SDA2/SCL2 in mode 1...
+   ```
+5. **If no UART output**: Hang in early boot (BSS init, UART setup, EL3 drop)
+6. **Restore stock after test**: Repeat restore procedure above
+
+---
+
+## I2C Timing Fix Applied (2026-12-14)
+
+**Problem**: Kernshell's `g_touch_timing` value `0x051A` yields ~53 kHz, not the intended 100 kHz.
+
+**Root cause**: MT6795 I2C TIMING register stores (sample_cnt-1, step_cnt-1) packed.
+- At 17.06 MHz bus (TIMERclk), value `0x012A` = s=2, step=43 → 99.2 kHz
+- Value `0x051A` = s=6, step=27 → 52.7 kHz (too slow for Synaptics S3528)
+
+**Fix** (`hal/i2c_hal.S`):
+```
+g_touch_timing:  .word 0x012A    // 100kHz (kernel-correct for Synaptics S3528)
+```
+
+**New kernshell image**:
+- SHA256: `285624021572d7b06a1aa8f0435e410b969420464c90ffcd27db24cbd4957fc8`
+- Available at: `build/boot-kshell.img` and `/sdcard/ainaos-stock/boot-kshell-TIMING-FIX.img`
+
+**Still needed**: UART0 connection for bring-up observation.
 
 ---
 

@@ -260,3 +260,11 @@ checks above.
   `backups/stock-20261130/MANIFEST.sha256`. These are recovery copies only;
   flashing them back is an explicit owner decision, not a routine step.
 - No logo/partition writes were performed while recording this evidence.
+
+### 2026-12-14 — AINAOS charge logo flashed and verified
+
+- **Flashed image:** `logo-ainaos-charge.img` (generated via `tools/make_logo_charge.py`)
+- **SHA256:** `a7a56123ba122136c5df8b0bcce1d5140c68b21a8b7f82252727ccab796acd2d`
+- **Flash method:** `dd if=/sdcard/ainaos-stock/logo-ainaos-charge.img of=/dev/block/mmcblk0p11 bs=4096`
+- **Verification:** Readback SHA256 matches exactly
+- **Note:** Green bolt + lowercase "fully charged - disconnect from charger" design on slot 85

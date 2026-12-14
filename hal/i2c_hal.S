@@ -8,12 +8,17 @@
 //   IO_CONFIG 0x40  HS           0x48  SOFTRESET   0x50
 // CONTROL bits: RS=0x02 CLK_EXT_EN=0x08 DIR_CHANGE=0x10 ACKERR_DET_EN=0x20.
 // INTR_STAT bits: TRANSAC_COMP=0x01 ACKERR=0x02 HS_NACKERR=0x04 ARB_LOST=0x08.
-// Combined write+read uses the WRRD mode the vendor (auto_restart=0) path
-// uses: CONTROL=DIR_CHANGE|RS, TRANSFER_LEN=wr|(rd<<8), TRANSAC_LEN=2,
-// START=TRANSAC_START. Transfers are PIO through the DATA_PORT FIFO, so
-// wr_len and rd_len are capped at 8 (FIFO depth); every poll is bounded and
-// a timeout/ACK error soft-resets and re-initialises the bus (recovery
-// without a reboot, #44 acceptance) instead of stalling.
+// Combined write+read uses MT6795 WRRD mode: TRANSFER_LEN = write count,
+// TRANSFER_LEN_AUX (0x6C) = read count, TRANSAC_LEN = 2, CONTROL =
+// DIR_CHANGE|RS. (Packing read length into TRANSFER_LEN bits[15:8] makes the
+// controller wait forever: stat=0, rc=-110.) Pure reads use bit0=1 in
+// SLAVE_ADDR with TRANSAC_LEN=1. The stock BLU touch driver performs its
+// register-write and data-read as two separate i2c_msg transfers (STOP in
+// between) and this Synaptics part accepts that, so i2c2_write_read prefers
+// the stock-proven split sequence. Transfers are PIO through the DATA_PORT
+// FIFO, so wr_len and rd_len are capped at 8 (FIFO depth); every poll is
+// bounded and a timeout/ACK error soft-resets and re-initialises the bus
+// (recovery without a reboot, #44 acceptance) instead of stalling.
 //
 // Bus bases from stock /proc/iomem (docs/hardware/stock-runtime.md):
 // I2C0 0x11007000, I2C1 0x11008000, I2C2 0x11009000 (touch, slave 0x20),
@@ -41,6 +46,8 @@
 .equ I2C_IO_CONFIG,     0x40
 .equ I2C_HS,            0x48
 .equ I2C_SOFTRESET,     0x50
+.equ I2C_DCM_EN,        0x54
+.equ I2C_TRANSFER_LEN_AUX, 0x6C
 
 .equ I2C_CTRL_BASE,     0x28              // ACKERR_DET_EN | CLK_EXT_EN (PIO, no DMA_EN)
 .equ I2C_CTRL_WRRD,     0x3A              // base | DIR_CHANGE | RS
@@ -83,6 +90,41 @@ g_touch_mock_id:    .zero 4               // QEMU: F01 Query0 mfr id (0 -> 0x01 
 g_touch_mock_page:  .zero 4               // QEMU: last RMI4 page selected via reg 0xFF
 .global g_touch_poll_rc
 g_touch_poll_rc:    .zero 8
+.global g_touch_fingers
+g_touch_fingers:    .zero 4               // F11 Query1-derived finger count (0 = unknown)
+.global g_touch_status_regs
+g_touch_status_regs: .zero 4              // (fingers+3)/4 status bytes before F11 records
+.global g_touch_ready
+g_touch_ready:      .zero 4               // 1 once PDT+F01-configured+F11-count succeeded (MT6795 poll gate)
+.global g_touch_prev_down
+g_touch_prev_down:  .zero 4               // shell idle-loop tap edge state (shell.S only)
+.global g_touch_log_prev
+g_touch_log_prev:   .zero 4               // touch_poll's own edge tracker for TPD1/TPD0 logs
+                                        // (must NOT share the shell's tap flag)
+.global g_rmi_f01_query
+g_rmi_f01_query:    .zero 4               // PDT F01 bases (page 0); query = 0xFF when absent
+.global g_rmi_f01_ctrl
+g_rmi_f01_ctrl:     .zero 4
+.global g_rmi_f01_data
+g_rmi_f01_data:     .zero 4
+.global g_rmi_f11_query
+g_rmi_f11_query:    .zero 4
+.global g_rmi_f11_data
+g_rmi_f11_data:     .zero 4
+.global g_rmi_f12_query
+g_rmi_f12_query:    .zero 4
+.global g_rmi_f12_ctrl
+g_rmi_f12_ctrl:     .zero 4
+.global g_rmi_f12_data
+g_rmi_f12_data:     .zero 4
+.global g_touch_mode
+g_touch_mode:       .zero 4               // 0 = none, 1 = F11, 2 = F12 (this panel)
+.global g_f12_data1_offset
+g_f12_data1_offset: .zero 4               // F12 records start at data+this (Data0 present?)
+.global g_f12_data15_offset
+g_f12_data15_offset: .zero 4              // F12 object-status bitmap offset (vendor data15)
+.global g_f12_data15_size
+g_f12_data15_size:  .zero 4               // bitmap bytes (0 = absent)
 .global g_touch_mock_packet
 g_touch_mock_packet: .zero 32             // QEMU: F11 packet bytes served from reg 0x12
 g_i2c_mock_reg:     .zero 4
@@ -93,7 +135,7 @@ g_i2c_last_bus:     .zero 4
 .global g_touch_addr
 g_touch_addr:       .word 0x20              // DSX slave addr (scan may update, MT6795)
 .global g_touch_timing
-g_touch_timing:     .word 0x051A            // I2C TIMING reg value (scan may update)
+g_touch_timing:     .word 0x012A            // I2C TIMING 100kHz (kernel-correct for Synaptics S3528), s=2 step=43
 
 .section .text
 .align 4
@@ -114,8 +156,8 @@ i2c_bus_base:
 // i2c_init(w0 = bus) -> x0 = 0 (or -22 for a bad bus)
 // MT6795: upstream mtk_i2c_init_hw sequence (PIO flavour): clear START,
 // writeback-clear INTR_STAT, SOFT_RST, open-drain IO_CONFIG, TIMING for
-// ~100 kHz at a 26 MHz source (sample_cnt=5, step_cnt=26 -> 0x051A), HS
-// default, EXT_CONF standard-mode start condition 0x8001, CONTROL base.
+// 100 kHz at a 17.06 MHz source (s=2, step=43 -> 0x012A), HS default,
+// EXT_CONF standard-mode start condition 0x8001, CONTROL base.
 // Clobbers only x0,x9-x12 (and udelay's own caller-saved set).
 .global i2c_init
 .type i2c_init, @function
@@ -276,25 +318,42 @@ i2c_xfer:
     add w11, w11, #1
     b 3b
 4:
+    // Address phase: R/W bit 0 for write/write-read, bit 1 for pure read.
+    cbz x22, xfer_addr_rd
     lsl w10, w20, #1
     str w10, [x25, #I2C_SLAVE_ADDR]
-
+    b xfer_addr_done
+xfer_addr_rd:
+    lsl w10, w20, #1
+    orr w10, w10, #1
+    str w10, [x25, #I2C_SLAVE_ADDR]
+xfer_addr_done:
+    cbz x22, rd_only
     cbz x24, wr_only
     mov w10, #I2C_CTRL_WRRD               // combined WRRD
     str w10, [x25, #I2C_CONTROL]
-    lsl w10, w24, #8
-    orr w10, w10, w22
-    str w10, [x25, #I2C_TRANSFER_LEN]
+    str w22, [x25, #I2C_TRANSFER_LEN]     // write count
+    str w24, [x25, #I2C_TRANSFER_LEN_AUX] // read count (0x6C)
     mov w10, #2
+    str w10, [x25, #I2C_TRANSAC_LEN]
+    b start_xfer
+rd_only:
+    mov w10, #I2C_CTRL_BASE
+    str w10, [x25, #I2C_CONTROL]
+    str w24, [x25, #I2C_TRANSFER_LEN]
+    str wzr, [x25, #I2C_TRANSFER_LEN_AUX]
+    mov w10, #1
     str w10, [x25, #I2C_TRANSAC_LEN]
     b start_xfer
 wr_only:
     mov w10, #I2C_CTRL_BASE
     str w10, [x25, #I2C_CONTROL]
     str w22, [x25, #I2C_TRANSFER_LEN]
+    str wzr, [x25, #I2C_TRANSFER_LEN_AUX]
     mov w10, #1
     str w10, [x25, #I2C_TRANSAC_LEN]
 start_xfer:
+    str wzr, [x25, #I2C_DCM_EN]           // vendor: DCM defaults on after reset
     dsb sy
     mov w10, #1                           // TRANSAC_START
     str w10, [x25, #I2C_START]
@@ -443,11 +502,15 @@ mock_reg_byte:
 2:
     cmp w12, #2
     b.lo 9f
+    cmp w12, #3
+    b.lo 8f
     cmp w12, #11
     b.hi 3f
     adr x9, touch_mock_prod
-    sub w11, w12, #2
+    sub w11, w12, #3
     ldrb w0, [x9, x11]
+    ret
+8:  mov w0, #0                    // F01 Query1 product props (mock)
     ret
 3:
     cmp w12, #TOUCH_F11_REG
@@ -469,7 +532,11 @@ mock_reg_byte:
 #endif
 
 // i2c2_write_read(w0 = addr7, x1 = wr_buf, w2 = wr_len, x3 = rd_buf,
-//                 w4 = rd_len) -> x0 = 0 or -errno  (compat wrapper)
+//                 w4 = rd_len) -> x0 = 0 or -errno
+// Stock-parity sequence: a register write and a data read go out as two
+// separate i2c_msg transfers (STOP in between), exactly like the shipped
+// BLU s3528 driver. The touch part keeps its register pointer across the
+// STOP; this avoids relying on controller WRRD for every RMI4 read.
 .global i2c2_write_read
 .type i2c2_write_read, @function
 i2c2_write_read:
@@ -478,18 +545,34 @@ i2c2_write_read:
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
     stp x23, xzr, [sp, #-16]!
-    mov w19, w0
-    mov x20, x1
-    mov x21, x2
-    mov x22, x3
-    mov w23, w4
-    mov w0, #SYN_I2C_BUS
+    mov w19, w0                           // addr7
+    mov x20, x1                           // wr buf
+    mov x21, x2                           // wr len
+    mov x22, x3                           // rd buf
+    mov w23, w4                           // rd len
+
+    cbz x21, 1f
+    mov w0, #SYN_I2C_BUS                  // write phase
     mov w1, w19
     mov x2, x20
     mov x3, x21
+    mov x4, #0
+    mov x5, #0
+    bl i2c_xfer
+    cbnz x0, 2f
+1:
+    cbz x23, 3f
+    mov w0, #SYN_I2C_BUS                  // read phase
+    mov w1, w19
+    mov x2, #0
+    mov x3, #0
     mov x4, x22
     mov x5, x23
     bl i2c_xfer
+    b 2f
+3:
+    mov x0, #0
+2:
     ldp x23, xzr, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
@@ -635,10 +718,163 @@ touch_inject:
 
 // touch_poll() -> x0 = 1 if finger 0 is down (coords in g_touch_last_x/y),
 // else 0. Bus errors return 0 and stash the errno in g_touch_poll_rc.
-// Reads TOUCH_F11_REG on DSX slave 0x20: 2 status bytes + finger0 record.
+// MT6795: reads the real report data at the PDT-derived bases per
+// g_touch_mode. F11 (mode 1): status bytes + 5-byte records. F12 (mode 2,
+// this panel): 8-byte finger records
+// [status, x_lo, x_hi, y_lo, y_hi, z, wx, wy], gated on record status
+// bit0 (synaptics_rmi4_f12_*; data15 bitmap computed/logged but not used
+// as a gate - its vendor offset overlaps record0 on this firmware).
+// Down/up
+// edges are logged to expdb (TPD1=/TPD0=) so a physical tap is provable
+// from TWRP without a UART. QEMU: legacy mock packet at TOUCH_F11_REG.
 .global touch_poll
 .type touch_poll, @function
 touch_poll:
+#ifdef PLATFORM_MT6795
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    sub sp, sp, #32                       // +0 wr reg, +4 packet(8)
+
+    adrp x9, g_touch_ready
+    add x9, x9, :lo12:g_touch_ready
+    ldr w10, [x9]
+    cbz w10, hw_none                      // probe did not find/configure F11/F12
+    adrp x9, g_touch_mode
+    add x9, x9, :lo12:g_touch_mode
+    ldr w10, [x9]
+    cmp w10, #2
+    b.eq hw_f12                           // this panel reports via F12
+    adrp x9, g_touch_status_regs
+    add x9, x9, :lo12:g_touch_status_regs
+    ldr w19, [x9]                         // status byte count
+    adrp x9, g_rmi_f11_data
+    add x9, x9, :lo12:g_rmi_f11_data
+    ldr w10, [x9]
+    strb w10, [sp, #0]
+    add w9, w19, #5                       // status regs + finger0 record (<=8)
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
+    add x1, sp, #0
+    mov w2, #1
+    add x3, sp, #4
+    mov w4, w9
+    bl i2c2_write_read
+    adrp x9, g_touch_poll_rc
+    add x9, x9, :lo12:g_touch_poll_rc
+    str x0, [x9]
+    cbnz x0, hw_none
+
+    ldrb w10, [sp, #4]                    // finger0 status (bits[1:0])
+    and w10, w10, #3
+    cbz w10, hw_up
+    add x11, sp, #4
+    add x11, x11, x19                     // x11 = &finger0 record
+    ldrb w12, [x11]                       // x bits[11:4]
+    ldrb w13, [x11, #1]                   // y bits[11:4]
+    ldrb w14, [x11, #2]                   // x_lo | y_lo<<4
+    lsl w12, w12, #4
+    and w15, w14, #0xF
+    orr w12, w12, w15                     // x
+    cmp w12, #1439
+    b.ls 1f
+    mov w12, #1439
+1:
+    lsl w13, w13, #4
+    lsr w14, w14, #4
+    and w14, w14, #0xF
+    mov x20, x13
+    orr x20, x20, x14                     // y (x20 survives tp_log_hex)
+    cmp w20, #2559
+    b.ls 2f
+    mov w20, #2559
+2:
+hw_store:                                 // w12 = x, x20 = y (F11 and F12 join here)
+    adrp x9, g_touch_last_x
+    add x9, x9, :lo12:g_touch_last_x
+    str w12, [x9]
+    adrp x9, g_touch_last_y
+    add x9, x9, :lo12:g_touch_last_y
+    str w20, [x9]
+    adrp x9, g_touch_log_prev
+    add x9, x9, :lo12:g_touch_log_prev
+    ldr w10, [x9]
+    cbnz w10, hw_down                     // held: no new edge, no log spam
+    mov w10, #1
+    str w10, [x9]
+    lsl x1, x12, #12
+    orr x1, x1, x20                       // packed (x<<12)|y
+    adr x0, msg_log_tpd1
+    bl tp_log_hex
+hw_down:
+    mov x0, #1
+    b hw_done
+hw_up:
+    adrp x9, g_touch_log_prev
+    add x9, x9, :lo12:g_touch_log_prev
+    ldr w10, [x9]
+    cbz w10, hw_none
+    str wzr, [x9]
+    adr x0, msg_log_tpd0
+    mov x1, #0
+    bl tp_log_hex
+hw_none:
+    mov x0, #0
+hw_done:
+    add sp, sp, #32
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+hw_f12:
+    // Finger-0 only: read record0 directly and gate on its status bit0
+    // (the vendor's per-finger check). The data15 bitmap is only their
+    // count-trimming optimization; on this firmware its computed offset
+    // overlaps record0, so it must not gate the read.
+hwf_rec:
+    adrp x9, g_f12_data1_offset
+    add x9, x9, :lo12:g_f12_data1_offset
+    ldr w10, [x9]
+    adrp x9, g_rmi_f12_data
+    add x9, x9, :lo12:g_rmi_f12_data
+    ldr w11, [x9]
+    add w10, w10, w11
+    strb w10, [sp, #0]
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
+    add x1, sp, #0
+    mov w2, #1
+    add x3, sp, #4
+    mov w4, #8
+    bl i2c2_write_read
+    adrp x9, g_touch_poll_rc
+    add x9, x9, :lo12:g_touch_poll_rc
+    str x0, [x9]
+    cbnz x0, hw_none
+hwf_status:
+    ldrb w10, [sp, #4]                    // object_type_and_status
+    tst w10, #1
+    b.eq hw_up
+    ldrb w12, [sp, #5]                    // x_lsb
+    ldrb w13, [sp, #6]                    // x_msb
+    lsl w13, w13, #8
+    orr w12, w12, w13
+    cmp w12, #1439
+    b.ls hwf_cx_ok
+    mov w12, #1439
+hwf_cx_ok:
+    ldrb w14, [sp, #7]                    // y_lsb
+    ldrb w15, [sp, #8]                    // y_msb
+    lsl w15, w15, #8
+    orr w14, w14, w15
+    cmp w14, #2559
+    b.ls hwf_cy_ok
+    mov w14, #2559
+hwf_cy_ok:
+    mov x20, x14
+    b hw_store
+#else
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, xzr, [sp, #-16]!
@@ -646,13 +882,12 @@ touch_poll:
 
     mov w9, #TOUCH_F11_REG
     strb w9, [sp, #0]
-    mov w0, #SYN_I2C_BUS
-    mov w1, #SYN_I2C_ADDR
-    add x2, sp, #0
-    mov x3, #1
-    add x4, sp, #4
-    mov x5, #TOUCH_PKT_LEN
-    bl i2c_xfer
+    mov w0, #SYN_I2C_ADDR
+    add x1, sp, #0
+    mov w2, #1
+    add x3, sp, #4
+    mov w4, #TOUCH_PKT_LEN
+    bl i2c2_write_read
     adrp x9, g_touch_poll_rc
     add x9, x9, :lo12:g_touch_poll_rc
     str x0, [x9]
@@ -676,6 +911,7 @@ poll_done:
 poll_none:
     mov x0, #0
     b poll_done
+#endif
 
 // touch_probe() -> probe DSX on I2C2/0x20: select RMI4 page 0, read F01
 // Query0 (manufacturer id, expect 0x01 Synaptics) and Query1..10 product
@@ -789,6 +1025,13 @@ pw_fail:
     ret
 
 // touch_vgp1_enable() -> x0 = 1 if EN_STATUS1.VGP1 ends set, else 0.
+// VGP1: MT6331 DIGLDO_CON6 (0x0554) RG_VGP1_EN bit10; status is EN_STATUS1
+// (0x0112) bit4; VOSEL is DIGLDO_CON19 (0x056E) bits[6:4] (upmu_hw.h).
+// The shipped BLU s3528 driver calls hwPowerOn(VGP1, 3000, "TP"), and
+// mt_pm_ldo.c runs pmic_ldo_vol_sel() on the first power-on, so stock selects
+// VOSEL=6 (3000 mV) on every boot. Mirror that (the stock kernel does it with
+// the panel live, so writing VOSEL here is safe) and match the stock order:
+// voltage select before enable.
 touch_vgp1_enable:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
@@ -810,50 +1053,85 @@ tve_hwcid:
     bl uart_puthex_min
     adr x0, msg_tp_crlf
     bl uart_puts
-    mov x21, #0                           // candidate idx: 0=0x53E, 1=0x3D4
-tve_loop:
-    adr x10, tve_cands
-    ldr x20, [x10, x21, lsl #3]           // candidate CON0 addr (table reordered)
-    mov x0, x20
+
+    // VOSEL = 6 (3000 mV), per stock hwPowerOn(VGP1, 3000, "TP").
+    mov x0, #0x056E
     bl pwrap_read16
-    mov x22, x0                           // old CON0 value
-    adr x0, msg_vgp1_try
+    mov x20, x0
+    cmn x20, #1
+    b.eq tve_vo_rd
+    bic x20, x20, #0x70               // clear VOSEL bits[6:4]
+    orr x20, x20, #0x60               // VOSEL=6 -> 3000 mV
+    mov x0, #0x056E
+    mov x1, x20
+    bl pwrap_write16
+    mov x0, #1000
+    bl udelay
+    mov x0, #0x056E
+    bl pwrap_read16
+    mov x20, x0
+tve_vo_rd:
+    adr x0, msg_vgp1_vo
     bl uart_puts
     mov x0, x20
-    bl uart_puthex_min
-    adr x0, msg_vgp1_val
-    bl uart_puts
-    mov x0, x22
     bl uart_puthex_min
     adr x0, msg_tp_crlf
     bl uart_puts
-    cmn x22, #1
-    b.eq tve_next                         // read failed: skip write
-    orr x22, x22, #0x400                  // RG_VGP1_EN bit10
-    mov x0, x20
-    mov x1, x22
+    adr x0, msg_log_vgp1_vo
+    mov x1, x20
+    bl tp_log_hex
+
+    // Read VGP1 status. If already on (LK enabled it for the panel), do not
+    // touch the enable bit at all: the panel is live on this supply.
+    mov x0, #0x0112
+    bl pwrap_read16
+    mov x19, x0
+    adr x0, msg_vgp1_enst
+    bl uart_puts
+    mov x0, x19
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
+    adr x0, msg_log_vgp1_en
+    mov x1, x19
+    bl tp_log_hex
+    cmn x19, #1
+    b.eq tve_fail
+    tst x19, #0x10
+    b.ne tve_on
+
+    // Off: set RG_VGP1_EN (bit10) in DIGLDO_CON6 (0x0554).
+    mov x0, #0x0554
+    bl pwrap_read16
+    mov x20, x0
+    cmn x20, #1
+    b.eq tve_fail
+    orr x20, x20, #0x400
+    mov x0, #0x0554
+    mov x1, x20
     bl pwrap_write16
     mov x0, #5000
     bl udelay
     mov x0, #0x0112
     bl pwrap_read16
     mov x19, x0
-    adr x0, msg_enstat_pre
+    adr x0, msg_vgp1_enst
     bl uart_puts
     mov x0, x19
     bl uart_puthex_min
     adr x0, msg_tp_crlf
     bl uart_puts
+    adr x0, msg_log_vgp1_en
+    mov x1, x19
+    bl tp_log_hex
     tst x19, #0x10
-    b.ne tve_on
-tve_next:
-    add x21, x21, #1
-    cmp x21, #2
-    b.lo tve_loop
-    mov x0, xzr
-    b tve_ret
+    b.eq tve_fail
+
 tve_on:
     mov x0, #1
+    b tve_ret
+tve_fail:
+    mov x0, xzr
 tve_ret:
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
@@ -864,16 +1142,14 @@ tve_ret:
 
 #ifdef PLATFORM_MT6795
 // touch_pinmux_scan() -> x0 = mode found (1..7) or 0 if all timed out.
-// GPIO mode[20] @0x10005740 (GPIO base 0x10005000 + 0x600 + 20*16, VAL_REGS
-// stride 16): pin102 field bits[8:6], pin103 bits[11:9] (3 bits/pin,
-// mt_gpio_base.c). LK leaves both at mode 0 (REGDUMP-swept 0x0), so the
-// SCL2/SDA2 pins are plain GPIO and the controller talks to nothing.
-// Scan finds the I2C2 function empirically in one boot: correct mode
-// yields ACK (rc=0) or ACKERR (-121); wrong modes time out (-110).
-// touch_vgp1_vosel_scan() -> x0 = 1 if a combo ACKed, else 0.
-// VGP1 CON1 candidates: 0x056A (DIGLDO_CON17, mirrors SYSLDO_CON17) and
-// 0x03E0 (LDO gap order). VOSEL = bits[6:4] (upmu_hw.h MT6331 RG_VGP1_*).
-// Android reports VGP1 at 3000 mV; LK-left VOSEL may be at a low default.
+// MT6795 mode regs: 0x10005600 + (pin/5)*0x10, five 3-bit fields per word.
+// I2C2 SCL2/SDA2 are GPIO44/GPIO43 = mode[8] @0x10005680 (43 bits[11:9],
+// 44 bits[14:12]). Upstream MT6795 pad table: 43=SDA2, 44=SCL2, mux 1.
+// Pins 113/114 are UART0 (URXD0/UTXD0), NOT I2C2; 102/103 are MSDC2.
+// touch_vgp1_vosel_scan() -> x0 = 1 if a combo ACKed, else 0. NOT CALLED.
+// VGP1 VOSEL is MT6331 DIGLDO_CON19 (0x056E) bits[6:4]; touch_vgp1_enable
+// now selects VOSEL=6 (3000 mV) to match the shipped BLU driver, so no scan
+// is needed. Kept for reference only.
 touch_vgp1_vosel_scan:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
@@ -1035,20 +1311,22 @@ touch_i2c_scan:
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
     sub sp, sp, #16                       // +0 wr buf, +8 addr idx, +12 timing idx
-    // Set SCL2/SDA2 pinmux: GPIO102/103 mode 1 (device-verified: mode 1
-    // ACKERRs where mode 0 times out; fields in GPIO mode[20] @0x10005740).
-    movz x10, #0x5740
+    // Set SCL2/SDA2 pinmux: GPIO44/43 mode 1. MT6795 mode registers are
+    // 0x10005600 + (pin/5)*0x10, five 3-bit fields per word, so pins 40..44
+    // share mode[8] @0x10005680: 43 (SDA2) = bits[11:9], 44 (SCL2) = bits[14:12].
+    // 113/114 are UART0 and must NOT be touched (they carry the console).
+    movz x10, #0x5680
     movk x10, #0x1000, lsl #16
     ldr w11, [x10]
     mov w12, #7
-    lsl w12, w12, #6
-    bic w11, w11, w12
-    lsl w12, w12, #3
-    bic w11, w11, w12
-    movz w12, #1
-    lsl w13, w12, #6
-    orr w11, w11, w13
     lsl w13, w12, #9
+    bic w11, w11, w13
+    lsl w13, w12, #12
+    bic w11, w11, w13
+    movz w12, #1
+    lsl w13, w12, #9
+    orr w11, w11, w13
+    lsl w13, w12, #12
     orr w11, w11, w13
     str w11, [x10]
     dsb sy
@@ -1057,13 +1335,16 @@ touch_i2c_scan:
 ts_next_timing:
     str wzr, [sp, #8]                     // addr idx = 0 (next timing)
 ts_loop:
-    // timing = {0x051A, 0x073F}[tidx]
+    // timing = {0x012A, 0x001C}[tidx] (100 kHz, 300 kHz)
     ldr w20, [sp, #12]
     adr x10, ts_timings
     ldr w11, [x10, x20, lsl #2]
     adrp x10, g_touch_timing
     add x10, x10, :lo12:g_touch_timing
     str w11, [x10]
+    adr x0, msg_log_tscan_tim
+    mov x1, x11
+    bl tp_log_hex
     // addr = {0x20, 0x38, 0x22}[aidx]
     ldr w20, [sp, #8]
     adr x10, ts_addrs
@@ -1099,6 +1380,12 @@ ts_loop:
     bl uart_puthex_min
     adr x0, msg_tp_crlf
     bl uart_puts
+    adr x0, msg_log_tscan_a
+    mov x1, x20
+    bl tp_log_hex
+    adr x0, msg_log_tscan_rc
+    mov x1, x21
+    bl tp_log_hex
     cbz x21, ts_found                     // ACK only: ACKERR also occurs when bus clocks but slave rejects (timing/reset)
     ldr w20, [sp, #8]
     add w20, w20, #1
@@ -1122,6 +1409,54 @@ ts_ret:
     ret
 #endif
 
+// tp_log_hex(label, value) -> append one expdb record "<label>0x<hex>"
+// (component "touch", level INFO). Survives a reboot, so recovery adb can
+// read the probe result with kernel/expdb.S instead of a console photo.
+// Clobbers x0-x2, x9-x14; preserves x19/x20.
+tp_log_hex:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    sub sp, sp, #64
+    mov x19, x0                       // label
+    mov x20, x1                       // value
+    mov x9, sp                        // append cursor
+1:  ldrb w10, [x19], #1
+    cbz w10, 2f
+    strb w10, [x9], #1
+    b 1b
+2:  mov w10, #'0'
+    strb w10, [x9], #1
+    mov w10, #'x'
+    strb w10, [x9], #1
+    mov w11, #60                      // nibble bit offset (64-bit)
+    mov w12, #0                       // started printing?
+3:  lsr x13, x20, x11
+    and w13, w13, #0xf
+    cbnz w13, 4f
+    cbnz w12, 4f
+    cbz w11, 4f                       // always print the last nibble
+    subs w11, w11, #4
+    b 3b
+4:  mov w12, #1
+    adr x14, hex_digits
+    ldrb w13, [x14, x13]
+    strb w13, [x9], #1
+    cbz w11, 5f
+    subs w11, w11, #4
+    b 3b
+5:  strb wzr, [x9]
+    mov x0, #3                        // EXPDB_LVL_INFO
+    adr x1, tp_comp
+    mov x2, sp
+    bl expdb_log_str
+    add sp, sp, #64
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
 touch_probe:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
@@ -1129,34 +1464,230 @@ touch_probe:
     sub sp, sp, #48                       // +0 wr2, +4 mfr, +8 prod(10)->+18 NUL
 
 #ifdef PLATFORM_MT6795
-    // Stock s3528: ONLY_S2202_RESET_PIN undefined, no explicit GPIO reset pin.
-    // Device verified: VGP1=3000mV works, I2C2/0x20 responds.
-    // Set SCL2/SDA2 pinmux to I2C function mode (mode 1) FIRST.
+    // Stock BLU Pure XL s3528 probe, decoded from the shipped kernel image
+    // (not the generic source): GPIO102 reset + GPIO90 power-switch enable,
+    // then hwPowerOn(VGP1, 3000 mV, "TP"):
+    //   GPIO102 mode=0 dir=out out=1; GPIO90 mode=0 dir=out out=1;
+    //   VGP1 VOSEL=6 enable; sleep 160 ms; GPIO102=0 (20 ms); GPIO102=1;
+    //   sleep 90 ms; probe.
+    // GPIO90 was missing from our sequence: VGP1 can sit on while the touch
+    // rail switch stays off, which matches the 0x20 NACKs.
+    // 1. GPIO102 (reset): GPIO mode, output, high (deasserted before power).
+    //    MT6795 layout (mach/mt_gpio_base.h):
+    //      dir/pullen/pullsel/dout/din are 16-bit banks, 0x10 stride, 16 pins/bank:
+    //        dir  = 0x10005000 + (pin/16)*0x10
+    //        dout = 0x10005400 + (pin/16)*0x10
+    //      mode holds 5 x 3-bit fields per 16-bit word, 0x10 stride:
+    //        word  = 0x10005600 + (pin/5)*0x10
+    //        shift = (pin%5)*3
+    //    GPIO102 -> dir/dout bank 6 bit 6; mode word 20 = 0x10005740 bits[8:6].
+    //    (0x5800 is word 32 = pins 160-164; 0x5030/0x5430 are bank 3 = pin 54.)
     movz x10, #0x5740
-    movk x10, #0x1000, lsl #16            // GPIO mode reg @0x10005740
+    movk x10, #0x1000, lsl #16        // mode word 20 @0x10005740
     ldr w11, [x10]
+    str w11, [sp, #20]                // mode before
     mov w12, #7
-    lsl w12, w12, #6
-    bic w11, w11, w12                       // clear SCL mode bits
-    lsl w12, w12, #3
-    bic w11, w11, w12                       // clear SDA mode bits (same word)
-    movz w12, #1
-    lsl w13, w12, #6                        // SCL mode = 1
-    orr w11, w11, w13
-    lsl w13, w12, #9                        // SDA mode = 1
-    orr w11, w11, w13
+    lsl w13, w12, #6                  // mask bits[8:6]
+    bic w11, w11, w13                 // mode 0 = GPIO
     str w11, [x10]
     dsb sy
+    ldr w11, [x10]
+    str w11, [sp, #24]                // mode after
+    //    mt_gpio_base.c writes dir/dout set/rst triggers, never val (val is
+    //    read-only); a plain val write would silently do nothing.
+    movz x11, #0x5064
+    movk x11, #0x1000, lsl #16        // dir set trigger @0x10005064
+    mov w13, #1
+    lsl w13, w13, #6                  // bit6 = GPIO102
+    strh w13, [x11]
+    movz x14, #0x5464
+    movk x14, #0x1000, lsl #16        // dout set trigger @0x10005464
+    strh w13, [x14]                   // reset high (deassert)
+    dsb sy
 
-    // Enable VGP1 power rail (via PWRAP), then wait for DSX boot
+    // 2. GPIO90 (touch power-switch enable): GPIO mode, output, high before
+    //    VGP1. GPIO90 -> bank 5 bit 10 (90/16=5, 90%16=10); mode word 18
+    //    @0x10005720 bits[2:0] (90/5=18, 90%5=0).
+    movz x10, #0x5720
+    movk x10, #0x1000, lsl #16        // mode word 18 @0x10005720
+    ldr w11, [x10]
+    str w11, [sp, #28]                // mode before
+    bic w11, w11, #7                  // mode 0 = GPIO
+    str w11, [x10]
+    dsb sy
+    ldr w11, [x10]
+    str w11, [sp, #32]                // mode after
+    movz x11, #0x5054
+    movk x11, #0x1000, lsl #16        // dir set trigger bank 5 @0x10005054
+    mov w13, #1
+    lsl w13, w13, #10                 // bit10 = GPIO90
+    strh w13, [x11]
+    movz x14, #0x5454
+    movk x14, #0x1000, lsl #16        // dout set trigger bank 5 @0x10005454
+    strh w13, [x14]                   // rail switch on
+    dsb sy
+
+    // 3. VGP1: select 3000 mV (VOSEL=6) and enable if off, like stock.
     bl touch_vgp1_enable
-    movz x0, #0xD830
-    movk x0, #0x3, lsl #16            // 200ms wait for DSX boot
+    movz x0, #0x7100
+    movk x0, #0x2, lsl #16            // 160000 us = 160 ms (stock boot delay)
     bl udelay
+
+    // 4. Reset pulse: low 20 ms, high, then 90 ms boot delay.
+    movz x14, #0x5468
+    movk x14, #0x1000, lsl #16        // dout rst trigger @0x10005468
+    mov w13, #1
+    lsl w13, w13, #6
+    strh w13, [x14]                   // GPIO102 low (reset assert)
+    dsb sy
+    mov x0, #20000
+    bl udelay                        // 20 ms reset assert
+    movz x14, #0x5464
+    movk x14, #0x1000, lsl #16        // dout set trigger @0x10005464
+    mov w13, #1
+    lsl w13, w13, #6
+    strh w13, [x14]                   // GPIO102 high (deassert)
+    dsb sy
+    movz x0, #0x5F90
+    movk x0, #0x1, lsl #16            // 90000 us = 90 ms after de-assert
+    bl udelay
+
+    // 5b. Report mode/dir/dout readbacks (on-screen console has no UART).
+    //     uart_puts clobbers caller-saved regs, so re-derive the addresses.
+    adr x0, msg_rst_pm
+    bl uart_puts
+    ldr w0, [sp, #20]
+    bl uart_puthex_min
+    adr x0, msg_rst_pm2
+    bl uart_puts
+    ldr w0, [sp, #24]
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
+    adr x0, msg_log_rst_mode0
+    ldr w1, [sp, #20]
+    bl tp_log_hex
+    adr x0, msg_log_rst_mode1
+    ldr w1, [sp, #24]
+    bl tp_log_hex
+    movz x11, #0x5060
+    movk x11, #0x1000, lsl #16        // dir @0x10005060
+    ldr w19, [x11]                    // dir readback
+    movz x14, #0x5460
+    movk x14, #0x1000, lsl #16        // dout @0x10005460
+    ldr w20, [x14]                    // dout readback
+    adr x0, msg_rst_dd
+    bl uart_puts
+    mov x0, x19
+    bl uart_puthex_min
+    adr x0, msg_rst_dd2
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
+    adr x0, msg_log_rst_dir
+    mov x1, x19
+    bl tp_log_hex
+    adr x0, msg_log_rst_dout
+    mov x1, x20
+    bl tp_log_hex
+
+    // 5b. GPIO90 readback: mode before/after + dir/dout bank 5.
+    adr x0, msg_pwr90
+    bl uart_puts
+    ldr w0, [sp, #28]
+    bl uart_puthex_min
+    adr x0, msg_rst_pm2
+    bl uart_puts
+    ldr w0, [sp, #32]
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
+    adr x0, msg_log_p90_mode0
+    ldr w1, [sp, #28]
+    bl tp_log_hex
+    adr x0, msg_log_p90_mode1
+    ldr w1, [sp, #32]
+    bl tp_log_hex
+    movz x11, #0x5050
+    movk x11, #0x1000, lsl #16        // dir val bank 5
+    ldr w19, [x11]
+    movz x14, #0x5450
+    movk x14, #0x1000, lsl #16        // dout val bank 5
+    ldr w20, [x14]
+    adr x0, msg_pwr90_dd
+    bl uart_puts
+    mov x0, x19
+    bl uart_puthex_min
+    adr x0, msg_rst_dd2
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
+    adr x0, msg_log_p90_dout
+    mov x1, x20
+    bl tp_log_hex
+
+    // 6. Now set SDA2/SCL2 to I2C function mode (mode=1)
+    movz x10, #0x5680
+    movk x10, #0x1000, lsl #16        // GPIO mode[8] @0x10005680 (43/44)
+    ldr w11, [x10]
+    mov w12, #7
+    lsl w13, w12, #9
+    bic w11, w11, w13                // clear pin43 mode
+    lsl w13, w12, #12
+    bic w11, w11, w13                // clear pin44 mode
+    movz w12, #1
+    lsl w13, w12, #9
+    orr w11, w11, w13                // SDA2 mode = 1
+    lsl w13, w12, #12
+    orr w11, w11, w13                // SCL2 mode = 1
+    str w11, [x10]
+    dsb sy
+    ldr w19, [x10]                   // read back mode[8] to prove write
+    adr x0, msg_tp_pm
+    bl uart_puts
+    mov x0, x19
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
 
     // Probe I2C2/0x20 with correct timing
     bl touch_i2c_scan                  // sets pinmux (redundant now), then probes
-    // touch_vgp1_vosel_scan skipped: stock VGP1=3000mV verified working
+    // The scan leaves g_touch_addr at its last candidate (0x22) and
+    // g_touch_timing at 300 kHz. Restore the real touch address/timing
+    // before retries/PDT, or they would probe the wrong slave.
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    mov w10, #0x20
+    str w10, [x9]
+    adrp x9, g_touch_timing
+    add x9, x9, :lo12:g_touch_timing
+    mov w10, #0x012A
+    str w10, [x9]
+    bl i2c2_init
+    // Bus-liveness control: bq24192 @0x6b is on the same I2C2. If this
+    // NACKs too, the bus/pull-ups are dead, not the touch chip.
+    mov w9, wzr
+    strb w9, [sp, #0]
+    mov w0, #0x6b
+    add x1, sp, #0
+    mov w2, #1
+    mov x3, xzr
+    mov w4, wzr
+    bl i2c2_write_read
+    mov x20, x0
+    adr x0, msg_chg_ack
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex_min
+    adr x0, msg_tp_crlf
+    bl uart_puts
+    adr x0, msg_log_chg
+    mov x1, x20
+    bl tp_log_hex
 #endif
 
     // DSX may need boot time after power-on/reset (s3528 delay_time.booting):
@@ -1187,6 +1718,9 @@ tp_retry:
     bl uart_puthex_min
     adr x0, msg_tp_crlf
     bl uart_puts
+    adr x0, msg_log_tretry
+    mov x1, x20
+    bl tp_log_hex
     add w19, w19, #1
     cmp w19, #4
     b.hs tp_giveup
@@ -1198,9 +1732,18 @@ tp_giveup:
     mov x0, x20
     b probe_err_save
 tp_ready:
-
-    mov w9, #1
-    strb w9, [sp, #0]
+    bl touch_pdt_dump                     // 6-byte PDT scan -> F01/F11/F12 globals
+    // Manufacturer reg = F01 Query0 base from PDT, else legacy reg 1 (QEMU
+    // mock). Kept in w19 across calls (attempt counter is dead here).
+    mov w19, #1
+    adrp x9, g_rmi_f01_query
+    add x9, x9, :lo12:g_rmi_f01_query
+    ldr w10, [x9]
+    cmp w10, #0xFF
+    b.eq 1f
+    mov w19, w10
+1:
+    strb w19, [sp, #0]
     adrp x9, g_touch_addr
     add x9, x9, :lo12:g_touch_addr
     ldr w0, [x9]
@@ -1211,7 +1754,7 @@ tp_ready:
     bl i2c2_write_read
     cbnz x0, probe_err_save
 
-    mov w9, #2
+    add w9, w19, #2                       // product id = Query2.. (mock: reg 3)
     strb w9, [sp, #0]
     adrp x9, g_touch_addr
     add x9, x9, :lo12:g_touch_addr
@@ -1234,6 +1777,9 @@ tp_ready:
     bl uart_puthex
     adr x0, msg_tp_crlf
     bl uart_puts
+#ifdef PLATFORM_MT6795
+    bl touch_rmi_configure                // F01 CONFIGURED bit + F11 finger count
+#endif
     cbz w20, probe_prod
     b probe_done
 probe_prod:
@@ -1271,11 +1817,283 @@ probe_err_save:
     adr x0, msg_tp_crlf
     bl uart_puts
 probe_done:
-    bl touch_pdt_dump                  // #45: PDT layout to UART + FB console
+    adr x0, msg_log_probe
+    adrp x9, g_i2c_probe_rc
+    add x9, x9, :lo12:g_i2c_probe_rc
+    ldr x1, [x9]
+    bl tp_log_hex
     add sp, sp, #48
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
+
+#ifdef PLATFORM_MT6795
+// pop8_count(w0 = byte) -> w0 = popcount; clobbers w9-w12.
+pop8_count:
+    mov w9, #0
+    mov w10, w0
+1:  tst w10, #1
+    b.eq 2f
+    add w9, w9, #1
+2:  lsr w10, w10, #1
+    cbnz w10, 1b
+    mov w0, w9
+    ret
+
+// touch_rmi_configure() — stock parity after PDT scan + F01 identity reads:
+// set F01 Ctrl0 CONFIGURED (bit7), like synaptics_rmi4_set_configured(), and
+// derive the F11 finger count from Query1 bits[2:0] (<=4 -> n+1, >=5 -> 10,
+// synaptics_rmi4_f11_init). Caches g_touch_fingers/status_regs/ready for
+// touch_poll and logs F01CFG=/F11NF= to expdb. Failures are logged, not fatal.
+touch_rmi_configure:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    sub sp, sp, #48                       // +0 wr, +1 wr val, +4 rd0/1, +8 Q5[5],
+                                          // +16 q8 size, +17 q8[0..2], +20 ctrl23[2]
+    adrp x9, g_rmi_f01_query
+    add x9, x9, :lo12:g_rmi_f01_query
+    ldr w10, [x9]
+    cmp w10, #0xFF
+    b.eq trc_f11
+    adrp x9, g_rmi_f01_ctrl
+    add x9, x9, :lo12:g_rmi_f01_ctrl
+    ldr w10, [x9]
+    strb w10, [sp, #0]
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
+    add x1, sp, #0
+    mov w2, #1
+    add x3, sp, #4
+    mov w4, #1
+    bl i2c2_write_read
+    cbnz x0, trc_log_err
+    ldrb w10, [sp, #4]
+    orr w19, w10, #0x80                   // CONFIGURED
+    strb w19, [sp, #1]
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
+    add x1, sp, #0
+    mov w2, #2
+    mov x3, #0
+    mov w4, #0
+    bl i2c2_write_read
+    mov x20, x0
+    cbnz x20, trc_log_rc
+    adr x0, msg_log_f01cfg
+    mov x1, x19
+    bl tp_log_hex
+    b trc_f11
+trc_log_rc:
+    adr x0, msg_log_f01cfg
+    mov x1, x20
+    bl tp_log_hex
+    b trc_f11
+trc_log_err:
+    mov x1, x0
+    adr x0, msg_log_f01cfg
+    bl tp_log_hex
+trc_f11:
+    adrp x9, g_rmi_f11_query
+    add x9, x9, :lo12:g_rmi_f11_query
+    ldr w10, [x9]
+    cmp w10, #0xFF
+    b.eq trc_f12                          // no F11 on this panel: try F12
+    strb w10, [sp, #0]
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
+    add x1, sp, #0
+    mov w2, #1
+    add x3, sp, #4
+    mov w4, #2
+    bl i2c2_write_read
+    cbnz x0, trc_ret
+    ldrb w10, [sp, #5]                    // F11 Query1
+    and w10, w10, #7
+    cmp w10, #5
+    b.hs trc_f10
+    add w19, w10, #1
+    b trc_store
+trc_f10:
+    mov w19, #10
+trc_store:
+    add w11, w19, #3
+    lsr w11, w11, #2                      // (fingers+3)/4 status regs
+    adrp x9, g_touch_fingers
+    add x9, x9, :lo12:g_touch_fingers
+    str w19, [x9]
+    adrp x9, g_touch_status_regs
+    add x9, x9, :lo12:g_touch_status_regs
+    str w11, [x9]
+    adrp x9, g_touch_mode
+    add x9, x9, :lo12:g_touch_mode
+    mov w10, #1                           // mode 1 = F11
+    str w10, [x9]
+    adrp x9, g_touch_ready
+    add x9, x9, :lo12:g_touch_ready
+    mov w10, #1
+    str w10, [x9]
+    adr x0, msg_log_f11nf
+    mov x1, x19
+    bl tp_log_hex
+    b trc_ret
+trc_f12:
+    // Vendor synaptics_rmi4_f12_init math: ctrl23 offset from Query5
+    // presence bits; finger count = min(ctrl23.max_reported_objects, 10);
+    // data1/data15 offsets from Query8 presence bits. (This panel: F12.)
+    adrp x9, g_rmi_f12_query
+    add x9, x9, :lo12:g_rmi_f12_query
+    ldr w10, [x9]
+    cmp w10, #0xFF
+    b.eq trc_ret
+    add w10, w10, #5                      // Query5 (ctrl presence)
+    strb w10, [sp, #0]
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
+    add x1, sp, #0
+    mov w2, #1
+    add x3, sp, #8
+    mov w4, #5
+    bl i2c2_write_read
+    cbnz x0, trc_ret
+    // ctrl23_offset = pop(Q5[1]) + pop(Q5[2]) + pop(Q5[3]&0x7F)  (ctrl0..22)
+    ldrb w0, [sp, #9]
+    bl pop8_count
+    mov w20, w0
+    ldrb w0, [sp, #10]
+    bl pop8_count
+    add w20, w20, w0
+    ldrb w0, [sp, #11]
+    and w0, w0, #0x7F
+    bl pop8_count
+    add w20, w20, w0
+    adrp x9, g_rmi_f12_ctrl
+    add x9, x9, :lo12:g_rmi_f12_ctrl
+    ldr w10, [x9]
+    add w10, w10, w20
+    strb w10, [sp, #0]
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
+    add x1, sp, #0
+    mov w2, #1
+    add x3, sp, #20
+    mov w4, #2
+    bl i2c2_write_read
+    cbnz x0, trc_ret
+    ldrb w19, [sp, #21]                   // ctrl23.max_reported_objects
+    cmp w19, #10
+    b.ls trc_f12_nf_ok
+    mov w19, #10                          // F12_FINGERS_TO_SUPPORT
+trc_f12_nf_ok:
+    adr x0, msg_log_f12nf
+    mov x1, x19
+    bl tp_log_hex
+    cbz w19, trc_ret
+    // size_of_query8 at query+7, then Query8 presence bytes at query+8
+    adrp x9, g_rmi_f12_query
+    add x9, x9, :lo12:g_rmi_f12_query
+    ldr w10, [x9]
+    add w10, w10, #7
+    strb w10, [sp, #0]
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
+    add x1, sp, #0
+    mov w2, #1
+    add x3, sp, #16
+    mov w4, #1
+    bl i2c2_write_read
+    cbnz x0, trc_ret
+    adrp x9, g_rmi_f12_query
+    add x9, x9, :lo12:g_rmi_f12_query
+    ldr w10, [x9]
+    add w10, w10, #8
+    strb w10, [sp, #0]
+    adrp x9, g_touch_addr
+    add x9, x9, :lo12:g_touch_addr
+    ldr w0, [x9]
+    add x1, sp, #0
+    mov w2, #1
+    add x3, sp, #17
+    mov w4, #3
+    bl i2c2_write_read
+    cbnz x0, trc_ret
+    // data1_offset = Query8.data0_is_present (byte1 bit0)
+    ldrb w10, [sp, #18]
+    and w10, w10, #1
+    adrp x9, g_f12_data1_offset
+    add x9, x9, :lo12:g_f12_data1_offset
+    str w10, [x9]
+    // data15 bitmap present iff size_of_query8>=3 and Query8.data15 (byte2 bit7)
+    ldrb w10, [sp, #16]
+    cmp w10, #3
+    b.lo trc_f12_nod15
+    ldrb w10, [sp, #19]
+    tst w10, #0x80
+    b.eq trc_f12_nod15
+    ldrb w0, [sp, #18]                    // data0..7 present
+    bl pop8_count
+    mov w20, w0
+    ldrb w0, [sp, #19]
+    and w0, w0, #0x7F                     // data8..14 present
+    bl pop8_count
+    add w20, w20, w0
+    adrp x9, g_f12_data15_offset
+    add x9, x9, :lo12:g_f12_data15_offset
+    str w20, [x9]
+    add w10, w19, #7
+    lsr w10, w10, #3                      // ceil(fingers/8)
+    adrp x9, g_f12_data15_size
+    add x9, x9, :lo12:g_f12_data15_size
+    str w10, [x9]
+    b trc_f12_ready
+trc_f12_nod15:
+    adrp x9, g_f12_data15_offset
+    add x9, x9, :lo12:g_f12_data15_offset
+    str wzr, [x9]
+    adrp x9, g_f12_data15_size
+    add x9, x9, :lo12:g_f12_data15_size
+    str wzr, [x9]
+trc_f12_ready:
+    adrp x9, g_touch_fingers
+    add x9, x9, :lo12:g_touch_fingers
+    str w19, [x9]
+    adrp x9, g_touch_mode
+    add x9, x9, :lo12:g_touch_mode
+    mov w10, #2                           // mode 2 = F12
+    str w10, [x9]
+    adrp x9, g_touch_ready
+    add x9, x9, :lo12:g_touch_ready
+    mov w10, #1
+    str w10, [x9]
+    // packed log: data1 | d15off<<8 | d15size<<16
+    adrp x9, g_f12_data1_offset
+    add x9, x9, :lo12:g_f12_data1_offset
+    ldr w10, [x9]
+    mov x1, x10
+    adrp x9, g_f12_data15_offset
+    add x9, x9, :lo12:g_f12_data15_offset
+    ldr w10, [x9]
+    lsl x10, x10, #8
+    orr x1, x1, x10
+    adrp x9, g_f12_data15_size
+    add x9, x9, :lo12:g_f12_data15_size
+    ldr w10, [x9]
+    lsl x10, x10, #16
+    orr x1, x1, x10
+    adr x0, msg_log_f12off
+    bl tp_log_hex
+trc_ret:
+    add sp, sp, #48
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+#endif
 
 // ---- PDT discovery dump (#45) -------------------------------------------
 // Line-builder state (callee-saved, preserved across uart_puts/fb_console_putc
@@ -1379,10 +2197,14 @@ dq_ret:
     ret
 
 // touch_pdt_dump() -- walk the RMI4 Page Description Table on DSX
-// I2C2/0x20 (page 0, entries from 0xE9 descending, 3 bytes each:
-// [func][data_base][query_base], 0x00 func terminates), printing a
-// compact entry list + F01/F11/F12 query bytes to UART and the FB
-// console ring (#45 hardware discovery; QEMU mock reads 0 -> n=0).
+// I2C2/0x20 (page 0, 6-byte entries from 0xE9 descending to >0x0A:
+// [query][cmd][ctrl][data][intr_src][fn], fn==0 terminates — vendor
+// synaptics_dsx_i2c.h PDT_START/END/ENTRY_SIZE), printing a compact
+// entry list + F01/F11/F12 query bytes to UART and the FB console
+// ring (#45 hardware discovery; QEMU mock reads 0 -> n=0). Each entry
+// is also logged packed to expdb as PDT=0x<q|cmd<<8|ctrl<<16|data<<24|
+// intr<<32|fn<<40>, plus PDTN=<count>; F01/F11/F12 bases are cached in
+// g_rmi_* globals for touch_probe/touch_poll.
 // x19=cursor x20=count w21=F01q w22=F11q w23=F12q (0xFF = absent).
 .global touch_pdt_dump
 .type touch_pdt_dump, @function
@@ -1403,6 +2225,27 @@ touch_pdt_dump:
     mov x25, sp
     mov x24, sp
     mov w26, wzr
+
+    // Reset derived state (re-probe safe): absent sentinels + poll gate off.
+    mov w10, #0xFF
+    adrp x9, g_rmi_f01_query
+    add x9, x9, :lo12:g_rmi_f01_query
+    str w10, [x9]
+    adrp x9, g_rmi_f11_query
+    add x9, x9, :lo12:g_rmi_f11_query
+    str w10, [x9]
+    adrp x9, g_rmi_f12_query
+    add x9, x9, :lo12:g_rmi_f12_query
+    str w10, [x9]
+    adrp x9, g_touch_ready
+    add x9, x9, :lo12:g_touch_ready
+    str wzr, [x9]
+    adrp x9, g_touch_fingers
+    add x9, x9, :lo12:g_touch_fingers
+    str wzr, [x9]
+    adrp x9, g_touch_status_regs
+    add x9, x9, :lo12:g_touch_status_regs
+    str wzr, [x9]
 
     mov w9, #0xFF                       // select RMI4 page 0
     strb w9, [sp, #68]
@@ -1427,57 +2270,112 @@ touch_pdt_dump:
 pdt_loop:
     cmp w20, #40
     b.hs pdt_done
-    cmp w19, #0x15
+    cmp w19, #0x0B                      // vendor: continue while addr > PDT_END (0x0A)
     b.lo pdt_done
-    strb w19, [sp, #68]
+    strb w19, [sp, #70]
     adrp x9, g_touch_addr
     add x9, x9, :lo12:g_touch_addr
     ldr w0, [x9]
-    add x1, sp, #68
+    add x1, sp, #70
     mov w2, #1
     add x3, sp, #64
-    mov w4, #3
+    mov w4, #6                          // full 6-byte PDT entry
     bl i2c2_write_read
     cbnz x0, pdt_err
-    ldrb w10, [sp, #64]                 // func
+    ldrb w10, [sp, #69]                 // entry[5] = fn_number
     cbz w10, pdt_done
     cmp w10, #1
     b.ne 1f
-    ldrb w21, [sp, #66]
+    ldrb w21, [sp, #64]                 // F01 query base
+    adrp x9, g_rmi_f01_query
+    add x9, x9, :lo12:g_rmi_f01_query
+    str w21, [x9]
+    ldrb w11, [sp, #66]                 // F01 ctrl base
+    adrp x9, g_rmi_f01_ctrl
+    add x9, x9, :lo12:g_rmi_f01_ctrl
+    str w11, [x9]
+    ldrb w11, [sp, #67]                 // F01 data base
+    adrp x9, g_rmi_f01_data
+    add x9, x9, :lo12:g_rmi_f01_data
+    str w11, [x9]
     b 9f
 1:  cmp w10, #0x11
     b.ne 2f
-    ldrb w22, [sp, #66]
+    ldrb w22, [sp, #64]                 // F11 query base
+    adrp x9, g_rmi_f11_query
+    add x9, x9, :lo12:g_rmi_f11_query
+    str w22, [x9]
+    ldrb w11, [sp, #67]                 // F11 data base
+    adrp x9, g_rmi_f11_data
+    add x9, x9, :lo12:g_rmi_f11_data
+    str w11, [x9]
     b 9f
 2:  cmp w10, #0x12
     b.ne 9f
-    ldrb w23, [sp, #66]
-9:
-    add w9, w26, #13
+    ldrb w23, [sp, #64]                 // F12 query base
+    adrp x9, g_rmi_f12_query
+    add x9, x9, :lo12:g_rmi_f12_query
+    str w23, [x9]
+    ldrb w11, [sp, #66]                 // F12 ctrl base
+    adrp x9, g_rmi_f12_ctrl
+    add x9, x9, :lo12:g_rmi_f12_ctrl
+    str w11, [x9]
+    ldrb w11, [sp, #67]                 // F12 data base
+    adrp x9, g_rmi_f12_data
+    add x9, x9, :lo12:g_rmi_f12_data
+    str w11, [x9]
+9:  // Packed expdb record: q | cmd<<8 | ctrl<<16 | data<<24 | intr<<32 | fn<<40
+    mov x1, xzr
+    ldrb w12, [sp, #64]
+    orr x1, x1, x12
+    ldrb w12, [sp, #65]
+    lsl x12, x12, #8
+    orr x1, x1, x12
+    ldrb w12, [sp, #66]
+    lsl x12, x12, #16
+    orr x1, x1, x12
+    ldrb w12, [sp, #67]
+    lsl x12, x12, #24
+    orr x1, x1, x12
+    ldrb w12, [sp, #68]
+    lsl x12, x12, #32
+    orr x1, x1, x12
+    ldrb w12, [sp, #69]
+    lsl x12, x12, #40
+    orr x1, x1, x12
+    adr x0, msg_log_pdt
+    bl tp_log_hex
+    add w9, w26, #15
     cmp w9, #50
     b.ls 1f
     bl pdt_emit
 1:
     mov w0, #'F'
     bl pdt_chr
-    ldrb w0, [sp, #64]
-    bl pdt_hex
-    mov w0, #' '
-    bl pdt_chr
-    mov w0, #'d'
-    bl pdt_chr
-    ldrb w0, [sp, #65]
+    ldrb w0, [sp, #69]                 // fn
     bl pdt_hex
     mov w0, #' '
     bl pdt_chr
     mov w0, #'q'
     bl pdt_chr
-    ldrb w0, [sp, #66]
+    ldrb w0, [sp, #64]                 // query base
+    bl pdt_hex
+    mov w0, #' '
+    bl pdt_chr
+    mov w0, #'d'
+    bl pdt_chr
+    ldrb w0, [sp, #67]                 // data base
+    bl pdt_hex
+    mov w0, #' '
+    bl pdt_chr
+    mov w0, #'c'
+    bl pdt_chr
+    ldrb w0, [sp, #66]                 // ctrl base
     bl pdt_hex
     mov w0, #' '
     bl pdt_chr
     add w20, w20, #1
-    sub w19, w19, #3
+    sub w19, w19, #6
     b pdt_loop
 
 pdt_done:
@@ -1492,6 +2390,9 @@ pdt_done:
     adr x0, msg_tp_crlf
     bl pdt_str
     bl pdt_emit
+    adr x0, msg_log_pdt_n
+    mov x1, x20
+    bl tp_log_hex
     b pdt_queries
 pdt_err:
     cmp w26, #0
@@ -1552,6 +2453,7 @@ msg_tpmux_mid: .asciz " rc=0x"
 msg_tscan_pre: .asciz "TSCAN i="
 msg_tscan_mid: .asciz " a=0x"
 msg_tscan_mid2: .asciz " rc=0x"
+msg_tp_pm: .asciz "TSCAN PM="
 msg_tretry: .asciz "TRETRY n="
 ts_addrs: .word 0x20, 0x38, 0x22
 ts_timings: .word 0x012A, 0x001C     // 100kHz (s=2,step=43), 300kHz (s=1,step=29) - I2C source is 17062kHz
@@ -1566,6 +2468,31 @@ msg_rst_pre: .asciz "RST56 dir/dout/din=0x"
 msg_rst_mid: .asciz "/0x"
 msg_rst_mid2: .asciz "/0x"
 msg_rst_done: .asciz "RST56 pulsed modewas=0x"
+msg_rst_pm: .asciz "RST102 mode="
+msg_rst_pm2: .asciz " -> "
+msg_rst_dd: .asciz "RST102 dir/dout=0x"
+msg_rst_dd2: .asciz "/0x"
+msg_pwr90: .asciz "PWR90 mode="
+msg_pwr90_dd: .asciz "PWR90 dir/dout=0x"
+msg_log_p90_mode0: .asciz "PWR90 mode before="
+msg_log_p90_mode1: .asciz "PWR90 mode after="
+msg_log_p90_dout: .asciz "PWR90 dout="
+msg_chg_ack: .asciz "CHG 0x6b rc=0x"
+msg_vgp1_enst: .asciz "VGP1 ENSTAT1=0x"
+msg_vgp1_vo: .asciz "VGP1 VOSEL=0x"
+tp_comp: .asciz "touch"
+msg_log_vgp1_en: .asciz "VGP1 ENSTAT1="
+msg_log_vgp1_vo: .asciz "VGP1 VOSEL="
+msg_log_rst_mode0: .asciz "RST mode before="
+msg_log_rst_mode1: .asciz "RST mode after="
+msg_log_rst_dir: .asciz "RST dir="
+msg_log_rst_dout: .asciz "RST dout="
+msg_log_chg: .asciz "CHG6b rc="
+msg_log_tscan_tim: .asciz "TSCAN tim="
+msg_log_tscan_a: .asciz "TSCAN a="
+msg_log_tscan_rc: .asciz "TSCAN rc="
+msg_log_tretry: .asciz "TRETRY rc="
+msg_log_probe: .asciz "PROBE final="
 msg_tvscan_mid: .asciz " v="
 msg_vgp1_val: .asciz " val=0x"
 msg_i2c_stat_pre: .asciz " stat=0x"
@@ -1584,3 +2511,11 @@ msg_pdt_qerr: .asciz " ERR"
 msg_q01: .asciz "F01Q:"
 msg_q11: .asciz "F11Q:"
 msg_q12: .asciz "F12Q:"
+msg_log_pdt:   .asciz "PDT="
+msg_log_pdt_n: .asciz "PDTN="
+msg_log_f01cfg: .asciz "F01CFG="
+msg_log_f11nf: .asciz "F11NF="
+msg_log_tpd1:  .asciz "TPD1="
+msg_log_tpd0:  .asciz "TPD0="
+msg_log_f12nf:  .asciz "F12NF="
+msg_log_f12off: .asciz "F12OFF="

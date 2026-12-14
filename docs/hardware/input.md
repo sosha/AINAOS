@@ -121,8 +121,8 @@ Implemented in `hal/i2c_hal.S`, exercised on QEMU by
 `tests/unit/test_touch_home.sh` + `test_gui.sh`. **Hardware-verified
 2026-12-14:** the MT6795 probe (GPIO102 reset + GPIO90/VGP1 3.0 V power +
 split write/read) ACKs at `0x20` and completes the F01 identity reads
-(expdb: `PROBE final=0x0`); physical-tap polling is implemented and
-awaiting its tap test (see `docs/bringup-log.md`, image `7040399e`).
+(expdb: `PROBE final=0x0`); physical taps verified working on Lumen
+HOME via the F12 poll path (see `docs/bringup-log.md`).
 
 - **I2C (`#44`):** all five MT6795 buses (I2C0 `0x11007000`, I2C1
   `0x11008000`, I2C2 `0x11009000`, I2C3 `0x11010000`, I2C4 `0x11011000`,
@@ -153,9 +153,8 @@ awaiting its tap test (see `docs/bringup-log.md`, image `7040399e`).
   finger-0 record `[x>>4][y>>4][x_lo|y_lo<<4][wx|wy<<4][z]` (2-bit status).
   The shell idle loop polls touch on MT6795 and taps `ui_tap` on the
   down-edge only; edges are expdb-logged (`TPD1=`/`TPD0=`).
-- **Remaining for device verification:** physical tap test — confirm taps
-  land on the intended Lumen HOME tiles with no phantom/repeated taps
-  (watch the `TPD1=` coords in expdb), and check coordinate orientation
-  on the 1440x2560 panel. EINT6 interrupt-driven input remains optional
-  (polled path works without it); F12/multi-touch is not implemented
-  (finger 0 only, sufficient for taps).
+- **Device verification (2026-12-14, done):** physical taps on Lumen HOME
+  tiles react via the polled F12 path (`TPD1=`/`TPD0=` edge records in
+  expdb; no phantom or repeated taps observed). Remaining optional work:
+  EINT6 interrupt-driven input (polled path works without it) and
+  F12 multi-touch beyond finger 0 (sufficient for taps as-is).

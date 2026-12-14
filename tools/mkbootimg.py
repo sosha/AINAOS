@@ -270,6 +270,18 @@ def main() -> int:
     if not kernel:
         print(f"ERROR: empty kernel payload: {args.kernel}", file=sys.stderr)
         return 1
+    # LK jumps to the first byte of the decompressed kernel. An ELF starts
+    # with 0x7f 'E' 'L' 'F', which is not executable code, so packaging an ELF
+    # produces an image that never executes a single instruction (the
+    # 2026-12-14 kernshell no-boot was exactly this: objcopy was skipped).
+    if kernel[:4] == b"\x7fELF":
+        print(
+            f"ERROR: {args.kernel} is an ELF file, not a flat binary. LK jumps "
+            f"to its first byte; flatten it with `objcopy -O binary` first "
+            f"(or run `make PLATFORM=mt6795 kshellimg`).",
+            file=sys.stderr,
+        )
+        return 1
     if args.mtk_gz_dtb:
         kernel = gzip.compress(kernel, mtime=0) + build_minimal_mt6795_dtb()
     ramdisk = b""

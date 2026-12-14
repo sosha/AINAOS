@@ -167,12 +167,12 @@ shell_run:
     bl boot_hex32
     adr x0, msg_crlf
     bl uart_puts
-    // GPIO mode[20] @0x10005740: pins 100-104 fields (102=SCL2 bits[8:6],
-    // 103=SDA2 bits[11:9]) + I2C2 INTR_STAT/FIFO_STAT leftovers (LK state).
+    // GPIO mode[8] @0x10005680: pins 40-44 fields (43=SDA2 bits[11:9],
+    // 44=SCL2 bits[14:12]) + I2C2 INTR_STAT/FIFO_STAT leftovers (LK state).
     adr x0, msg_rd_gpio
     bl uart_puts
-    movz x20, #0x5740
-    movk x20, #0x1000, lsl #16       // 0x10005740 GPIO mode[20]
+    movz x20, #0x5680
+    movk x20, #0x1000, lsl #16       // 0x10005680 GPIO mode[8]
     mov x0, x20
     bl boot_hex32
     adr x0, msg_rd_i2cs
@@ -273,6 +273,30 @@ rl_loop:
     bl kpd_dispatch_event
     b rl_loop
 1:
+    // Physical touch: poll DSX F11; on the down edge tap the UI once
+    // (g_touch_prev_down suppresses repeats while held). touch_poll
+    // returns 0 when the probe found no F11, so this is inert then.
+    bl touch_poll
+    cbz x0, tp_idle_up
+    adrp x9, g_touch_prev_down
+    add x9, x9, :lo12:g_touch_prev_down
+    ldr w10, [x9]
+    cbnz w10, tp_idle_done              // finger still held: skip tap, keep prev
+    mov w10, #1
+    str w10, [x9]
+    adrp x9, g_touch_last_x
+    add x9, x9, :lo12:g_touch_last_x
+    ldr w0, [x9]
+    adrp x9, g_touch_last_y
+    add x9, x9, :lo12:g_touch_last_y
+    ldr w1, [x9]
+    bl ui_tap
+    b rl_loop
+tp_idle_up:
+    adrp x9, g_touch_prev_down
+    add x9, x9, :lo12:g_touch_prev_down
+    str wzr, [x9]
+tp_idle_done:                           // fall through to the wfi wait below
 #endif
     adrp x9, g_uart_irq
     add x9, x9, :lo12:g_uart_irq
@@ -2847,7 +2871,7 @@ msg_rd_peri: .asciz "REGDUMP PERI_STA="
 msg_rd_tx0:  .asciz "REGDUMP TX0 TOP/BG/CON0: "
 msg_rd_tx1:  .asciz "REGDUMP TX0 CON1/2/3: "
 msg_rd_tim:  .asciz "REGDUMP TIMECON0-3: "
-msg_rd_gpio: .asciz "REGDUMP GPIOMODE20(p102/103): "
+msg_rd_gpio: .asciz "REGDUMP GPIOMODE8(p43/44): "
 msg_rd_i2cs: .asciz "I2C2 STAT/FIFO: "
 msg_rd_pwrap: .asciz "REGDUMP PWRAP EN/INIT2/CMD/RDATA: "
 msg_banner:

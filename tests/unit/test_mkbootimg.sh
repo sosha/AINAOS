@@ -76,3 +76,16 @@ assert struct.unpack_from(">I", dtb, 0)[0] == 0xD00DFEED, "missing FDT magic"
 assert struct.unpack_from(">I", dtb, 4)[0] == len(dtb), "bad FDT totalsize"
 print("mkbootimg --mtk-gz-dtb OK")
 PY
+
+# An ELF is not a bootable kernel: LK jumps to the first byte, so packaging an
+# ELF silently produces an image that never executes (2026-12-14 bring-up).
+printf '\177ELF\002\001\001' > "$tmp/kernel.elf"
+head -c 4096 /dev/zero >> "$tmp/kernel.elf"
+if python3 "$root/tools/mkbootimg.py" --kernel "$tmp/kernel.elf" \
+        --out "$tmp/elf.img" > /dev/null 2>"$tmp/elf.err"; then
+    echo "FAIL: ELF payload was accepted" >&2
+    exit 1
+fi
+grep -q "ELF" "$tmp/elf.err"
+
+echo "mkbootimg ELF rejection OK"

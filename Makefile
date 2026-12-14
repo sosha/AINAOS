@@ -40,6 +40,7 @@ POLL_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).polled.S
 KSHELL_ELF     := $(BUILD)/ainaos.$(PLATFORM).kshell.elf
 KSHELL_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).kshell.nosym.elf
 KSHELL_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).kshell.S
+KSHELL_FLAT    := $(BUILD)/ainaos.$(PLATFORM).kshell.bin
 IRQ_ELF      := $(BUILD)/ainaos.$(PLATFORM).irqself.elf
 IRQ_NOSYM    := $(BUILD)/ainaos.$(PLATFORM).irqself.nosym.elf
 IRQ_SYMTAB   := $(BUILD)/symtab.$(PLATFORM).irqself.S
@@ -178,7 +179,7 @@ ifeq ($(START_MARKERS),1)
     AARCH64_FLAGS += -DSTART_MARKERS
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself faultelf coreelf soakelf scheddemo shellpoll kernshell llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
+.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself faultelf coreelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -292,6 +293,20 @@ $(KSHELL_ELF): $(PAYLOAD_SRCS) $(LDS) $(KSHELL_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(KSHELL_SYMTAB)
 
 kernshell: $(KSHELL_ELF)
+
+# Flashable kernshell boot image: the linker output is an ELF and LK jumps to
+# the first byte of the decompressed payload, so an ELF header boots nothing.
+# Flatten with objcopy first, then wrap it like `bootimg` (2026-12-14 no-boot:
+# an ELF was packaged instead of the flat binary).
+$(KSHELL_FLAT): $(KSHELL_ELF)
+	$(OBJCOPY) -O binary $< $@
+
+kshellimg: $(KSHELL_FLAT)
+ifeq ($(UART_MT6795),1)
+	$(PYTHON) tools/mkbootimg.py --mtk-gz-dtb --kernel $(KSHELL_FLAT) --out $(BUILD)/boot-kshell.img
+else
+	$(PYTHON) tools/mkbootimg.py --kernel $(KSHELL_FLAT) --out $(BUILD)/boot-kshell.img
+endif
 
 # LLM AINA-FS load test image (#68): kernshell sources + fs/ainafs with
 # -DFSRAM_SELFTEST (RAM FS image at 0x46000000 mounted at boot), for
@@ -691,7 +706,8 @@ help:
 	@echo "  make coreelf    build the timer/scheduler self-test image (#23/#24)"
 	@echo "  make scheddemo  build the T1/T2 scheduler demo image (#24)"
 	@echo "  make shellpoll  build the polled-RX shell image (MT6795 fallback)"
-	@echo "  make kernshell  build the EL1 kernel-shell boot image (#53 pre-switch default)"
+	@echo "  make kernshell  build the EL1 kernel-shell ELF (#53 pre-switch default)"
+	@echo "  make kshellimg  package the kernshell flat binary as a boot image"
 	@echo "  make irqself    build the unknown/spurious IRQ self-test image (#22)"
 	@echo "  make smpelf     build the SMP secondary bring-up image (#25)"
 	@echo "  make el0elf     build the EL0/syscall acceptance image (#51)"

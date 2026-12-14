@@ -463,3 +463,484 @@ Next:
   test_fb PASS, test_gui PASS.
 - Restore: stock p7 `cf2b71c1...` via TWRP dd after session; lowercase
   charging logo kept on p11.
+
+---
+
+## 2026-12-14 — GPIO102 reset fix, kernshell 448bb3ac
+
+**Discrepancy resolved:** prior note said reset = SDA2 (GPIO43). Re-check of
+stock s3528 disassembly shows the actual sequence calls
+`mt_set_gpio_mode(102, 0)` / `mt_set_gpio_dir(102, OUT)` / `mt_set_gpio_out(102, 0/1)` —
+**reset pin is GPIO102**, not GPIO43. GPIO43/44 (SDA2/SCL2) are only ever set to
+I2C function mode (mode 1), never toggled.
+
+**Fix in `hal/i2c_hal.S` `touch_probe` (MT6795 path):**
+1. VGP1 on (`touch_vgp1_enable`), 10 ms wait
+2. GPIO102 mode → 0 (GPIO): mode word 20 @ `0x10005740`, bits[8:6] (102%5=2)
+3. GPIO102 dir → OUT: dir bank 6 set trigger @ `0x10005064`, bit 6
+4. GPIO102 dout → 0 (reset assert): dout bank 6 rst trigger @ `0x10005468`, bit 6, 50 ms
+5. GPIO102 dout → 1 (reset de-assert), 50 ms
+6. SDA2/SCL2 → mode 1 (I2C) @ `0x10005680` (as before)
+7. I2C2 probe (unchanged)
+
+GPIO register math (`mach/mt_gpio_base.h`): dir/pullen/pullsel/dout/din are
+**16-pin** `VAL_REGS` banks at 0x10 stride; mode words hold five 3-bit fields.
+dir = base+0x10*(pin/16), dout = base+0x400+0x10*(pin/16),
+mode = base+0x600+(pin/5)*0x10, field shift = (pin%5)*3. For pin 102:
+bank 6 bit 6, mode word 20 → bits[8:6]. The kernel writes dir/dout `.set`/`.rst`
+triggers, never `.val` (val is read-only).
+
+**Correction (same day, later):** the addresses originally used here were
+wrong: `0x10005800` is mode word 32 (pins 160-164), and `0x10005030` /
+`0x10005430` are dir/dout bank 3 (pin 54). That image never touched GPIO102.
+Corrected in the `6abedde9...` image below.
+
+**Build:** `make PLATFORM=mt6795 kernshell` → objcopy → `tools/mkbootimg.py --mtk-gz-dtb`
+→ `build/boot-kshell.img` sha256 `448bb3ac9b0b4b1984e06fc07c68f2445a47ef32dd9bc3546ffa68771abc788e`,
+payload `13868e0e…`, `touch_probe` @ `0x400880b0`. Console markers on probe:
+`TSCAN PM=<mode8 readback>` then per-address ACK lines.
+
+**Not yet flashed.** On-device: push to `/sdcard/ainaos-stock/`, `dd` to p7, verify
+hash, reboot, watch UART0 for TSCAN lines. Rollback: kernshell `6012fc60…` already
+saved as `/sdcard/ainaos-stock/ainaos-boot.img`; stock boot `cf2b71c1…` in same dir.
+
+### 2026-12-14 — GPIO102 fix flashed to p7 (kernshell bring-up test)
+
+- **Device state**: ADB available, stock Android (`BLU/BLU_PURE_XL:5.1/P0010UU/1442407219`)
+- **I2C topology verified**: sysfs shows `2-0020` on bus 2 (I2C2 @ 0x11009000)
+- **Touch driver bound**: `synaptics-tpd` driver attached to `2-0020`, touch input `/dev/input/event4` functional
+- **Image verification**: `boot-kshell.img` SHA256 `448bb3ac...` (53,248 bytes, kernel_size 49,184 B)
+- **Flash command**: `su -c "dd if=/sdcard/ainaos-stock/boot-kshell.img of=/dev/block/mmcblk0p7"`
+- **Result**: Image written, device rebooted (no UART attached during reboot)
+
+**Status**: Boot result **UNOBSERVED** — uart_rx_init not yet executed when reboot occurred.
+Kernshell has no adbd; "dark screen + no ADB" is normal signature.
+
+**Next steps:**
+1. User: **Attach UART0** (GPIO113=TX, GPIO114=RX @ 1.8V TTL, 921600 8N1)
+2. `su -c "dd if=/sdcard/ainaos-stock/boot-kshell.img of=/dev/block/mmcblk0p7"` → `sync`
+3. Reboot, monitor UART for:
+   - `TSCAN PM=` marker (kernshell entry)
+   - I2C0 probe sequence at `0x11007000`:
+     - ACK from `0x08` (power key) ✅
+     - **ACK from `0x20`** at I2C0 ← **if GPIO102 reset worked, touch ACK expected**
+4. If still NACK at 0x20: I2C timing issue (`0x051A` ≈53kHz vs kernel 100kHz `0x012A`)
+
+**Rollback path:** TWRP (`Power+VolUp` → Terminal) → `dd if=/sdcard/ainaos-stock/stock-boot.img of=/dev/block/mmcblk0p7`
+
+### 2026-12-14 — Timing fix applied, I2C corrected to 100kHz
+
+**Issue discovered**: The I2C timing value `0x051A` in `hal/i2c_hal.S` yields ~53 kHz, not the intended 100 kHz. Analysis from `docs/hardware/lineage-kernel.md` confirmed:
+- 100 kHz timing: `TIMING = 0x012A` (s=2, step=43, sampling at 17.06 MHz)
+- 300 kHz timing: `TIMING = 0x001C` (s=1, step=28)
+
+**Fix applied** (`hal/i2c_hal.S`):
+1. Changed `g_touch_timing` from `.word 0x051A` to `.word 0x012A`
+2. Updated comments in `i2c_init` to reflect correct timing calculation
+
+**Rebuilt kernshell**:
+- Image: `build/boot-kshell.img`
+- SHA256: `285624021572d7b06a1aa8f0435e410b969420464c90ffcd27db24cbd4957fc8`
+- Size: 81,920 bytes (kernel 78,198 bytes at 0x40080000 with gzip+FDT wrapper)
+
+**Correction (same day):** this image was packed from the **ELF**, not the flat
+binary — see the root-cause entry below. It never executed.
+
+---
+
+## 2026-12-14 — Attempt 3: Timing-corrected kernshell flashed
+
+- **Image**: `boot-kshell-TIMING-FIX.img` SHA256 `285624021572...`
+- **Flash method**: TWRP dd → `/dev/block/mmcblk0p7`
+- **Flash verified**: Header `ANDROID!` confirmed (boot magic present)
+- **Result**: Device **rebooted** into kernshell (no UART connected)
+
+**Observation**: Screen dark, device unreachable via ADB (expected - kernshell has no adbd). Cannot verify boot progress without UART.
+
+**Correction (same day):** the screen stayed dark because the payload was an
+ELF; see the root-cause entry below. The device did not execute AINAOS.
+
+**Rollback procedure** (if needed):
+```bash
+# In TWRP (Power+VolUp → Terminal)
+dd if=/sdcard/ainaos-stock/stock-boot.img of=/dev/block/mmcblk0p7
+sync
+reboot
+```
+
+57. **UART0 observation needed**:
+   - Attach UART to GPIO113 (TX) / GPIO114 (RX) at 1.8V TTL, 921600 8N1
+   - Listen for: `TSCAN PM=` → I2C ACK from `0x08` → I2C ACK from `0x20`
+
+### 2026-12-14 — Stock Android fully restored
+
+- **Boot partition**: Flash verified SHA256 `cf2b71c1...` (stock-boot.img)
+- **Android fingerprint**: `BLU/BLU_PURE_XL:5.1/P0010UU/1442407219:user/release-keys`
+- **Touch status**: ✅ Working - `sysfs 2-0020` → `synaptics-tpd` → `/dev/input/event4`
+- **ADB**: Online, regular user (uid=2000, not root)
+
+### 2026-12-14 — Logo partition flashed with AINAOS charge design
+
+- **Image generated:** `build/logo-ainaos-charge.img` via `tools/make_logo_charge.py`
+- **SHA256:** `a7a56123ba122136c5df8b0bcce1d5140c68b21a8b7f82252727ccab796acd2d`
+- **Flash:** `dd if=/sdcard/ainaos-stock/logo-ainaos-charge.img of=/dev/block/mmcblk0p11 bs=4096`
+- **Verified:** Readback SHA256 matches exactly
+- **Note:** Green bolt + lowercase "fully charged - disconnect from charger" design on slot 85
+
+---
+
+## Bring-up Summary - 2026-12-14
+
+### Implemented Fixes
+
+| Fix | Location | Status | Notes |
+|-----|----------|--------|-------|
+| GPIO102 reset pin | `hal/i2c_hal.S:touch_probe` | ✅ Done | Verified from stock s3528 driver disassembly |
+| I2C timing 100kHz | `hal/i2c_hal.S:g_touch_timing` | ✅ Done | Fixed: `0x051A` → `0x012A` |
+| Logo/charger icon | `tools/make_logo_charge.py` | ✅ Done | v4 design: green bolt + lowercase text |
+
+### Key Files
+
+| File | SHA256 |
+|------|--------|
+| `build/boot-kshell.img` | `7eaead33431163362bb5ba9e023c7b448a669979be3fbfc4c7c10850d9651c1e` |
+| `build/logo-ainaos-charge.img` | `a7a56123ba122136c5df8b0bcce1d5140c68b21a8b7f82252727ccab796acd2d` |
+| `stock-boot.img` | `cf2b71c1...` |
+| `stock-logo.img` | `dbef6882...` |
+
+(The 81,920-byte `28562402...` image listed earlier was ELF-packed and never
+booted; it is superseded by the 53,248-byte `7eaead33...` image.)
+
+### Rollback Procedure
+
+```bash
+# In TWRP (Power+VolUp → Terminal)
+dd if=/sdcard/ainaos-stock/stock-boot.img of=/dev/block/mmcblk0p7
+dd if=/sdcard/ainaos-stock/stock-logo.img of=/dev/block/mmcblk0p11
+sync
+reboot
+```
+
+### Waiting For
+
+- UART0 adapter to verify kernshell bring-up (GPIO102 reset + 100kHz I2C timing)
+
+---
+
+## 2026-12-14 — Root cause of the kernshell no-boot: ELF packed as kernel
+
+- **Device**: BLU Pure XL (FAQCJZGYSGQW6HEA), TWRP adb + root.
+- **Evidence**: `boot-kshell-TIMING-FIX.img` (81,920 B, sha256
+  `285624021572...`) decompresses to a 311,296-byte kernel payload starting
+  `7f 45 4c 46` — the ELF `build/ainaos.mt6795.kshell.elf`. The flat binary is
+  140,008 B and starts `f4 03 00 aa` (`mov x20, x0`). A correct image has
+  kernel_size 49,184 B (gzip of the flat binary + 299-byte FDT), total 53,248 B
+  — the format of the 2026-12-13 booted image (`c08890a9...`) and of
+  `448bb3ac...`.
+- **Mechanism**: LK jumps to the first byte of the decompressed payload. With
+  the ELF, that byte is an ELF header, not executable code. `_start` never ran,
+  so the TOPRGU watchdog was never disabled and no AINAOS code executed; the
+  WDT reset the SoC and the boot counter eventually dropped to recovery. The
+  framebuffer was never touched, which is why the screen never changed.
+- **Fix**: new `make PLATFORM=mt6795 kshellimg` target (objcopy -O binary,
+  then `tools/mkbootimg.py --mtk-gz-dtb`); `tools/mkbootimg.py` now refuses a
+  `\x7fELF` payload; `tests/unit/test_mkbootimg.sh` covers the rejection.
+- **Image**: `build/boot-kshell.img` sha256
+  `7eaead33431163362bb5ba9e023c7b448a669979be3fbfc4c7c10850d9651c1e`
+  (53,248 B; kernel 49,184 B; decompressed payload 140,008 B, sha256
+  `6c5f2beb...`; timing word `0x012A` at flat offset 123,099).
+- **Flash**: TWRP `su -c 'dd ... of=/dev/block/mmcblk0p7 bs=4096'`, `sync`,
+  13-block readback sha256 identical to the image.
+- **Observed**: AINAOS booted to Lumen HOME on the panel (user-confirmed).
+  `adb devices` is empty 45 s after reboot, as expected (kernshell has no
+  adbd). Touch-probe output is in the on-screen console ring; photo/console
+  readout pending.
+- **Restore**: stock boot still `cf2b71c1...` in `/sdcard/ainaos-stock/`.
+
+---
+
+## 2026-12-14 — GPIO102 register math fixed, real VGP1 regs, scan-state fix (image 6abedde9)
+
+**Verified from the MT6795 kernel source** (`mach/mt_gpio_base.h`,
+`gpio/mt6795/mt_gpio_base.c`, `mach/upmu_hw.h`):
+
+- GPIO banks (`VAL_REGS`) are **16 pins** each, 0x10 stride, with
+  `val`(+0) / `set`(+4) / `rst`(+8). Pin 102 = bank 6 bit 6:
+  - mode word 20 @ `0x10005740`, bits[8:6] (102/5=20, 102%5=2)
+  - dir val `0x10005060`; set trigger `0x10005064`
+  - dout val `0x10005460`; set trigger `0x10005464`; rst trigger `0x10005468`
+  - The previous `0x5800` = mode word 32 (pins 160-164); `0x5030`/`0x5430` =
+    bank 3 (pin 54, not 102). `mt_gpio_base.c` writes dir/dout only via
+    `.set`/`.rst` (val is read-only for them), so the probe now uses triggers.
+- VGP1: `MT6331_DIGLDO_CON6` = `0x0554`, `RG_VGP1_EN` bit10; status
+  `EN_STATUS1` = `0x0112` bit4; `DIGLDO_CON19` = `0x056E` bits[6:4] VOSEL.
+  `touch_vgp1_enable` now reads status first and only writes `0x0554` if VGP1
+  is actually off; VOSEL is read-only (panel is live on this rail). The old
+  `0x53E`/`0x3D4` candidates are gone.
+- `PMIC_APP_CAP_TOUCH_VDD` has no definition in the kernel archive (only
+  referenced in s3528/GT9xx headers, one commented `//MT6323_POWER_LDO_VGP1`),
+  so VGP1 remains the likely touch rail and `ENSTAT1=0x701E` shows it on.
+
+**Other fixes in `hal/i2c_hal.S`:**
+
+- `touch_i2c_scan` left `g_touch_addr=0x22` (last candidate) and
+  `g_touch_timing=0x001C`; retries/PDT would have probed the wrong slave.
+  Probe now restores `g_touch_addr=0x20`, `g_touch_timing=0x012A` and reruns
+  `i2c2_init` after the scan.
+- Bus-liveness control: `CHG 0x6b rc=...` one-byte write to bq24192 0x6b on
+  the same I2C2; ACK proves the bus/pull-ups are alive.
+- New console diagnostics: `RST102 mode=<before> -> <after>`,
+  `RST102 dir/dout=0x.../0x...`, `VGP1 ENSTAT1=0x...`, `VGP1 VOSEL=0x...`.
+
+**Build:** `make PLATFORM=mt6795 kshellimg` — kernel 49,324 B, total 53,248 B,
+payload sha256 `af0e5f62b702b2d38c34e40d012d4c7218c856d67871ae64daf781890a7981d6`,
+image sha256 `6abedde9f4a48c4f5a9f21f9d9a372926fd5b40dc3986425db61003fa9dbec2d`.
+Flat payload starts `f4 03 00 aa`; `tests/unit/test_mkbootimg.sh` passes.
+
+**Flash:** pushed to `/sdcard/ainaos-stock/boot-kshell-rst102.img`, device
+sha256 matched; `dd bs=4096` to `/dev/block/mmcblk0p7`, `sync`; 13-block p7
+readback sha256 `6abedde9...` identical. Previous p7 saved to
+`/sdcard/ainaos-stock/p7-before-rst102.img` (`7eaead33...`); stock boot
+`cf2b71c1...` untouched.
+
+**Observed:** rebooted; awaiting on-screen console photo (LONG VolDown →
+Diagnostics → LONG → full console). Reading the new lines:
+
+| Line | If working | If still broken |
+|------|-----------|-----------------|
+| `VGP1 ENSTAT1=0x...` | bit4 (0x10) set | rail off / not VGP1 |
+| `RST102 mode=A -> B` | A bits[8:6] nonzero, B = `A & ~0x1C0` | write ignored |
+| `RST102 dir/dout=0x.../0x...` | dir bit6=1, dout bit6=1 | pin not driven |
+| `CHG 0x6b rc=0x...` | `0x0` | I2C2 bus dead |
+| `TSCAN ... a=0x20 rc=0x...` | `0x0` | NACK still |
+
+---
+
+## 2026-12-14 - Stock s3528 probe decoded from the shipped kernel (image eb7a0af6)
+
+**Method:** extracted the gzip kernel stream from
+`backups/stock-20261130/boot.img` (kernel at page 2048, 6,470,876 B, gzip
+payload), inflated it (14,876,708 B), rebuilt kallsyms with
+`vmlinux-to-elf`, then disassembled `synaptics_rmi4_probe` at
+`0xffffffc000354040`. This is the **shipped BLU driver**, not the generic
+vendor source, so its constants are authoritative.
+
+**Exact probe sequence in the stock driver:**
+
+1. GPIO6: mode 0 (GPIO), dir in, pull enable, pull-up (touch IRQ/EINT line).
+2. GPIO102: mode 0, dir out, out **1** (reset deasserted).
+3. GPIO90: mode 0, dir out, out **1** (rail/switch enable).
+4. `hwPowerOn(powerId=10 /* VGP1 */, 3000 mV, "TP")`.
+   `mt_pm_ldo.c` calls `pmic_ldo_vol_sel()` on the first power-on, so stock
+   selects **VOSEL=6 (3000 mV)** every boot. (It is not 2800 mV.)
+5. `msleep(160)`; GPIO102 **0** for 20 ms; GPIO102 **1**; `msleep(90)`;
+   then the first I2C probe.
+6. Suspend path: `hwPowerDown(VGP1)`, GPIO90 low, GPIO102 low.
+
+**Why AINAOS still NACKed at 0x20:** the probe never drove **GPIO90**.
+VGP1 can be on (`ENSTAT1` bit4 set) while the touch rail switch is off, so
+the chip never powered up. GPIO90 is now driven high before VGP1, VOSEL is
+written to 6, and the reset timing matches stock (160/20/90 ms). GPIO90 is
+bank 5 bit 10 (`dir set 0x10005054`, `dout set 0x10005454`, mode word 18
+`0x10005720` bits[2:0]).
+
+**Build:** `make PLATFORM=mt6795 kshellimg` - kernel segment 49,759 B
+(gzip), total 53,248 B, kernel-segment sha256
+`909e6ea8302cc0e81edaade641bb90c061243076e5ea0c2d9a899b2a4338371e`,
+image sha256 `eb7a0af693bdd1ef37cba3e51df1a6435fc058025761f78cd7b3e25ead37abd8`.
+Flat binary (140,328 B) starts `f4 03 00 aa`; `test_mkbootimg.sh` passes.
+
+**Flash:** pushed to `/sdcard/ainaos-stock/boot-kshell-gpio90.img`; device
+sha256 matched; previous p7 saved to
+`/sdcard/ainaos-stock/p7-before-gpio90.img` (`4f07eb94...`); `dd bs=4096` to
+`/dev/block/mmcblk0p7`, `sync`; 13-block p7 readback sha256 `eb7a0af6...`
+identical. Stock boot `cf2b71c1...` untouched.
+
+**Expected on the next console:** `PWR90 mode=<m> -> <m&~7>` with dir/dout
+bit10 set, `VGP1 VOSEL=0x66` (bits[6:4]=6), and-if the rail switch was the
+blocker-`TSCAN i=0 a=0x20 rc=0x0` followed by a real `F01Q` mfr id `0x01`.
+Awaiting hardware photo.
+
+**Observed (photo 8.33.41 PM, image eb7a0af6):** power/reset fix confirmed.
+`PWR90 mode=0x2480 -> 0x2480`, `PWR90 dir/dout=0x7EF/0x7C0` (bank 5 bit10
+set in both), `VGP1 VOSEL=0x64` (bits[6:4]=6 -> 3000 mV),
+`VGP1 ENSTAT1=0x701E`, `RST102 dir/dout=0x87F9/0x6C0`, and:
+- `TSCAN i=0 a=0x20 rc=0x0` - **touch ACKs at 0x20 now**.
+- `CHG 0x6b rc=0x0`.
+- `touch: I2C2 0x20 rc=0xFFFFFFFFFFFFFF92` (-110 ETIMEDOUT), `stat=0x0`,
+  `fifo=0x...`; `PDT I2CERR`.
+
+The remaining failure is the **read phase**: pure writes (scan, page select,
+charger) complete, but the combined write+read used for the F01 mfr query
+times out. Cause: `i2c_xfer` put `wr_len | (rd_len << 8)` into `TRANSFER_LEN`;
+MT6795 expects write length in `TRANSFER_LEN` (0x14) and read length in
+`TRANSFER_LEN_AUX` (0x6C), `TRANSAC_LEN=2`, plus `DCM_EN` (0x54) cleared per
+vendor `_i2c_write_reg`. Also, the shipped s3528 driver does **not** use WRRD
+for reads: it sends register-write and data-read as two separate `i2c_msg`
+transfers (STOP between), which this Synaptics part accepts.
+
+---
+
+## 2026-12-14 - I2C read path fixed (TRANSFER_LEN_AUX + stock-style split read, image 91ce25ee)
+
+Changes in `hal/i2c_hal.S`:
+
+- Added `I2C_TRANSFER_LEN_AUX = 0x6C` and `I2C_DCM_EN = 0x54` (MT6795 vendor
+  `mt_i2c.h`). WRRD now writes `wr_len` to `TRANSFER_LEN` and `rd_len` to
+  `TRANSFER_LEN_AUX`; `DCM_EN` is cleared before every START (vendor does this
+  because reset defaults DCM on).
+- Added a real pure-read path: `SLAVE_ADDR` bit0=1, `CONTROL` base,
+  `TRANSFER_LEN=rd_len`, `TRANSFER_LEN_AUX=0`, `TRANSAC_LEN=1`.
+- `i2c2_write_read` now issues a pure write then a pure read, matching the
+  stock BLU s3528 driver's separate `i2c_msg` transfers; `touch_poll` uses
+  `i2c2_write_read` too. This also fixes charger register reads (previously
+  also timed out on the same WRRD bug).
+- QEMU mock path already supports a write call followed by a read call via
+  `g_i2c_mock_reg`; `test_touch_home.sh` passes.
+
+**Build:** `make` (QEMU) OK; `make PLATFORM=mt6795 kshellimg` - kernel segment
+sha256 `09721fc60f2123ac628ac8d9c4f6acdd8aedbe379f679f7fe58f43015d0e0329`,
+image sha256 `91ce25ee255cfef17da37d878cd3e206a7c5e3a44ef875eaa2d02e98937e46ba`,
+53,248 B.
+
+**Flash:** pushed to `/sdcard/ainaos-stock/boot-kshell-i2cread.img`; device
+sha256 matched; previous p7 saved to
+`/sdcard/ainaos-stock/p7-before-i2cread.img` (`eb7a0af6...`); `dd bs=4096` to
+`/dev/block/mmcblk0p7`, `sync`; 13-block readback sha256 `91ce25ee...`
+identical. Stock boot `cf2b71c1...` untouched.
+
+**Expected on the next console:** `TSCAN i=0 a=0x20 rc=0x0`,
+`touch: I2C2 0x20 mfr_id=0x01`, `touch: prod=...`, `PDTend n=...` with F01/F11/F12
+query dumps instead of `PDT I2CERR`. Awaiting photo.
+
+**Observed (expdb decoded in TWRP, 2026-12-14):** three boots recorded
+(seq 1-137). The two `eb7a0af6` boots end `PROBE final=-0x92` (-110); the
+`91ce25ee` boot (seq 119-137) shows `PWR90 mode before/after=0x2480`,
+`PWR90 dout=0xe00`, `VGP1 VOSEL=0x64`, `TSCAN a=0x20 rc=0x0`,
+`CHG6b rc=0x0`, and **`PROBE final=0x0`** - the split-read fix works on
+hardware and the F01 identity reads complete.
+
+---
+
+## 2026-12-14 - Vendor-accurate RMI4: 6-byte PDT, F01 configured, F11 polling (image 7040399e)
+
+Audit against the vendor `synaptics_3528_2` driver (`synaptics_dsx_i2c.h/.c`)
+before wiring taps found the existing PDT walk was wrong: entries are
+**6 bytes** `[query][cmd][ctrl][data][intr_src][fn]`, scanned from `0xE9`
+down while `addr > 0x0A`, `fn==0` ends (the old code stepped 3 bytes over
+`[fn][data][query]`). Changes in `hal/i2c_hal.S` / `kernel/shell/shell.S`:
+
+- `touch_pdt_dump` now reads full 6-byte entries, caches F01/F11/F12
+  query/ctrl/data bases in `g_rmi_*` globals, prints `F<fn> q<> d<> c<>`,
+  and logs each entry packed to expdb (`PDT=0x<q|cmd<<8|ctrl<<16|data<<24|
+  intr<<32|fn<<40>`) plus `PDTN=<count>`.
+- Probe reads the manufacturer id from the PDT F01 query base (legacy reg 1
+  fallback on QEMU) and product id at `query+2`. QEMU mock aligned to the
+  real F01 query layout (Query1 props reg 2 = 0, product at regs 3..10).
+- `touch_rmi_configure` (MT6795): sets F01 Ctrl0 `CONFIGURED` (bit7) like
+  stock `synaptics_rmi4_set_configured`, derives the F11 finger count from
+  Query1 bits[2:0] (`<=4 -> n+1`, `>=5 -> 10`), caches
+  `g_touch_fingers/status_regs/ready`, logs `F01CFG=` / `F11NF=`.
+- `touch_poll` (MT6795) reads the real F11 data block at the PDT data base:
+  `(fingers+3)/4` status bytes then the 5-byte finger-0 record
+  `[x>>4][y>>4][x_lo|y_lo<<4][wx|wy<<4][z]`; 2-bit finger status 1/2 =
+  present; coords clamped to 1439x2559. Down/up edges log `TPD1=<x<<12|y>`
+  / `TPD0=` to expdb (one eMMC write per tap).
+- Shell idle loop (MT6795): polls `touch_poll` after the keypad and calls
+  `ui_tap` once per down-edge (`g_touch_prev_down`); inert when the probe
+  found no F11 (`g_touch_ready==0`). QEMU poll/inject path unchanged.
+
+**Build:** `make` (QEMU) OK; `test_touch_home.sh` + `test_gui.sh` PASS;
+`make PLATFORM=mt6795 kshellimg` - image sha256
+`7040399e1a210773340d4a2ce26be03bb1bb6ead5a4dde82789279a71246634c`,
+53,248 B; flat binary (140,360 B) starts `f4 03 00 aa`.
+
+**Flash:** pushed to `/sdcard/ainaos-stock/boot-kshell-touchpoll.img`;
+device sha256 matched; previous p7 saved to
+`/sdcard/ainaos-stock/p7-before-touchpoll.img` (`91ce25ee...`); `dd
+bs=4096` to `/dev/block/mmcblk0p7`, `sync`; 13-block readback sha256
+`7040399e...` identical. Stock boot `cf2b71c1...` untouched.
+
+**Expected on hardware:** expdb shows `PDT=` entries, `PDTN=`, `F01CFG=`,
+`F11NF=`, `PROBE final=0x0`; a physical tap on a Lumen HOME tile reacts
+and logs `TPD1=`. Awaiting the tap test (photo or TWRP expdb pull).
+
+**Observed (tap test, image 7040399e):** taps did nothing (keypad focus
+still worked). Expdb decode of that boot: `PDT=0x344100130036` (F34),
+`PDT=0x01010614353e` (F01: q=0x3e ctrl=0x14 data=0x06),
+`PDT=0x1201081b005b` (**F12**: q=0x5b ctrl=0x1b data=0x08), `PDTN=3`,
+`F01CFG=0x80`, `PROBE final=0x0` - and **no F11NF, no TPD records**.
+Root cause: this panel has **no F11**; reporting is **F12** only, and the
+poll gate required F11, so `touch_poll` always returned "no finger".
+
+---
+
+## 2026-12-14 - F12 reporting implemented (vendor init math + record poll, image b78a9359)
+
+Implemented the vendor `synaptics_rmi4_f12_init`/`f12_abs_report` algorithm
+(`synaptics_3528_2`):
+
+- Init: Query5 presence bits -> ctrl23 offset -> `max_reported_objects`
+  (capped at `F12_FINGERS_TO_SUPPORT`=10; logged `F12NF=`); Query8 presence
+  bits -> `data1_offset` (Data0 present?) and the data15 object-status
+  bitmap `offset/size` (logged packed as `F12OFF=`). Mode cached in
+  `g_touch_mode` (1=F11, 2=F12); F11 path kept for other panels.
+- Poll (F12): read the data15 bitmap (bit0 = finger0 present), then the
+  8-byte finger-0 record `[status][x_lo][x_hi][y_lo][y_hi][z][wx][wy]`;
+  status bit0 gates the tap; coords clamped to 1439x2559.
+- Bring-up diagnostic: changed nonzero records log `TPDRAW=<packed64>`
+  (max 16/boot) so the raw layout is provable from expdb even if the
+  decode above is off.
+
+**Build:** QEMU `test_touch_home.sh` PASS; `make PLATFORM=mt6795
+kshellimg` - image sha256
+`b78a9359835841264b728469e48cf8d7dd3494fea1710df7e771e84a7b0fedba`,
+53,248 B, flat payload starts `f4 03 00 aa`.
+
+**Flash:** pushed to `/sdcard/ainaos-stock/boot-kshell-f12poll.img`;
+device sha256 matched; previous p7 saved to
+`/sdcard/ainaos-stock/p7-before-f12poll.img` (`7040399e...`); `dd
+bs=4096`, `sync`, 13-block readback hash identical. Awaiting tap test:
+expect `F12NF=`, `F12OFF=`, `TPDRAW=`/`TPD1=` records and a visible
+tile reaction.
+
+**Observed (tap test, image b78a9359):** screen still did not react,
+but expdb proves the F12 poll path works: `F12NF=0xa`, `F12OFF=0x20400`
+(data1=0, bitmap off=4 size=2), then ten `TPDRAW=`/`TPD1=`/`TPD0=`
+triples. Decoded records are clean 8-byte F12: status=1,
+x=(msb<<8)|lsb in 285..1102, y in 913..1870, z decaying 5->3 during
+holds. Root cause of the dead screen: `touch_poll`'s edge logger and
+the shell idle tapper **shared `g_touch_prev_down`** - poll consumed
+each down-edge (setting it while logging `TPD1=`) before the shell
+checked it, so `ui_tap` never fired. Fix: poll uses its own
+`g_touch_log_prev`; the shell keeps `g_touch_prev_down`. Also dropped
+the data15 bitmap gate (its vendor offset overlaps record0 byte4 on
+this firmware; the per-record status bit is authoritative).
+
+**Build/flash:** image sha256
+`631c3cebf13e71ec012bb5a82fdbd2d7a4a5687f2873566b6d01442740642e48`
+(QEMU `test_touch_home.sh` PASS); previous p7 saved to
+`p7-before-f12tap.img` (`b78a9359...`); readback hash identical.
+
+**Observed (tap test, image 631c3ce8):** user-confirmed - physical
+taps now react on Lumen HOME tiles. **Touch bring-up complete:**
+GPIO102 reset + GPIO90/VGP1 3.0 V power, split I2C read, 6-byte PDT,
+F01 `CONFIGURED`, F12 finger-0 polling into `ui_tap` on the down-edge.
+
+**Cleanup (image c55c999c):** removed the temporary `TPDRAW`
+raw-record diagnostic; poll now logs only `TPD1=`/`TPD0=` edges.
+Image sha256
+`c55c999c58010e7879748e9870b31c4fd0140ea99fb8bf319521a79eb3408f43`
+(QEMU `test_touch_home.sh` + `test_gui.sh` PASS); pushed to
+`/sdcard/ainaos-stock/boot-kshell-cleanup.img`; previous p7 saved to
+`p7-before-cleanup.img` (`631c3ce8...`); `dd bs=4096`, `sync`,
+13-block readback hash identical.
+
+**Observed (cleanup image c55c999c):** user-confirmed touch working;
+Diagnostics screen opens its sections via touch. Known cosmetic issue:
+~10 s from power-on to a usable screen. Not profiled yet; candidates in
+boot order are the `expdb_init` 4096-block scan (boot/start) and
+`llm_host_query` startup inference, which `shell_run` runs *before* the
+first `fb_ui_render`. Touch/Diagnostics are unaffected once up.
+
+
