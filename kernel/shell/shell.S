@@ -208,12 +208,18 @@ shell_run:
 #ifdef SHELL_MARKERS
     SHELL_MARK 540, 0xFF00FFFF, msg_mkD   // D yellow: touch_probe done
 #endif
+    bl pmic_pwrkey_init                  // #46/#47: PMIC power-key enable
+    bl pwm_init                          // #43: save LK backlight duty
     // Resident LLM startup inference (#69): start PID daemon & run initial status prompt
     adr x0, arg_llm_def
     bl llm_host_query
 #ifdef SHELL_MARKERS
     SHELL_MARK 620, 0xFFFF00FF, msg_mkE   // E magenta: llm_host_query done
 #endif
+#endif
+#if defined(PWRKEY_HAL_TEST) && !defined(UART_MT6795)
+    bl pmic_pwrkey_init                  // test build: fake PMIC/PWM state
+    bl pwm_init
 #endif
     bl fb_ui_render
 #ifdef SHELL_MARKERS
@@ -320,6 +326,9 @@ tp_idle_done:                           // fall through to the wfi wait below
     bl win_poll                         // reap an exited windowed app (#56)
     bl task_yield                       // let EL0 tasks run while idle; falls
                                         // back to the idle task's wfi if none ready
+#if defined(UART_MT6795) || defined(PWRKEY_HAL_TEST)
+    bl pmic_pwrkey_poll_service          // #46/#47: blank toggle + long-press
+#endif
     adrp x9, g_uart_irq
     add x9, x9, :lo12:g_uart_irq
     ldr x9, [x9]
@@ -630,6 +639,17 @@ shell_execute:
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
     bl clock_check_alarm             // #49: fire alarm banner on crossing
+    // #46/#47: long-press poweroff request (set by the idle poll).
+    adrp x9, g_pwrkey_poweroff_req
+    add x9, x9, :lo12:g_pwrkey_poweroff_req
+    ldrb w9, [x9]
+    cbz w9, 1f
+    strb wzr, [x9]
+    adr x0, msg_pwrkey_poweroff
+    bl uart_puts
+    adr x19, str_empty
+    b do_poweroff
+1:
     mov x19, x0                      // cursor
 
     // Skip leading spaces.
@@ -809,6 +829,12 @@ shell_execute:
     adr x1, cmd_clock
     bl str_eq
     cbnz w0, do_clock
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_pwrkey
+    bl str_eq
+    cbnz w0, do_pwrkey
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
@@ -1821,6 +1847,52 @@ clock_show:
 clock_usage:
     adr x0, msg_clock_usage
     bl clock_puts
+    b exec_done
+
+// pwrkey [inject | release] — PMIC power-key status (#46/#47).
+// No args: run one poll service pass (consumes a latched press
+// edge, toggling backlight blank) and print state. inject/release
+// drive the fake PMIC state in PWRKEY_HAL_TEST builds (QEMU test);
+// on hardware they are inert no-ops in the HAL.
+do_pwrkey:
+    mov x20, x19                     // args
+    mov x0, x20
+    bl skip_ws
+    ldrb w9, [x0]
+    cbz w9, pwrkey_status
+    mov x0, x20
+    adr x1, arg_pwrkey_inject
+    bl clock_word_eq
+    cbz w1, 1f
+    bl pmic_pwrkey_inject
+    adr x0, msg_pwrkey_injected
+    bl uart_puts
+    b exec_done
+1:
+    mov x0, x20
+    adr x1, arg_pwrkey_release
+    bl clock_word_eq
+    cbz w1, pwrkey_usage
+    bl pmic_pwrkey_release
+    adr x0, msg_pwrkey_released
+    bl uart_puts
+    b exec_done
+pwrkey_status:
+    bl pmic_pwrkey_poll_service      // edge -> blank toggle (if any)
+    adr x0, msg_pwrkey_s1
+    bl uart_puts
+    bl pmic_pwrkey_down
+    bl uart_putdec
+    adr x0, msg_pwrkey_s2
+    bl uart_puts
+    bl pwm_is_blank
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+pwrkey_usage:
+    adr x0, msg_pwrkey_usage
+    bl uart_puts
     b exec_done
 
 // clock_check_alarm() — #49 alarm check, called at every
@@ -2959,7 +3031,8 @@ msg_help:
            "  panic             take a synchronous fault\r\n" \
            "  reboot            PSCI SYSTEM_RESET (TOPRGU fallback)\r\n" \
            "  poweroff          PSCI SYSTEM_OFF (TOPRGU reset fallback)\r\n" \
-           "  clock [set|tz|alarm]  wall clock: show/set time, tz, alarm (#49)\r\n"
+           "  clock [set|tz|alarm]  wall clock: show/set time, tz, alarm (#49)\r\n" \
+           "  pwrkey [inject|release]  PMIC power button: status/inject (#46)\r\n"
 cmd_help:     .asciz "help"
 cmd_echo:     .asciz "echo"
 cmd_history:  .asciz "history"
@@ -2978,6 +3051,8 @@ arg_clock_set:   .asciz "set"
 arg_clock_tz:    .asciz "tz"
 arg_clock_alarm: .asciz "alarm"
 arg_clock_off:   .asciz "off"
+arg_pwrkey_inject:  .asciz "inject"
+arg_pwrkey_release: .asciz "release"
 cmd_ui:       .asciz "ui"
 cmd_llm:      .asciz "llm"
 cmd_cap:      .asciz "cap"
@@ -2987,6 +3062,8 @@ cmd_drawer:   .asciz "drawer"
 cmd_focus:    .asciz "focus"
 cmd_kpd:      .asciz "kpd"
 cmd_clock:    .asciz "clock"
+cmd_pwrkey:   .asciz "pwrkey"
+str_empty:    .asciz ""
 cmd_touch:    .asciz "touch"
 cmd_harness:  .asciz "harness"
 cmd_i2c:      .asciz "i2c"
@@ -3069,6 +3146,14 @@ msg_clock_alarm_fire:
     .asciz "ALARM "
 msg_clock_usage:
     .asciz "usage: clock [set HH:MM:SS|tz <+/-minutes>|alarm HH:MM|off]\r\n"
+msg_pwrkey_injected: .asciz "pwrkey: injected\r\n"
+msg_pwrkey_released: .asciz "pwrkey: released\r\n"
+msg_pwrkey_s1:    .asciz "pwrkey: down="
+msg_pwrkey_s2:    .asciz " blank="
+msg_pwrkey_usage:
+    .asciz "usage: pwrkey [inject|release]\r\n"
+msg_pwrkey_poweroff:
+    .asciz "poweroff: long-press (PWRKEY)\r\n"
 msg_ui:
     .asciz "ui: fb=0x"
 msg_cap_unk:  .asciz "cap: unknown id\r\n"
