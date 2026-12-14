@@ -7,6 +7,10 @@
 
 ENTRY(_start)
 
+/* .fontdata (Segoe atlases) sits after .bss so its ~2.4 MB cannot push
+ * .rodata/.bss out of ADR (+-1 MB) range of boot code. It must carry the
+ * alloc flag (.section .fontdata,"a" in fb_segoe_hal.S) or ld leaves it
+ * outside every PT_LOAD and QEMU's -kernel loader never loads it. */
 SECTIONS
 {
     . = 0x40080000;
@@ -49,6 +53,13 @@ SECTIONS
         *(.bss*)
         *(COMMON)
         __bss_end = .;
+    }
+
+    /* Segoe glyph atlases (fb_segoe_hal.S): placed last so their ~2.4 MB
+     * does not push .rodata/.bss out of ADR (+-1 MB) range of boot code.
+     * Reached via ADRP only. */
+    .fontdata : {
+        *(.fontdata)
     }
 
     __aina_end = .;

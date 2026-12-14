@@ -76,7 +76,7 @@ send "ui 48000000"          || true
 send "$(peek_at 5 5)"       || true     # tab bar: #0A0A0A @ alpha220 over black
 send "$(peek_at 720 110)"   || true     # black canvas gap below tab bar
 send "$(peek_at 200 121)"   || true     # Phone tile gradient top row (#00A0DC as AABBGGRR 0xFFDCA000)
-send "$(peek_at 160 558)"   || true     # Calendar '2' 2nd core cell (AA row-byte must survive paint loop)
+send "$(peek_at 150 569)"   || true     # Calendar '2' Segoe Bold core run (cell 128 @ origin 120,550 + (30,19))
 if grep -qF "0xFFFFFFFFFFFFFFFF" "$log"; then
     echo "  ok: Calendar AA digit core is solid white (fb_draw_char_aa row-byte regression)"
 else

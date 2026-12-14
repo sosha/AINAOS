@@ -163,7 +163,7 @@ expect "peek 0x000000004869D250 = 0xFF1E1E1EFF1E1E1E" "dark IRQ tile (#1E1E1E)"
 expect "peek 0x000000004869D9D0 = 0xFF1E1E1EFF1E1E1E" "dark Memory tile (#1E1E1E)"
 expect "peek 0x000000004869E1A0 = 0xFF1E1E1EFF1E1E1E" "dark eMMC tile (#1E1E1E)"
 expect "peek 0x0000000048B13E10 = 0xFF1E1E1EFF1E1E1E" "dark Console tile (#1E1E1E)"
-expect "peek 0x00000000488EBC88 = 0xFFE8F0F3FFE8F0F3" "console PAPER header glyph pixel"
+expect "peek 0x00000000488EBC88 = 0xFF1E1E1EFF1E1E1E" "console PAPER header glyph pixel (Segoe UI Regular)"
 expect "peek 0x0000000048C8F2D0 = 0xFF1E1E1EFF1E1E1E" "dark Settings tile (#1E1E1E)"
 # WP7 pivot header (#125 tranche 3): CORE active underline orange, CAPTURE
 # underline absent (ink) while grid shows; lilac + ink-gap under CAPTURE
