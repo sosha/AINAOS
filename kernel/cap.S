@@ -10,7 +10,7 @@
 .equ CAP_HANDLER_OFF, 32
 .equ CAP_CALLS_OFF,   40
 .equ CAP_SIZE,        48
-.equ CAP_COUNT,       6
+.equ CAP_COUNT,       7
 
 .section .data
 .balign 8
@@ -28,6 +28,8 @@ g_cap_table:
     .quad cap_id_sec,   cap_nm_sec,   cap_st_stub, cap_pr_sec,   cap_fn_stub,  0
     // Entry 5: AUDIO.BEEP
     .quad cap_id_aud,   cap_nm_aud,   cap_st_stub, cap_pr_aud,   cap_fn_stub,  0
+    // Entry 6: APP.DEMO (#56 windowed EL0 demo app, kernel/win.S)
+    .quad cap_id_app,   cap_nm_app,   cap_st_live, cap_pr_app,   cap_fn_app,   0
 
 .section .bss
 .balign 8
@@ -156,6 +158,41 @@ cap_fn_stub:
     bl cap_append
 
     mov x0, #0
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// cap_fn_app(x0 = cap_entry_ptr) -> launch the windowed EL0 demo app
+// (kernel/win.S); result string in g_cap_last_msg.
+cap_fn_app:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, xzr, [sp, #-16]!
+    bl win_launch
+    mov x20, x0                      // pid (>0) or -errno
+    adrp x21, g_cap_last_msg
+    add x21, x21, :lo12:g_cap_last_msg
+    mov x0, x21
+    cmp x20, #0
+    b.gt 1f
+    adr x1, msg_cap_app_err
+    bl cap_append
+    mov x21, x0
+    neg x1, x20
+    mov x0, x21
+    bl cap_append_dec
+    b 2f
+1:
+    adr x1, msg_cap_app_ok
+    bl cap_append
+    mov x21, x0
+    mov x1, x20
+    mov x0, x21
+    bl cap_append_dec
+2:
+    mov x0, x20                      // propagate win_launch result (pid / -errno)
+    ldp x21, xzr, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
@@ -312,6 +349,10 @@ cap_id_aud:  .asciz "AUDIO.BEEP"
 cap_nm_aud:  .asciz "Audio AK4375"
 cap_pr_aud:  .asciz "status"
 
+cap_id_app:  .asciz "APP.DEMO"
+cap_nm_app:  .asciz "Windowed Demo App"
+cap_pr_app:  .asciz "appdemo"
+
 cap_st_live: .asciz "LIVE"
 cap_st_stub: .asciz "STUB"
 
@@ -325,5 +366,7 @@ msg_cap_rpar:    .asciz ")"
 msg_cap_sys_pre:   .asciz "SYS.INFO [LIVE] up="
 msg_cap_ms_irqs:   .asciz "ms irqs="
 msg_cap_sys_calls: .asciz " calls="
+msg_cap_app_ok:    .asciz "APP.DEMO launched pid="
+msg_cap_app_err:   .asciz "APP.DEMO launch err=-"
 msg_cap_last:    .asciz "last: "
 msg_cap_crlf:    .asciz "\r\n"

@@ -943,4 +943,44 @@ boot order are the `expdb_init` 4096-block scan (boot/start) and
 `llm_host_query` startup inference, which `shell_run` runs *before* the
 first `fb_ui_render`. Touch/Diagnostics are unaffected once up.
 
+---
+
+## 2026-12-15 - Windowed EL0 apps: launch/touch/composite (#56 full stack, QEMU-verified)
+
+Implemented the full remaining #56 stack host-side (device verification
+pending — the phone is busy with parallel worktree work):
+
+- `kernel/win.S`: one windowed EL0 app at a time. Offscreen surface
+  (1200×1440 px in .bss) mapped via new `user_map_fb_surface`
+  (`hal/mmu_hal.S`); `SYS_FB_FLUSH` composites surface → frontbuffer
+  at the window rect (120, 520); `SYS_TOUCH_READ` (35) event queue
+  (down/up, window-local coords, owner-only, blocking-yield read);
+  `win_launch`/`win_close`/`win_poll` lifecycle with expdb
+  `WINPID=`/`WINERR=` records.
+- Launcher: HOME "AppDemo" tile (Word split 2×1 + new 1×1 tile, hit
+  45) → `APP.DEMO` capability (registry #7) → `flat_exec` of the
+  embedded `user/appdemo.S` (built via `make appdemo`, embedded by
+  `user/appdemo_blob.S`). Shell routing: in-window tap → queued to
+  app, outside tap / keypad LONG → close, app self-exit reaped in
+  idle (hit 46 = routed). Skill: shell idle loops now yield every
+  iteration (both platforms) so EL0 tasks get slices — the QEMU
+  `rl_wfi` branch previously starved them indefinitely.
+- Bugs found en route: `APPDEMO_AINA` defined after use in the
+  Makefile (prerequisites expanded empty → stale .incbin blob);
+  64-bit loads of adjacent 4-byte app globals (`fb_w`/`fb_h`)
+  writing past the window and corrupting kernel globals; HOME
+  re-render after launch clobbering the first composite; coord
+  registers clobbered across `win_touch_route` at shell call sites.
+
+**Tests:** `test_appdemo.sh` PASS (tile launch → orange composite →
+in-window tap → lime re-composite → up → outside close → relaunch);
+`test_touch_home`, `test_gui`, `test_lumen_home`, `test_fbhello`,
+`test_el0`, `test_pda` all PASS.
+
+**Build:** `make PLATFORM=mt6795 kshellimg` — image sha256
+`fe0ae3d9f540d0139c7578c3cc0ea94addbc4e73bd72adf5046c34a6222bcf98`,
+55,296 B (flat 147,160 B, starts `f4 03 00 aa`). **Not flashed yet:**
+EL0 exec + FB mapping on MT6795 silicon is the remaining verification
+(previous p7 `c55c999c...` still live; flash when the phone frees up).
+
 
