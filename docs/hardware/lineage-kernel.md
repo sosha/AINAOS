@@ -459,3 +459,38 @@ board assignments the kernel tree lacked:
 - fstab confirms by-name layout on MSDC0 (system/userdata/cache/
   protect_f/protect_s/frp), microSD on MSDC1, USB storage via USB3_XHCI;
   recovery uses the `mt_usb/musb-hdrc.0` gadget path (stock naming).
+
+## 8. Vendor tree (2026-12-14)
+
+`lineageos-purexl-vendor` is `vendor/allview/x2xtreme` as a full stock
+system dump (1197 files, 365 MB: `bin/`, `lib/`, `lib64/`, `vendor/`,
+`xbin/` binaries + `etc/firmware/`). The four `.mk` files are stubs
+(`x2xtreme-vendor-blobs.mk` just copies whole dirs). AINAOS-relevant
+content is the **firmware inventory** only; the Android binaries are
+dead weight for bare metal. Extracts kept in gitignored
+`reference/lineage-vendor/` (15 files, 455 KB: the `.mk` stubs +
+`etc/firmware/` minus modem/DSP images below); source tree deleted,
+pristine ZIP left in Downloads.
+
+- `etc/` contains **only** `firmware/` (no audio/sensor XMLs here —
+  those live in the device tree's `configs/`):
+  - `modem_1_lwg_n.img` (9.2 MB) + `dsp_1_lwg_n.bin` (1.3 MB) +
+    `catcher_filter_1_lwg_n.bin` — modem LWG (LTE/WCDMA/GSM) set;
+    **not copied** (modem is out of scope, #64).
+  - `md32_d.bin` / `md32_p.bin` (6 / 10.6 KB) — MD32/SCP DSP firmware;
+    copied (may matter if SCP bring-up is ever attempted; cf. §2 SCP).
+  - MT6630 connectivity: `mt6630_patch_e1_hdr.bin`, `e2`, `e3_0`, `e3_1`
+    + `WIFI_RAM_CODE_MT6630` (234 KB) + `WMT.cfg`/`WMT_SOC.cfg`/
+    `mt6630_ant_m1.cfg` — copied. Patch revisions e1–e3 present tells
+    us the combo chip steppings in the wild (#61 WiFi, far future).
+- **No touch firmware file** anywhere in the tree — consistent with
+  Synaptics DSX firmware residing in the touch controller itself
+  (`input.md`); nothing to copy for #45.
+- Sensor daemons in `bin/` cross-confirm kernel board sensors:
+  `akmd8963`/`akmd8975` (AKM magnetometer, matches `akm8963-new` in
+  board config), `bmm050d` (Bosch baro/compass), `ami304d` (ALS).
+  `lib/hw` is the standard MTK HAL set (`sensors.mt6795.so`,
+  `camera.mt6795.so`, `gps.mt6795.so`, `gralloc`, `hwcomposer`).
+- No `ak4375`/`synaptics` text configs in this tree (audio config XMLs
+  are in the device tree's `configs/audio/`); the AK4375 codec identity
+  already rests on the DTB child node (§7) + `input.md` I2C4 note.
