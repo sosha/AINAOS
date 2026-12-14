@@ -179,7 +179,7 @@ ifeq ($(START_MARKERS),1)
     AARCH64_FLAGS += -DSTART_MARKERS
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself faultelf coreelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
+.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself faultelf coreelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -346,6 +346,26 @@ $(RESET_ELF): $(PAYLOAD_SRCS) $(LDS) $(RESET_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DRESET_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(RESET_SYMTAB)
 
 resetself: $(RESET_ELF)
+
+# Power-key/backlight test image (#46): full payload + hal/pwrkey_hal.S
+# and hal/pwm_hal.S with -DPWRKEY_HAL_TEST (fake PMIC status and fake
+# DISP_PWM0 register file). Used by tests/unit/test_pwrkey.sh to drive
+# the shell `pwrkey` command without a PMIC or panel.
+PWR_ELF     := $(BUILD)/ainaos.$(PLATFORM).pwrself.elf
+PWR_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).pwrself.nosym.elf
+PWR_SYMTAB := $(BUILD)/symtab.$(PLATFORM).pwrself.S
+
+$(PWR_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DPWRKEY_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(PWR_SYMTAB): $(PWR_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(PWR_NOSYM) --out $@
+
+$(PWR_ELF): $(PAYLOAD_SRCS) $(LDS) $(PWR_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DPWRKEY_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(PWR_SYMTAB)
+
+pwrself: $(PWR_ELF)
 
 # Unknown/spurious IRQ self-test image (issue #22).
 $(IRQ_NOSYM): $(PAYLOAD_SRCS) $(LDS)

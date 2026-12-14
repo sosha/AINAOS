@@ -952,6 +952,7 @@ pwrap_wait_idle:
     ret
 
 // pwrap_read16(x0=pmic byte adr) -> x0 = data or -1.
+.global pwrap_read16
 pwrap_read16:
     stp x29, x30, [sp, #-16]!
     stp x19, x20, [sp, #-16]!
@@ -997,6 +998,7 @@ pr_fail:
     ret
 
 // pwrap_write16(x0=adr, x1=data) -> x0 = 0 ok, -1 timeout.
+.global pwrap_write16
 pwrap_write16:
     stp x29, x30, [sp, #-16]!
     stp x19, x20, [sp, #-16]!
