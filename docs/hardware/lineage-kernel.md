@@ -494,3 +494,13 @@ pristine ZIP left in Downloads.
 - No `ak4375`/`synaptics` text configs in this tree (audio config XMLs
   are in the device tree's `configs/audio/`); the AK4375 codec identity
   already rests on the DTB child node (§7) + `input.md` I2C4 note.
+
+## 9. Factory init scripts (2026-12-14)
+
+`factory_init.project.rc` (device-pulled, 86 lines) + the Lineage
+`init.project.rc` variant + a sweep of the 1359-line `init.mt6795.rc` are
+documented exhaustively in **`docs/hardware/factory-init.md`**: MT6630
+connectivity over UART2/STP (char majors, launcher mode), six camera-AF
+candidates, `/dev/fpc1020`, DRV2605 vibrator, `tpd_setting` touch params,
+charger-mode MD32 boot, and the full service/node inventory. The device
+variant is preserved at `reference/lineage-device-tree/factory_init.project.rc`.
