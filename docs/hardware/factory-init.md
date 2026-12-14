@@ -180,3 +180,19 @@ Unique to this file:
 
 Verdict: keep for the factory-trigger/`mmc_ffu`/`f_acm` facts; the
 hardware inventory proper remains §1–§6 above.
+
+Full-tail additions (lines 121–483 swept 2026-12-14): charger-mode
+`sys.boot_from_charger_mode` trigger, `vold.decrypt` chain,
+`ro.debuggable=1` console service, and the USB config triggers:
+
+- `ro.boot.usbconfig=0`: gadget VID **0x271D** (Gionee), PID 0x0005,
+  functions `mass_storage,adb,acm`, `f_acm/instances=1`, then `adbd`.
+- `ro.boot.usbconfig=1`: **ACM-only**: VID **0x0E8D** (MediaTek),
+  PID 0x2007, functions `acm`, `bDeviceClass=02` (CDC). Stock precedent
+  for #58: factory firmware boots as a pure CDC-ACM serial device with
+  MTK's VID/PID (AINAOS currently uses pid.codes 1209:0001).
+- `exec /system/etc/partition_permission.sh` (line 216, script not in
+  tree); `write /sys/class/misc/md32/md32_boot` also present here
+  (charger-mode MD32 boot, cf. §4). Everything else in the tail is
+  generic AOSP (decrypt/powerctl/scheduler tunables) — no further
+  hardware content.

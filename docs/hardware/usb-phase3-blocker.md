@@ -34,9 +34,9 @@ validated, but nothing enumerates).
    and the `SET_LINE_CODING` / `GET_LINE_CODING` state.
 2. **MUSB CSR/FIFO programming and the endpoint interrupt handler** —
    program the CSR/FIFO window for endpoints 0x81/0x02/0x82 and handle
-   endpoint interrupts (GIC SPI 154 per the stock DTB routes — **disputed**:
-   kernel DTS and the shipped appended DTB both say SPI 73; see
-   `lineage-kernel.md` §7).
+   endpoint interrupts (GIC SPI 73 — confirmed in kernel DTS and three
+   shipped DTBs incl. stock `boot.img`, 2026-12-14; see
+   `lineage-kernel.md` §11).
 3. **USB PHY clock/reset unlock in PERICFG** (`0x10003000` region per DTB;
    USB0 clock-gate bit recovered from mt_clkmgr.c — see usb-scoping.md Phase 1).
    The register offsets in `docs/hardware/usb-scoping.md` section 1 are
@@ -69,9 +69,11 @@ now substantially **unblocked on paper** (still silicon-unconfirmed):
   force-suspend (`0x6A/0x04`) + 800 µs; force device mode
   (`0x6C` CLR 0x10/SET 0x2E, `0x6D=0x3E`). HS slew-rate calibration and
   BC1.2 detect sequences are in the same file.
-- **IRQ discrepancy stands:** this tree's DTS + ISR use **SPI 73** for
-  USB0; the stock-DTB-derived SPI 154 above is unresolved — verify on
-  device (#137). IDDIG is external EINT 63, level-low, 64-unit debounce.
+- **IRQ resolved:** SPI **73** everywhere (this tree's DTS + ISR, the
+  Lineage/TWRP shipped DTBs, and the stock `boot.img` DTB extracted
+  2026-12-14 — all byte-identical, see `lineage-kernel.md` §11). The old
+  SPI 154 claim is retracted. IDDIG is external EINT 63, level-low,
+  64-unit debounce.
 - **Context:** this tree's defconfig compiles MUSB **out** and uses
   MU3D/USB3 (`0x11270000`) instead — the in-tree reference gadget path
   is MU3D. Our descriptor blob targets the MUSB HDRC block, so the EP0/

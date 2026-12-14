@@ -31,8 +31,12 @@ MT6795 includes two distinct USB controller architectures in its memory map:
    - Requires powering up the USB PHY via the INFRACFG / PERICFG clock manager (`TOP_CKGEN` or `INFRA_TOPAXI_PROTECT`).
    - `USB0` expects a 26 MHz crystal clock (`f_f26m_ck`) and PLL stabilization before endpoint registers respond.
 2. **Interrupts:**
-   - Stock DTB routes USB interrupts to GIC SPI `154` (`usb0_interrupt` or MUSB combined IRQ). (**Disputed:** kernel DTS and the shipped appended DTB both use SPI 73 — see `lineage-kernel.md` §7; re-verify on device.)
-   - In AINAOS, initial bring-up can use a polled driver (`usb_poll` / status polling) before wiring GIC SPI 154, matching the UART bring-up pattern.
+   - USB0 interrupt is GIC SPI **73** (`interrupts = <0 73 0x8>`) — confirmed
+     in the kernel DTS, the Lineage/TWRP shipped DTBs, and the stock
+     `boot.img` DTB extracted 2026-12-14 (all three byte-identical DTB,
+     md5 `f4d5136b…`; see `lineage-kernel.md` §11). An earlier SPI 154
+     stock-DTB claim had no supporting artifact and is retracted.
+   - In AINAOS, initial bring-up can use a polled driver (`usb_poll` / status polling) before wiring GIC SPI 73, matching the UART bring-up pattern.
 
 ---
 

@@ -519,3 +519,25 @@ The sibling `synaptics/` driver dir was copied from the kernel ZIP into
 (260 KB incl. `tpd_custom_synaptics.h` with `TPD_I2C_ADDR 0x20`);
 `gn_s3718` itself is not in that ZIP. `twrp-3.2.1-0-twrp.img` uses a
 different layout (ramdisk-first) and was not mined.
+
+## 11. Stock DTB extraction — USB IRQ resolved (2026-12-14)
+
+Extracted the appended DTB from the Blu Pure XL stock ROM `boot.img`
+(`STUFF/ROMS/Blu_Pure_XL_Stock_Rom.zip`; `STUFF/ROMS/stock-boot-extracted.img`
+is the identical file, md5 `114681a2…`). Header: pagesize 2048,
+kernel_addr `0x40080000`, ramdisk_addr `0x44000000`, kernel_size
+6462881. FDT at offset 6437000, 27929 bytes, md5 `f4d5136b…` —
+**byte-identical to the Lineage prebuilt DTB** in
+`reference/lineage-device-tree/appended.dtb` (and to the TWRP 3.1.0
+DTB): the same gionee6795_lwt_l1 build ships in all three images, so
+this confirms the family DTB rather than a PureXL-unique one. Contents
+match §2/§7 (memory `0x1E800000`, chosen ttyMT0 bootargs, EINTC
+children, I2C4+AK4375).
+
+**USB0 IRQ verdict: SPI 73** (`interrupts = <0 0x49 0x08>`) in kernel
+DTS + Lineage DTB + TWRP DTB + stock DTB. The SPI 154 figure formerly
+in `usb-scoping.md` has no supporting artifact in any tree we hold and
+is retracted there and in `usb-phase3-blocker.md`. Residual risk is
+only that a retail PureXL unit ships a different DTB revision —
+final check is one `cat /proc/device-tree` (or `/proc/interrupts`)
+look on device (#137), but 73 is the number to wire.
