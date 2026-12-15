@@ -17,6 +17,15 @@ fail=0
 count=0
 while read -r h s f _; do
     case "$h" in ''|'#'*) continue ;; esac
+    # Tolerate CRLF manifests (Windows-created backups mix CRLF/LF —
+    # the 2026-11-30 MANIFEST.sha256 does); \r is not IFS whitespace,
+    # so it would otherwise stick to the last field of each line.
+    s="${s%$'\r'}"; f="${f%$'\r'}"
+    if [ -z "${f:-}" ]; then
+        # Legacy 2-field manifest ("hash  file", e.g. MANIFEST.sha256
+        # from the 2026-11-30 capture): no recorded size to check.
+        f="$s"; s=""
+    fi
     count=$((count + 1))
     path="$dir/$f"
     if [ ! -f "$path" ]; then
@@ -24,7 +33,7 @@ while read -r h s f _; do
     fi
     act_s=$(wc -c < "$path" | tr -d ' ')
     act_h=$(sha256sum "$path" | cut -d' ' -f1)
-    if [ "$act_s" != "$s" ]; then
+    if [ -n "$s" ] && [ "$act_s" != "$s" ]; then
         echo "SIZE-DIFF $f (manifest $s, actual $act_s)"; fail=1; continue
     fi
     if [ "$act_h" != "$h" ]; then

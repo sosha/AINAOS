@@ -1088,3 +1088,15 @@ SMC@EL3), phase-B CPU_ONs only still-off cores. test_smp.sh PASS
 all cases incl. new single-banner assert; shell/stage2/fault
 regressions PASS. MT6795 image 9eb9b20b... supersedes 92b59c6e...
 (also protects kernshell builds if LK ever releases all cores).
+
+**#109 backup tooling hardening (host, 2026-12-15):** backup.sh now
+size-checks every capture against the device (wc -c) so a truncated
+USB read aborts instead of entering the manifest, gzip-checks the
+nvram tarball, and drops stale captures on --force. verify_backup.sh
+accepts the legacy 2-field manifest format and tolerates CRLF/mixed
+endings (the golden MANIFEST.sha256 has both). restore.sh refuses
+ambiguous multi-device fastboot. test_backup109.sh: 32 checks PASS
+incl. truncation rejection, same-size HASH-DIFF, corrupt-restore
+refusal, default-set completeness. Golden backups/stock-20261130
+re-verified host-side today: 30/30 files OK. Still pending hardware
+session: live backup.sh run + fastboot boot round-trip (#137).

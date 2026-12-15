@@ -11,10 +11,14 @@
 # Usage:
 #   tools/backup.sh [--out DIR] [--partitions a,b,c] [--force]
 #
-# Defaults: --out backups/stock-YYYYMMDD, all 16 GPT partitions + nvram tar.
+# Defaults: --out backups/stock-YYYYMMDD, all 16 GPT partitions +
+# boot0/boot1 + pgpt/sgpt + nvram tar. Every capture is size-checked
+# against the device (`wc -c` on the source) so a truncated USB read
+# aborts instead of silently recording a short file in the manifest.
 # Requires: adb in PATH (override with $ADB), device rooted (Magisk),
 #           sha256sum. Aborts if the output dir exists and is non-empty
-#           unless --force is given.
+#           unless --force is given (which first drops stale captures
+#           from a previous backup in the same dir).
 set -eu
 export LC_ALL=C
 
@@ -57,6 +61,12 @@ case "$uid" in
 esac
 
 mkdir -p "$out"
+if [ "$force" -eq 1 ] && [ -f "$out/manifest.txt" ]; then
+    # Overwriting a previous backup in this dir: drop stale captures so
+    # files outside the new partition set cannot linger (verify only
+    # warns about them as UNLISTED, and restore must never guess).
+    rm -f "$out"/*.img "$out"/*.tar.gz
+fi
 manifest="$out/manifest.txt"
 {
     echo "# AINAOS stock backup manifest (#109)"
@@ -90,18 +100,42 @@ capture_part() { # capture_part <part> <outfile>
     esac
 }
 
+device_size() { # device_size <part> -> source size in bytes
+    # pgpt/sgpt sizes are exact by construction (our dd counts);
+    # everything else is measured on the device so a short USB
+    # capture is caught by comparison, not by faith in adb's exit code.
+    case "$1" in
+        pgpt)  echo 17408 ;;  # bs=512 count=34
+        sgpt)  echo 16896 ;;  # bs=512 count=33
+        boot0) "$ADB" shell su -c "wc -c < /dev/block/mmcblk0boot0" 2>/dev/null ;;
+        boot1) "$ADB" shell su -c "wc -c < /dev/block/mmcblk0boot1" 2>/dev/null ;;
+        *)     "$ADB" shell su -c "wc -c < /dev/block/by-name/$1" 2>/dev/null ;;
+    esac
+}
+
 echo "backup.sh: capturing to $out"
 for p in $parts; do
     # Reject anything that is not a plain partition name.
     case "$p" in *[!A-Za-z0-9_-]*|'') echo "backup.sh: bad partition name: $p" >&2; exit 1 ;; esac
     echo "  $p ..."
-    capture_part "$p" "$out/$p.img"
+    capture_part "$p" "$out/$p.img" \
+        || { echo "backup.sh: capture failed for $p (adb error)" >&2; exit 1; }
+    want=$(device_size "$p" | tr -d ' \r' || true)
+    case "$want" in
+        *[!0-9]*|'') echo "backup.sh: could not measure device size for $p ('$want')" >&2; exit 1 ;;
+    esac
+    got=$(wc -c < "$out/$p.img" | tr -d ' ')
+    [ "$got" = "$want" ] \
+        || { echo "backup.sh: TRUNCATED capture for $p (device $want bytes, got $got)" >&2; exit 1; }
     record "$out/$p.img"
 done
 
 if printf '%s' "$parts" | grep -qw nvram; then
     echo "  data-nvram ..."
-    "$ADB" exec-out su -c "tar czf - /data/nvram" > "$out/data-nvram.tar.gz"
+    "$ADB" exec-out su -c "tar czf - /data/nvram" > "$out/data-nvram.tar.gz" \
+        || { echo "backup.sh: capture failed for data-nvram (adb error)" >&2; exit 1; }
+    gzip -t "$out/data-nvram.tar.gz" 2>/dev/null \
+        || { echo "backup.sh: data-nvram.tar.gz failed gzip integrity check" >&2; exit 1; }
     record "$out/data-nvram.tar.gz"
 fi
 
