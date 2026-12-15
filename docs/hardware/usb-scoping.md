@@ -156,6 +156,22 @@ Done (validated against a fake MUSB HDRC regfile on QEMU):
   MT6795-only by construction (excluded from QEMU builds, and the
   body is `PLATFORM_MT6795`-guarded); compile-verified via the
   mt6795 kernshell build.
+- CDC-ACM data plane + shell bridge (`hal/usb_cdc.S`):
+  `usb_cdc_service()` pumps EP0 (INDEX re-selected to 0 each call),
+  then — only after SET_CONFIGURATION (`g_usb_ep0_config != 0`) —
+  moves EP2 bulk OUT bytes into the shell UART RX ring
+  (`uart_rx_push`) and drains a 2048-byte TX ring (teed from
+  `uart_putc` when enabled) to EP3 in ≤64 B packets. RX/TX are
+  pre-checked against RXCSR/TXCSR readiness so the pump never burns
+  the ~10 ms endpoint poll timeouts per idle iteration; TX ring
+  tail advances only on successful send. INTRUSB RESET/DISCONNECT
+  (bits per stock `musb_regs.h`) deconfigure EP0 and flush the ring;
+  RESET also reprograms the bulk endpoints, so host re-enumeration
+  after replug needs no reboot. `SET_CONTROL_LINE_STATE`/
+  `SEND_BREAK` are accepted as no-data CDC requests. The pump runs
+  from the `shell_readline` idle loop and is a no-op until
+  `usb_cdc_init()` (called at the end of `usb_boot_init`). Validated
+  by `cdc-tx`/`cdc-rx`/`cdc-reset` cases in `test_usb_ep0.sh`.
 
 Not done (needs the device or a register map we do not hold):
 
@@ -176,10 +192,13 @@ Not done (needs the device or a register map we do not hold):
   grounded DMA engine).
 
 Until silicon confirmation exists, the descriptor blob plus EP0,
-bulk endpoints, IRQ handler, PHY unlock/slew, BC1.2, and HSDMA
-still cannot enumerate on hardware: everything is validated
-against fakes, but nothing enumerates yet. See
-`usb-phase3-blocker.md` for the Phase 3 status.
+bulk endpoints, IRQ handler, PHY unlock/slew, BC1.2, HSDMA, and
+the CDC shell bridge still cannot enumerate on hardware:
+everything is validated against fakes, but enumeration on silicon
+is unconfirmed. Next hardware session: flash, plug USB, expect a
+`/dev/ttyACM*` on the host and a working `AINAOS>` prompt over it,
+plus replug-without-reboot. See `usb-phase3-blocker.md` for the
+Phase 3 status.
 
 ---
 

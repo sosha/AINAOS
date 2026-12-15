@@ -41,6 +41,7 @@
 
 .section .bss
 .balign 8
+.global g_usb_ep0_config               // read by hal/usb_cdc.S bulk gate
 g_usb_ep0_config:   .skip 8            // active configuration value
 g_usb_ep0_linecode: .skip 8            // 7-byte CDC line coding state
 #ifdef USB_EP0_TEST
@@ -811,6 +812,10 @@ ep0_setup_done:
     b.eq ep0_get_linecoding
     cmp w22, #0x20
     b.eq ep0_set_linecoding
+    cmp w22, #0x22                     // SET_CONTROL_LINE_STATE (DTR/RTS)
+    b.eq ep0_no_data_ok
+    cmp w22, #0x23                     // SEND_BREAK
+    b.eq ep0_no_data_ok
     b ep0_stall
 
 ep0_get_desc:

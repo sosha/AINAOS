@@ -351,6 +351,8 @@ tp_idle_done:                           // fall through to the wfi wait below
     bl win_poll                         // reap an exited windowed app (#56)
     bl task_yield                       // let EL0 tasks run while idle; falls
                                         // back to the idle task's wfi if none ready
+    bl usb_cdc_service                  // #58: EP0 pump + CDC<->shell bridge
+                                        // (no-op until usb_boot_init enables it)
 #if defined(UART_MT6795) || defined(PWRKEY_HAL_TEST)
     bl pmic_pwrkey_poll_service          // #46/#47: blank toggle + long-press
 #endif
@@ -2046,6 +2048,8 @@ do_usbtest:
     bl usb_bc12_selftest
     cbnz x0, usbtest_fail
     bl usb_dma_selftest
+    cbnz x0, usbtest_fail
+    bl usb_cdc_selftest
     cbnz x0, usbtest_fail
     adr x0, msg_usbtest_pass
     bl uart_puts

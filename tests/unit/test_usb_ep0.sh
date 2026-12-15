@@ -73,7 +73,7 @@ exec 4>&- 2>/dev/null || true
 kill "$qpid" 2>/dev/null || true
 wait "$qpid" 2>/dev/null || true
 
-for c in getdesc-device getdesc-config set-address unknown-stall get-line-coding bulk-init bulk-in bulk-out int-in irq-handler phy-clock phy-reset phy-poweron hs-slew bc12-sdp bc12-dcp bc12-cdp bc12-apple bc12-nonstd dma-tx dma-rx dma-abort; do
+for c in getdesc-device getdesc-config set-address unknown-stall get-line-coding bulk-init bulk-in bulk-out int-in irq-handler phy-clock phy-reset phy-poweron hs-slew bc12-sdp bc12-dcp bc12-cdp bc12-apple bc12-nonstd dma-tx dma-rx dma-abort cdc-tx cdc-rx cdc-reset; do
     grep -qF "usbtest: $c ... ok" "$log" \
         && ok "case $c" || bad "case $c missing/failing"
 done

@@ -1059,3 +1059,13 @@ existing `test_battery.sh` still PASS. Remaining: silicon
 comparison vs stock percentage at next TWRP session.
 
 
+
+**#58 CDC-ACM shell bridge (host, 2026-12-15):** `hal/usb_cdc.S`
+pumps EP0 from the readline idle loop and bridges EP2/EP3 bulk to
+the shell rings (RX via `uart_rx_push`, TX teed from `uart_putc`,
+2048 B ring, SET_CONFIGURATION gate, RESET/DISCONNECT flush +
+endpoint reprogram). `test_usb_ep0.sh` PASS incl. new `cdc-tx`,
+`cdc-rx`, `cdc-reset`; `test_uart.sh`/`test_shell.sh` still PASS.
+MT6795 test image `3766b039...` (249,856 B) supersedes `ce467a98...`
+for the next flash; remaining #58 acceptance (host sees ttyACM,
+shell over USB, replug without reboot) needs that hardware session.
