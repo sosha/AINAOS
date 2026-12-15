@@ -35,8 +35,9 @@
 .balign 8
 #ifdef USB_EP0_TEST
 g_fake_pericfg:  .skip 32               // 8 words at PERICFG+0x00..
-g_fake_phy:      .skip 256              // PHY byte window
+g_fake_phy:      .skip 2048             // PHY byte window (+0x700 fmeter)
 g_fake_l1intm:   .skip 8
+g_fake_infracfg: .skip 32               // 8 words at INFRACFG+0x00..
 #endif
 
 .section .text
@@ -73,6 +74,7 @@ usb_peri_wr32:
 #endif
 
 // uphy_rd8(x0 = off) -> x0 = byte at PHY+off. Leaf.
+.global uphy_rd8
 .type uphy_rd8, @function
 uphy_rd8:
 #ifdef USB_EP0_TEST
@@ -88,6 +90,7 @@ uphy_rd8:
 #endif
 
 // uphy_wr8(x0 = off, x1 = val). Leaf.
+.global uphy_wr8
 .type uphy_wr8, @function
 uphy_wr8:
 #ifdef USB_EP0_TEST
@@ -102,7 +105,24 @@ uphy_wr8:
     ret
 #endif
 
+// uphy_rd32(x0 = off) -> x0 = LE word at PHY+off. Leaf.
+.global uphy_rd32
+.type uphy_rd32, @function
+uphy_rd32:
+#ifdef USB_EP0_TEST
+    adrp x9, g_fake_phy
+    add x9, x9, :lo12:g_fake_phy
+    ldr w0, [x9, x0]
+    ret
+#else
+    movz x9, #PHY_BASE & 0xFFFF
+    movk x9, #(PHY_BASE >> 16) & 0xFFFF, lsl #16
+    ldr w0, [x9, x0]
+    ret
+#endif
+
 // uphy_clr8(x0 = off, x1 = mask) — PHY[off] &= ~mask. Leaf-ish.
+.global uphy_clr8
 .type uphy_clr8, @function
 uphy_clr8:
     stp x29, x30, [sp, #-16]!
@@ -120,6 +140,7 @@ uphy_clr8:
     ret
 
 // uphy_set8(x0 = off, x1 = mask) — PHY[off] |= mask. Leaf-ish.
+.global uphy_set8
 .type uphy_set8, @function
 uphy_set8:
     stp x29, x30, [sp, #-16]!
@@ -162,6 +183,63 @@ usb_clock_on:
     mov x0, #PERI_PDN0_CLR
     mov x1, #(1 << 10)
     b usb_peri_wr32
+
+// usb_clock_off() — re-gate the PERI USB0 clock (write bit10 to
+// PERI_PDN0_SET at PERICFG+0x08). Counterpart of the kernel's
+// usb_enable_clock(false) in Charger_Detect_Release.
+.global usb_clock_off
+.type usb_clock_off, @function
+usb_clock_off:
+    mov x0, #0x08                        // PERI_PDN0_SET
+    mov x1, #(1 << 10)
+    b usb_peri_wr32
+
+// INFRACFG (0x10001000) PDN_CLR is at +0x44 (mt_clkmgr.h INFRA_PDN_CLR).
+// The kernel's usb_enable_clock() also ungates MT_CG_INFRA_USB and
+// MT_CG_INFRA_USB_MCU there, but those enum bits are absent from
+// every local source (full kernel-ZIP scan: only the 4 call sites in
+// usb20_phy.c). They are therefore sentinel-disabled (-1) below:
+// usb_infra_clock_on() is a no-op until the bits are recovered from
+// the TRM/LK — fill in the two equates and it ungates exactly like
+// enable_clock() (write 1<<bit to PDN_CLR). No values are invented.
+.equ INFRACFG_BASE,   0x10001000
+.equ INFRA_PDN_CLR_OFF, 0x44
+.equ INFRA_USB_BIT,      -1
+.equ INFRA_USB_MCU_BIT,  -1
+
+// usb_inf_wr32(x0 = off, x1 = val) — INFRACFG+off write. Leaf.
+.type usb_inf_wr32, @function
+usb_inf_wr32:
+#ifdef USB_EP0_TEST
+    adrp x9, g_fake_infracfg
+    add x9, x9, :lo12:g_fake_infracfg
+    str w1, [x9, x0]
+    ret
+#else
+    movz x9, #INFRACFG_BASE & 0xFFFF
+    movk x9, #(INFRACFG_BASE >> 16) & 0xFFFF, lsl #16
+    str w1, [x9, x0]
+    ret
+#endif
+
+// usb_infra_clock_on() — ungate INFRACFG USB clocks (see sentinel
+// note above; no-op while INFRA_USB_BIT/INFRA_USB_MCU_BIT are -1).
+.global usb_infra_clock_on
+.type usb_infra_clock_on, @function
+usb_infra_clock_on:
+.if INFRA_USB_BIT >= 0
+    mov x0, #INFRA_PDN_CLR_OFF
+    mov x1, #1
+    lsl x1, x1, #INFRA_USB_BIT
+    bl usb_inf_wr32
+.endif
+.if INFRA_USB_MCU_BIT >= 0
+    mov x0, #INFRA_PDN_CLR_OFF
+    mov x1, #1
+    lsl x1, x1, #INFRA_USB_MCU_BIT
+    bl usb_inf_wr32
+.endif
+    ret
 
 // usb_reset_pulse() — PERICFG bit29 set, 10 ms, clear.
 .global usb_reset_pulse
@@ -237,6 +315,80 @@ usb_phy_poweron_seq:
     ldp x29, x30, [sp], #16
     ret
 
+// usb_hs_slew_cal() — HS slew-rate calibration, verbatim from
+// usb20_phy.c hs_slew_rate_cal() (called there from the recover
+// path; usb_boot_init calls it once at first bring-up). Frequency
+// meter regs are at PHY window +0x700 (macro offsets 0xf00-0x800+X).
+// Poll bound replaces the kernel's 3*HZ jiffies timeout: 30000 x
+// udelay(100); on timeout (or FM_OUT==0) the kernel default 0x4 is
+// programmed, exactly like the BSP.
+.global usb_hs_slew_cal
+.type usb_hs_slew_cal, @function
+usb_hs_slew_cal:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x0, #0x15
+    mov x1, #0x80
+    bl uphy_wr8
+    mov x0, #1
+    bl udelay
+    mov x0, #0x711
+    mov x1, #0x01
+    bl uphy_wr8
+    mov x0, #0x701
+    mov x1, #0x04
+    bl uphy_wr8
+    mov x0, #0x703
+    mov x1, #0x01
+    bl uphy_set8
+    mov x19, #30000
+hs_poll:
+    mov x0, #0x710
+    bl uphy_rd8
+    tst x0, #0x01
+    b.ne hs_valid
+    mov x0, #100
+    bl udelay
+    subs x19, x19, #1
+    b.ne hs_poll
+    mov x20, #4
+    b hs_program
+hs_valid:
+    mov x0, #0x70C
+    bl uphy_rd32
+    cbz x0, hs_timeout_val
+    movz x9, #0x0015, lsl #16            // 1024*48*28 = 1376256
+    udiv x10, x9, x0                     // x = 1376256 / FM_OUT
+    movz x11, #1000
+    udiv x20, x10, x11                   // value = x / 1000
+    msub x9, x20, x11, x10               // rem = x - value*1000
+    movz x11, #100
+    udiv x9, x9, x11
+    cmp x9, #5
+    b.lo hs_program                      // (x - value*1000)/100 >= 5?
+    add x20, x20, #1
+    b hs_program
+hs_timeout_val:
+    mov x20, #4
+hs_program:
+    mov x0, #0x703
+    mov x1, #0x01
+    bl uphy_clr8
+    mov x0, #0x711
+    mov x1, #0x01
+    bl uphy_clr8
+    mov x0, #0x15
+    mov x1, x20
+    lsl x1, x1, #4
+    bl uphy_wr8
+    mov x0, #0x15
+    mov x1, #0x80
+    bl uphy_clr8
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
 // usb_phy_init() — full unlock: clock ungate, IP reset pulse, PHY
 // power-on, then L1INTM/INTRTXE/INTRUSBE per musb_otg_reset_usb.
 .global usb_phy_init
@@ -257,6 +409,33 @@ usb_phy_init:
     mov x1, #0xF7
     bl usb_wr8
     ldp x29, x30, [sp], #16
+    ret
+
+// usb_boot_init() — one-shot USB device bring-up, MT6795 only
+// (called from platform/mt6795/platform_init.S after MMU/GIC are
+// up; never compiled into the QEMU image body). Order matters:
+// usb_ep0_init plain-stores INTRTXE=1/INTRUSBE=0x34, so it runs
+// before usb_endpoints_init (whose RMWs preserve bit0), and the
+// kernel INTRUSBE=0xF7 mask is restored last.
+.global usb_boot_init
+.type usb_boot_init, @function
+usb_boot_init:
+#ifdef PLATFORM_MT6795
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl usb_clock_on
+    bl usb_infra_clock_on
+    bl usb_reset_pulse
+    bl usb_phy_poweron_seq
+    bl usb_hs_slew_cal
+    bl usb_ep0_init
+    bl usb_endpoints_init
+    mov x0, #0x0B                        // INTRUSBE (restore kernel mask)
+    mov x1, #0xF7
+    bl usb_wr8
+    bl usb_irq_init
+    ldp x29, x30, [sp], #16
+#endif
     ret
 
 #ifdef USB_EP0_TEST
@@ -345,6 +524,49 @@ up_preset_done:
     adr x0, msg_up_ok
     bl uart_puts
 
+    // Case 4: HS slew calibration.
+    // Valid path: FM_OUT=1000 -> x=1376256/1000=1376, value=1
+    // (rem 376 -> 376/100=3 <5, no round-up) -> reg 0x15 = 0x10.
+    adr x0, msg_up4
+    bl uart_puts
+    mov x0, #0x710
+    mov x1, #1
+    bl uphy_wr8
+    mov x0, #0x70C
+    mov x1, #0xE8
+    bl uphy_wr8
+    mov x0, #0x70D
+    mov x1, #0x03
+    bl uphy_wr8
+    mov x0, #0x70E
+    mov x1, #0
+    bl uphy_wr8
+    mov x0, #0x70F
+    mov x1, #0
+    bl uphy_wr8
+    mov x0, #0x15
+    mov x1, #0
+    bl uphy_wr8
+    bl usb_hs_slew_cal
+    mov x0, #0x15
+    bl uphy_rd8
+    cmp x0, #0x10
+    b.ne up_fail
+    // Timeout path: valid bit never sets -> default value 4 (0x40).
+    mov x0, #0x710
+    mov x1, #0
+    bl uphy_wr8
+    mov x0, #0x15
+    mov x1, #0
+    bl uphy_wr8
+    bl usb_hs_slew_cal
+    mov x0, #0x15
+    bl uphy_rd8
+    cmp x0, #0x40
+    b.ne up_fail
+    adr x0, msg_up_ok
+    bl uart_puts
+
     mov x0, #0
     b up_ret
 up_fail:
@@ -361,5 +583,6 @@ up_ret:
 msg_up1: .asciz "usbtest: phy-clock ..."
 msg_up2: .asciz "usbtest: phy-reset ..."
 msg_up3: .asciz "usbtest: phy-poweron ..."
+msg_up4: .asciz "usbtest: hs-slew ..."
 msg_up_ok:   .asciz " ok\r\n"
 msg_up_fail: .asciz " FAIL\r\n"

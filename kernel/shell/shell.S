@@ -1939,6 +1939,10 @@ do_usbtest:
     cbnz x0, usbtest_fail
     bl usb_phy_selftest
     cbnz x0, usbtest_fail
+    bl usb_bc12_selftest
+    cbnz x0, usbtest_fail
+    bl usb_dma_selftest
+    cbnz x0, usbtest_fail
     adr x0, msg_usbtest_pass
     bl uart_puts
     b exec_done

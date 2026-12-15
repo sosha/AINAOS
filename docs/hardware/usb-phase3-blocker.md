@@ -1,16 +1,20 @@
 # USB Phase 3 Blocker Report (#58)
 
 Status: EP0 engine, bulk/interrupt endpoints, SPI 73 IRQ handler,
-and PERICFG/PHY unlock implemented and QEMU-validated against fake
-regfiles (`hal/usb_ep0.S`, `hal/usb_endpoints.S`, `hal/usb_phy.S`,
-`tests/unit/test_usb_ep0.sh` — 13 cases). Remaining: INFRACFG
-`MT_CG_INFRA_USB(_MCU)` clock bits (absent from extracted headers),
-HS slew/BC1.2 sequences, boot-time bring-up wiring, and all silicon
-confirmation. The register map is kernel-sourced (see
-"Kernel-tree update" below) but silicon-unconfirmed. This report
-records what was missing for Phase 3 (device-mode CDC-ACM), what
-evidence unblocked it, and what remains. It supplements
-`docs/hardware/usb-scoping.md` (Phase 1/2 status) and does not replace it.
+PERICFG/PHY unlock + HS slew calibration, BC1.2 charger detection,
+Mentor HSDMA DMA, and MT6795 boot-time bring-up implemented and
+QEMU-validated against fake regfiles (`hal/usb_ep0.S`,
+`hal/usb_endpoints.S`, `hal/usb_phy.S`, `hal/usb_bc12.S`,
+`hal/usb_dma.S`, `tests/unit/test_usb_ep0.sh` — 23 cases).
+Remaining: INFRACFG `MT_CG_INFRA_USB(_MCU)` clock bits (absent from
+all local sources — sentinel-disabled mechanism only), the QMU/GPD
+DMA engine (base offset `MUSB_QMUBASE` defined nowhere locally),
+and all silicon confirmation. The register map is kernel-sourced
+(see "Kernel-tree update" below) but silicon-unconfirmed. This
+report records what was missing for Phase 3 (device-mode
+CDC-ACM), what evidence unblocked it, and what remains. It
+supplements `docs/hardware/usb-scoping.md` (Phase 1/2 status) and
+does not replace it.
 
 ## What is done (host-side, QEMU-representable)
 
@@ -104,13 +108,17 @@ now substantially **unblocked on paper** (still silicon-unconfirmed):
 
 The EP0 state machine (`hal/usb_ep0.S`), bulk/interrupt endpoint
 programming + PIO data plane + SPI 73 IRQ handler
-(`hal/usb_endpoints.S`), and PERICFG/PHY unlock (`hal/usb_phy.S`)
-are implemented and validated against fake register blocks on QEMU
-(13 cases in `tests/unit/test_usb_ep0.sh`). Remaining for
-enumeration: silicon confirmation of all three register paths, the
-INFRACFG `MT_CG_INFRA_USB(_MCU)` clock bits (absent from the
-extracted headers), HS slew-rate/BC1.2 sequences, and boot-time
-bring-up wiring — needing a hardware session on the BLU Pure XL
-(#137) with the confirmed offsets. Until then nothing enumerates on
-silicon, and #58 remains open with the "Not done" list in
+(`hal/usb_endpoints.S`), PERICFG/PHY unlock + HS slew calibration
+(`hal/usb_phy.S`), BC1.2 detection (`hal/usb_bc12.S`), Mentor
+HSDMA DMA (`hal/usb_dma.S`), and MT6795 boot-time bring-up
+(`usb_boot_init` from `platform_init`) are implemented and
+validated against fake register blocks on QEMU (23 cases in
+`tests/unit/test_usb_ep0.sh`). Remaining for enumeration: silicon
+confirmation of all register paths, the INFRACFG
+`MT_CG_INFRA_USB(_MCU)` bits (absent from all local sources;
+mechanism implemented with sentinel-disabled bits), and the
+QMU/GPD engine base offset (undefined locally) — needing a
+hardware session on the BLU Pure XL (#137) with the confirmed
+offsets. Until then nothing enumerates on silicon, and #58
+remains open with the "Not done" list in
 `docs/hardware/usb-scoping.md`.
