@@ -882,9 +882,9 @@ sys_poweroff:
 #else
     hvc #0
 #endif
-    bl platform_reset_fallback
+    bl platform_poweroff_fallback   // PMIC RTC BBPU pull-low (#48)
     // RESET_HAL_TEST (mock build): the fallback returned without a
-    // reset; report -EIO so init can log and keep supervising.
+    // power-off; report -EIO so init can log and keep supervising.
     mov x0, #EIO                    // PSCI refused and no fallback reset
     b sys_return
 

@@ -1020,4 +1020,13 @@ per owner request; AINAOS test image `ccf5d1c5...` (build/boot-kshell.img,
 power blank via `PWMDUTY`/`PKBLANK` logs, boot-to-touch time) when
 the phone is next in TWRP.
 
+**#48 PMIC fallbacks implemented (host, 2026-12-15):**
+`platform_poweroff_fallback` (RTC BBPU pull-low via PWRAP at 0x8000:
+unlock seq, F32KOB, BBPU=0x4309, ~1 s charger grace then TOPRGU
+reset) and a PMIC full-reset second layer in
+`platform_reset_fallback` (TOP_RST_MISC SET 0x0168/0x80C4 after
+TOPRGU). `test_reset.sh` PASS incl. the 8-write PMIC sequence.
+Device test image `1d26a94e...` (243,712 B) ready for the next
+TWRP flash alongside the outside-close fix verification.
+
 

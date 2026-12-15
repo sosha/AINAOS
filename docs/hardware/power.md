@@ -97,7 +97,13 @@ is needed. `RTC_BASE = 0x8000` is the historical define (commented out
 at `mt_rtc_hw.h:14`, no active definition in-tree), so BBPU at PWRAP
 address `0x8000` is best-available until silicon confirmation. The
 `hal/reset_hal.S` TOPRGU fallback stays primary until the PWRAP sequence
-is silicon-confirmed (#137); see `lineage-kernel.md` §4.
+is silicon-confirmed (#137); see `lineage-kernel.md` §4. Update
+(2026-12-15): both PWRAP sequences are now implemented in
+`hal/reset_hal.S` (`platform_poweroff_fallback` BBPU pull-low with
+charger-held TOPRGU reset tail; PMIC full-reset second layer in
+`platform_reset_fallback`) and QEMU-tested via `test_reset.sh` fake
+registers; on-silicon poweroff/reboot cycling is the remaining
+acceptance check.
 
 Until then the percentage curve is exercised only with injected voltages.
 

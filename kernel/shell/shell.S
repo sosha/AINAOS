@@ -1120,7 +1120,7 @@ do_poweroff:
 do_poweroff_fb:
     adr x0, msg_poweroff_fb
     bl uart_puts
-    bl platform_reset_fallback
+    bl platform_poweroff_fallback
     adr x0, msg_poweroff_fb_ret
     bl uart_puts
     b exec_done
@@ -3133,7 +3133,7 @@ msg_poweroff:
 msg_poweroff_fail:
     .asciz "poweroff: PSCI refused\r\n"
 msg_poweroff_fb:
-    .asciz "poweroff: TOPRGU reset fallback (PMIC off map unknown)\r\n"
+    .asciz "poweroff: PMIC RTC BBPU fallback\r\n"
 msg_poweroff_fb_ret:
     .asciz "poweroff: fallback returned (no reset)\r\n"
 msg_clock:        .asciz "clock "
