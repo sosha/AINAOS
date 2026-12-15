@@ -4,7 +4,7 @@
 // the blob in .memsvc.entry runs as its own EL0 task, supervised by
 // kernel/aisvc.S. Hosts (shell/GUI/LLM harness) never touch the table
 // directly — they use the kernel helpers below over the shared SHM
-// mailbox (PA 0x58400000, window VA +4 MB):
+// mailbox (PA 0x58800000, window VA +8 MB):
 //   memsvc_store(key, val) / memsvc_query(key) -> value ptr or -1
 //
 // The entry table lives INSIDE the shared SHM window (mailbox+0x1000),
@@ -21,7 +21,11 @@
 .equ SYS_SHM_MAP,    14
 .equ SYS_AI_START,   36
 
-// Mailbox offsets (within the service window at PA 0x58400000).
+// Mailbox offsets (within the service window at PA 0x58800000).
+// Region-1 layout: daemon mailbox/state header +0x0, LLM ext-weights
+// window +1MB..+8MB (7 MB cap, llm_load_path), this mailbox at +8MB.
+// (Was +4MB: inside the weights span for >3MB blobs — memsvc init
+// zeroed layer-6 weights of the large preset, #147.)
 .equ MB_MAGIC,   0x00                 // "AINM" once table initialised
 .equ MB_CMD,     0x04                 // 1=store, 2=query
 .equ MB_REQ,     0x08
@@ -35,7 +39,7 @@
 .equ ENT_VAL,    40
 .equ ENT_SIZE,   144
 .equ ENT_COUNT,  512
-.equ MB_PA,      0x58400000
+.equ MB_PA,      0x58800000
 
 .equ TCB_STATE,  140
 .equ TCB_SIZE,   688
@@ -52,15 +56,16 @@
 .global memsvc_entry
 .type memsvc_entry, @function
 memsvc_entry:
-    // Map the shared SHM window (region 1, 8 MB at 0x4030000000).
+    // Map the shared SHM window (region 1, 10 MB at 0x4030000000;
+    // mailbox sits at +8 MB, past the ext-weights span).
     mov x0, #1
-    movz x1, #0x0080, lsl #16
+    movz x1, #0x00A0, lsl #16
     mov x8, #SYS_SHM_MAP
     svc #0
     cmp x0, #0
     b.lt memsvc_exit
     mov x20, x0
-    add x20, x20, #0x400000          // mailbox VA (PA 0x58400000)
+    add x20, x20, #0x800000          // mailbox VA (PA 0x58800000)
     // Initialise the table iff the magic is absent (first boot);
     // a respawn after a crash finds the magic and keeps the table.
     ldr w9, [x20, #MB_MAGIC]
@@ -274,10 +279,10 @@ g_memsvc_announced: .skip 8
 .section .text
 .align 4
 
-// memsvc_mb_pa() -> x0 = mailbox PA (0x58400000). Leaf.
+// memsvc_mb_pa() -> x0 = mailbox PA (0x58800000). Leaf.
 .type memsvc_mb_pa, @function
 memsvc_mb_pa:
-    movz x0, #0x5840, lsl #16        // 0x58400000
+    movz x0, #0x5880, lsl #16        // 0x58800000
     ret
 
 // memsvc_launch() -> x0 = pid (1..7) or -1. Idempotent ensure:
