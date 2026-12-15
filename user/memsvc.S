@@ -9,8 +9,12 @@
 //
 // The entry table lives INSIDE the shared SHM window (mailbox+0x1000),
 // so it survives a daemon crash/respawn: launch deliberately does not
-// clear the table magic. Reboot persistence (AINA-FS backing) is a
-// follow-up in #142; in-RAM table only for now (512 entries x 144 B).
+// clear the table magic. Reboot persistence: on builds with AINA-FS
+// (MT6795 / FSRAM_SELFTEST / AFS_SELFTEST) every successful store is
+// written through to /memsvc.bin (raw table image) by the EL1 helper
+// after the ack, and loaded back once by memsvc_ensure on first use
+// after boot. Non-mounted/no-AFS builds stay SHM-only (best-effort:
+// persistence failures never fail the store).
 //
 // Crash test: storing key "CRASH" faults the EL0 task deliberately
 // (same sentinel pattern as the LLM daemon, #69); the supervisor
@@ -39,6 +43,7 @@
 .equ ENT_VAL,    40
 .equ ENT_SIZE,   144
 .equ ENT_COUNT,  512
+.equ MEM_TBL_BYTES, 73728               // ENT_COUNT * ENT_SIZE (raw table image)
 .equ MB_PA,      0x58800000
 
 .equ TCB_STATE,  140
@@ -275,6 +280,8 @@ memsvc_exit:
 .balign 8
 g_memsvc_pid:       .skip 8
 g_memsvc_announced: .skip 8
+.global g_memsvc_persist_loaded
+g_memsvc_persist_loaded: .skip 8        // 1 once the AFS load ran (or ENOENT)
 
 .section .text
 .align 4
@@ -283,6 +290,13 @@ g_memsvc_announced: .skip 8
 .type memsvc_mb_pa, @function
 memsvc_mb_pa:
     movz x0, #0x5880, lsl #16        // 0x58800000
+    ret
+
+// memsvc_table_pa() -> x0 = table PA (mailbox + MB_TABLE). Leaf.
+.type memsvc_table_pa, @function
+memsvc_table_pa:
+    movz x0, #0x5880, lsl #16        // MB_PA
+    add x0, x0, #MB_TABLE
     ret
 
 // memsvc_launch() -> x0 = pid (1..7) or -1. Idempotent ensure:
@@ -360,6 +374,112 @@ memsvc_launch_ret:
     ldp x29, x30, [sp], #16
     ret
 
+// ---------------------------------------------------------------------
+// AINA-FS persistence (#142): write-through /memsvc.bin (raw table).
+// Active only on builds that link ainafs.S; every failure is ignored
+// (the SHM table remains authoritative for the running session).
+// Both routines preserve x19-x24 for their EL1 callers.
+// ---------------------------------------------------------------------
+.type memsvc_persist_save, @function
+memsvc_persist_save:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+#if defined(PLATFORM_MT6795) || defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+    adrp x9, g_fs_mounted                  // FS mounted?
+    add x9, x9, :lo12:g_fs_mounted
+    ldr x9, [x9]
+    cbz x9, ms_save_done
+    adrp x19, g_fs_root_inode              // root dir inode
+    add x19, x19, :lo12:g_fs_root_inode
+    ldr x19, [x19]
+    mov x0, x19
+    adr x1, msg_memsvc_bin
+    mov x2, #10                            // "memsvc.bin"
+    bl afs_lookup
+    cmp x0, #0
+    b.ge ms_save_have
+    mov x0, x19                            // create(root, name, len, mode)
+    adr x1, msg_memsvc_bin
+    mov x2, #10
+    movz x3, #0x81a4                       // IFREG | 0644
+    bl afs_create
+    cmp x0, #0
+    b.lt ms_save_done
+ms_save_have:
+    mov x20, x0                            // inode
+    bl memsvc_table_pa
+    mov x2, x0                             // buffer = table PA
+    mov x0, x20
+    mov x1, xzr                            // offset 0
+    movz x3, #1, lsl #16
+    add x3, x3, #0x2000                // MEM_TBL_BYTES (73728)
+    bl afs_write_file                      // result ignored (best-effort)
+#endif
+ms_save_done:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+.type memsvc_persist_load, @function
+memsvc_persist_load:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+#if defined(PLATFORM_MT6795) || defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+    adrp x9, g_memsvc_persist_loaded       // already loaded this boot?
+    add x9, x9, :lo12:g_memsvc_persist_loaded
+    ldr x9, [x9]
+    cbnz x9, ms_load_done
+    adrp x9, g_fs_mounted                  // mounted yet? if not, retry
+    add x9, x9, :lo12:g_fs_mounted         // on a later ensure (flag
+    ldr x9, [x9]                           // stays clear)
+    cbz x9, ms_load_done
+    adrp x9, g_memsvc_persist_loaded       // mark attempted (load or
+    add x9, x9, :lo12:g_memsvc_persist_loaded
+    mov x10, #1
+    str x10, [x9]
+    adrp x19, g_fs_root_inode
+    add x19, x19, :lo12:g_fs_root_inode
+    ldr x19, [x19]
+    mov x0, x19
+    adr x1, msg_memsvc_bin
+    mov x2, #10
+    bl afs_lookup
+    cmp x0, #0
+    b.lt ms_load_done                      // no save file: fresh table
+    mov x20, x0                            // inode
+    bl memsvc_table_pa
+    mov x2, x0                             // buffer = table PA
+    mov x0, x20
+    mov x1, xzr
+    movz x3, #1, lsl #16
+    add x3, x3, #0x2000                // MEM_TBL_BYTES (73728)
+    bl afs_read_file
+    cmp x0, #0
+    b.lt ms_load_done                      // read error: keep table
+    cmp x0, #MEM_TBL_BYTES
+    b.eq ms_load_done
+    mov x21, x0                            // short read: zero the tail
+    bl memsvc_table_pa                     // (partial/garbled file)
+    mov x9, x0
+    add x10, x9, #MEM_TBL_BYTES
+    add x9, x9, x21
+ms_load_zero:
+    cmp x9, x10
+    b.hs ms_load_done
+    strb wzr, [x9], #1
+    b ms_load_zero
+#endif
+ms_load_done:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
 // memsvc_ensure() -> x0 = pid or -1. Launch + wait for the mailbox
 // magic (published by the EL0 entry on first boot; preserved across
 // respawns, so this also succeeds instantly after a crash relaunch).
@@ -389,7 +509,8 @@ memsvc_ensure:
     b.ne 1b
     b memsvc_ensure_fail
 memsvc_ensure_ok:
-    mov x0, x19
+    bl memsvc_persist_load             // once per boot (#142); no-op
+    mov x0, x19                        // when AFS is absent/unmounted
     b memsvc_ensure_ret
 memsvc_ensure_fail:
     mov x0, #-1
@@ -511,6 +632,12 @@ memsvc_wait_ack:
     b memsvc_xfer_fail
 memsvc_got_ack:
     ldr w0, [x23, #MB_STATUS]
+    cbnz w0, memsvc_xfer_ret           // only persist good stores
+    ldr w10, [x23, #MB_CMD]
+    cmp w10, #1                        // MB_CMD still holds store/query
+    b.ne memsvc_xfer_ret
+    bl memsvc_persist_save             // write-through (#142)
+    ldr w0, [x23, #MB_STATUS]          // save clobbered x0; reload status
 memsvc_xfer_ret:
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
@@ -550,3 +677,4 @@ memsvc_query_ret:
 
 .section .rodata
 msg_memsvc_wake: .asciz "m"
+msg_memsvc_bin: .asciz "memsvc.bin"

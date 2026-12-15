@@ -869,6 +869,14 @@ shell_execute:
     bl str_eq
     cbnz w0, do_aimem
 
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_memwipe
+    bl str_eq
+    cbnz w0, do_memwipe
+#endif
+
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
     adr x1, cmd_usbtest
@@ -2044,6 +2052,40 @@ aimem_status:
     adr x0, msg_crlf
     bl uart_puts
     b exec_done
+
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+// memwipe — TEST ONLY (#142 persistence): simulate cold-reboot SHM
+// loss for the memory service. Zeroes the mailbox magic + table,
+// clears the load-once flag, and kills the daemon (no yields in
+// between, so the supervisor ensure loop cannot interleave a
+// relaunch with a half-wiped table; the next aimem access relaunches
+// the daemon and reloads /memsvc.bin via memsvc_persist_load).
+do_memwipe:
+    bl memsvc_pid
+    mov x20, x0                        // daemon pid (may be -1)
+    movz x9, #0x5880, lsl #16          // MB_PA (0x58800000)
+    str wzr, [x9]                      // MB_MAGIC = 0
+    add x9, x9, #0x1000                // MB_TABLE
+    mov x10, #9216                     // 73728 bytes / 8
+    mov x11, xzr
+mw_loop:
+    cbz x10, mw_cleared
+    str x11, [x9], #8
+    sub x10, x10, #1
+    b mw_loop
+mw_cleared:
+    adrp x9, g_memsvc_persist_loaded
+    add x9, x9, :lo12:g_memsvc_persist_loaded
+    str xzr, [x9]                      // allow reload on next ensure
+    cmn x20, #1
+    b.eq mw_print
+    mov x0, x20
+    bl task_kill
+mw_print:
+    adr x0, msg_memwipe_ok
+    bl uart_puts
+    b exec_done
+#endif
 
 // usbtest — run the EP0 + bulk-endpoint + PHY selftests against
 // the fake MUSB regfile (USB_EP0_TEST builds only; see
@@ -3483,6 +3525,9 @@ cmd_kpd:      .asciz "kpd"
 cmd_clock:    .asciz "clock"
 cmd_pwrkey:   .asciz "pwrkey"
 cmd_aimem:    .asciz "aimem"
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+cmd_memwipe:  .asciz "memwipe"
+#endif
 cmd_usbtest:  .asciz "usbtest"
 cmd_ledtest:  .asciz "ledtest"
 cmd_captest:  .asciz "captest"
@@ -3597,6 +3642,9 @@ msg_aimem_notfound: .asciz "aimem: not found\r\n"
 msg_aimem_stored: .asciz "aimem: stored\r\n"
 msg_aimem_full:   .asciz "aimem: table full\r\n"
 msg_aimem_err:    .asciz "aimem: error\r\n"
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+msg_memwipe_ok:   .asciz "memwipe: ok\r\n"
+#endif
 msg_ui:
     .asciz "ui: fb=0x"
 msg_cap_unk:  .asciz "cap: unknown id\r\n"
