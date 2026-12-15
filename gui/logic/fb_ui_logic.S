@@ -1815,22 +1815,22 @@ ui_drawer_caps:
     mov w19, w9
     LOAD_U32 w20, COL_LILAC
     adr x21, ui_drw_cap
-    mov x22, #1                      // cap idx left: CAM.OPEN
-    mov x23, #5                      // cap idx right: AUDIO.BEEP
+    mov x22, #0                      // cap idx left: SYS.INFO (#142)
+    mov x23, #1                      // cap idx right: APP.DEMO (#142)
     cmp w19, #2
     b.ne 1f
     LOAD_U32 w20, COL_LIME
     adr x21, ui_drw_tools
     mov x22, #0                      // SYS.INFO
-    mov x23, #5
+    mov x23, #1                      // APP.DEMO
     b 2f
 1:
     cmp w19, #3
     b.ne 2f
     LOAD_U32 w20, COL_PAPER
     adr x21, ui_drw_sys
-    mov x22, #3                      // TEL.IDLE
-    mov x23, #2                      // NET.STAT
+    mov x22, #0                      // SYS.INFO
+    mov x23, #1                      // APP.DEMO
 2:
     // Left drawer card (cols 0-1, rows 2-3): Metro dark card (#125 tranche 2)
     mov x0, #10
@@ -3542,16 +3542,9 @@ tap_home_grid:
     cmp x19, #486
     b.hs tap_drawer_right
 
+    // Left card is SYS.INFO in every drawer (#142 retired stub caps):
+    // tap queries status -> daemon ACT:SYS.INFO (ALLOW_ALL policy).
     adr x0, ui_tap_p_status
-    cmp w10, #1
-    b.ne 6f
-    adr x0, ui_tap_p_cam
-    b 7f
-6:
-    cmp w10, #3
-    b.ne 7f
-    adr x0, ui_tap_p_phone
-7:
     bl llm_host_query
     mov x0, #7
     b tap_done
