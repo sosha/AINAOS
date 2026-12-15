@@ -318,8 +318,15 @@ bb_complete:
     b.ne bb_bad
     bl cdc_frame_dispatch
 bb_bad:
+    // Reset framing state for next frame
     adrp x13, g_usb_framing_mode
     add x13, x13, :lo12:g_usb_framing_mode
+    str xzr, [x13]
+    adrp x13, g_usb_frame_pos
+    add x13, x13, :lo12:g_usb_frame_pos
+    str xzr, [x13]
+    adrp x13, g_usb_frame_len
+    add x13, x13, :lo12:g_usb_frame_len
     str xzr, [x13]
 bb_ret:
     ldp x29, x30, [sp], #16
@@ -705,6 +712,99 @@ cdc_drained:
     adr x0, msg_cdc_ok
     bl uart_puts
 
+    // Case 4 (cdc-frame): a seeded framed PULL packet is parsed,
+    // CRC-checked and answered with a framed error (this build has
+    // no ainafs link, so dispatch takes the df_err path), without
+    // leaking any frame bytes into the shell UART RX ring.
+    adr x0, msg_cdc4
+    bl uart_puts
+    bl usb_cdc_init                    // fresh data plane, text mode
+    mov w0, #0
+    mov w1, #9                         // SET_CONFIGURATION
+    mov w2, #1
+    mov w3, #0
+    mov w4, #0
+    bl usb_fake_seed_setup
+    bl usb_cdc_service                 // latch config = 1
+    // payload at [sp+8]: [op=2 PULL][path_len=1]['x']
+    mov w10, #2
+    strb w10, [sp, #8]
+    mov w10, #1
+    strb w10, [sp, #9]
+    mov w10, #0x78                     // 'x'
+    strb w10, [sp, #10]
+    mov x0, #-1
+    add x1, sp, #8
+    mov x2, #3
+    bl gpt_crc32
+    mvn w0, w0                         // zlib convention
+    // wire at [sp+16]: ESC len crc32le payload (no ESC bytes to stuff)
+    mov w11, #0x1b
+    strb w11, [sp, #16]
+    mov w11, #3
+    strb w11, [sp, #17]
+    strb w0, [sp, #18]
+    lsr w11, w0, #8
+    strb w11, [sp, #19]
+    lsr w11, w0, #16
+    strb w11, [sp, #20]
+    lsr w11, w0, #24
+    strb w11, [sp, #21]
+    mov w11, #2
+    strb w11, [sp, #22]
+    mov w11, #1
+    strb w11, [sp, #23]
+    mov w11, #0x78
+    strb w11, [sp, #24]
+    mov x0, #2
+    add x1, sp, #16
+    mov x2, #9
+    bl usb_fake_seed_bulk_rx
+    bl usb_cdc_service                 // parse frame, dispatch, reply
+    mov x0, #3
+    bl usb_fake_bulk_tx_len
+    cmp x0, #8                         // ESC len crc32(4) payload(2)
+    b.ne cdc_test_fail
+    mov x0, #3
+    bl usb_fake_bulk_tx_ptr
+    mov x19, x0                        // reply packet (gpt_crc32 keeps x19)
+    ldrb w10, [x19]
+    cmp w10, #0x1b                     // ESC
+    b.ne cdc_test_fail
+    ldrb w10, [x19, #1]
+    cmp w10, #2                        // response length
+    b.ne cdc_test_fail
+    ldrb w10, [x19, #6]
+    cmp w10, #2                        // echoed op (PULL)
+    b.ne cdc_test_fail
+    ldrb w10, [x19, #7]
+    cmp w10, #0xff                     // error status (no AFS link)
+    b.ne cdc_test_fail
+    ldrb w10, [x19, #2]                // stored response CRC (LE)
+    ldrb w11, [x19, #3]
+    orr w10, w10, w11, lsl #8
+    ldrb w11, [x19, #4]
+    orr w10, w10, w11, lsl #16
+    ldrb w11, [x19, #5]
+    orr w10, w10, w11, lsl #24
+    mov w20, w10                       // preserved across gpt_crc32
+    mov x0, #-1
+    add x1, x19, #6
+    mov x2, #2
+    bl gpt_crc32
+    mvn w0, w0
+    cmp w0, w20
+    b.ne cdc_test_fail
+    adrp x9, g_usb_framing_mode        // back in text mode
+    add x9, x9, :lo12:g_usb_framing_mode
+    ldr x10, [x9]
+    cbnz x10, cdc_test_fail
+    bl uart_getc_nb                    // nothing leaked to the shell
+    cmn w0, #1
+    b.ne cdc_test_fail
+    adr x0, msg_cdc_ok
+    bl uart_puts
+
     // Leave the data plane disabled so the post-usbtest shell prompt
     // is not teed into the fake endpoints.
     adrp x9, g_usb_cdc_enabled
@@ -726,5 +826,6 @@ cdc_test_ret:
 msg_cdc1: .asciz "usbtest: cdc-tx ..."
 msg_cdc2: .asciz "usbtest: cdc-rx ..."
 msg_cdc3: .asciz "usbtest: cdc-reset ..."
+msg_cdc4: .asciz "usbtest: cdc-frame ..."
 msg_cdc_ok: .asciz " ok\r\n"
 msg_cdc_fail: .asciz "FAIL\r\n"

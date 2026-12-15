@@ -522,9 +522,9 @@ uw16_not_txcsr:
     b.ne uw16_done
     tst w19, #1
     b.eq uw16_done
-    ldrh w11, [x9, x11, lsl #1]
-    bic w11, w11, #1
-    strh w11, [x9, x11, lsl #1]
+    ldrh w11, [x9, #6]                 // RXCSR cell 3 (x11 held the cell
+    bic w11, w11, #1                   // index but is clobbered by the
+    strh w11, [x9, #6]                 // load; use the fixed offset)
     b uw16_done
 uw16_regs16:
     adrp x9, g_usb_fake_regs
