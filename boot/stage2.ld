@@ -54,8 +54,10 @@ SECTIONS
         __bss_end = .;
     }
 
-    .fontdata : {
+    .fontdata : AT(__bss_start) {
+        __fontdata_start = .;
         *(.fontdata)
+        __fontdata_end = .;
     }
 
     __aina_end = .;

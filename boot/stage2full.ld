@@ -62,8 +62,13 @@ SECTIONS
         __bss_end = .;
     }
 
-    .fontdata : {
+    /* AT-packed after .data exactly like boot/linker.ld: without the
+       LMA packing the flat binary carries a multi-MB zero hole for
+       .bss and the stage-1 loader's payload cap rejects it (#145). */
+    .fontdata : AT(__bss_start) {
+        __fontdata_start = .;
         *(.fontdata)
+        __fontdata_end = .;
     }
 
     __aina_end = .;
