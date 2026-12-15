@@ -138,6 +138,13 @@ send "$log" 3 "$(peek_at 100 201)"   || true
 send "$log" 3 "$(peek_at 100 280)"   || true
 send "$log" 3 "$(peek_at 730 280)"   || true
 send "$log" 3 "$(peek_at 100 460)"   || true
+# START status strip (#125 tranche 4): live HH:MM clock + battery fill.
+send "$log" 3 "clock set 14:32:00"    || true
+send "$log" 3 "screen start"          || true
+send "$log" 3 "ui"                    || true
+send "$log" 3 "$(peek_at 1260 48)"    || true
+send "$log" 3 "$(peek_at 1356 40)"    || true
+send "$log" 3 "$(peek_at 1373 40)"    || true
 
 exec 3>&-
 kill "$qpid" 2>/dev/null || true
@@ -193,6 +200,12 @@ expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 201*FB_STRIDE + 100*4))) = 0
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 280*FB_STRIDE + 100*4))) = 0xFF2B6AFFFF2B6AFF" "demo accent button fill (#56)"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 280*FB_STRIDE + 730*4))) = 0xFF141414FF141414" "demo dark button fill (#56)"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 460*FB_STRIDE + 100*4))) = 0xFF141414FF141414" "demo tile ink fill (#56)"
+# START live status strip (#125 tranche 4): clock set 14:32 renders a solid
+# COL_HOME_MUTED glyph pixel; battery (mock 4020 mV = 95%) fills 19 of 20
+# interior px: (1356,40) filled, (1373,40) last interior px still blank.
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 48*FB_STRIDE + 1260*4))) = 0xFF7B6B5BFF7B6B5B" "START live clock glyph (14:32) #125t4"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 40*FB_STRIDE + 1356*4))) = 0xFF7B6B5BFF7B6B5B" "START battery fill interior 95% #125t4"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 40*FB_STRIDE + 1373*4))) = 0xFF7B6B5BFFFDFAF7" "START battery fill ends at 95% #125t4"
 
 if [ "$fail" -eq 0 ]; then
     echo "RESULT: PASS (Slab-Metro tiles, harness bar, console buffer, RGBA8888 verified)"

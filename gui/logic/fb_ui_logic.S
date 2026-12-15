@@ -3362,9 +3362,9 @@ ui_screen_start:
     LOAD_U32 w0, COL_HOME_BG
     bl gui_fb_clear
 
-    // Status strip: wordmark left; clock slot (declarative "--:--") and
-    // battery outline right; unavailable indicators are hidden. Hairline
-    // rule at y=82..84, no accent fill.
+    // Status strip (#125 tranche 4): wordmark left; live HH:MM clock and
+    // battery outline+fill right (WP7 status bar). Hairline rule at
+    // y=82..84, no accent fill.
     mov x0, #48
     mov x1, #28
     adr x2, ui_home_wordmark
@@ -3372,18 +3372,62 @@ ui_screen_start:
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
+    // Live HH:MM from clock_now_sod (was declarative "--:--").
+    bl clock_now_sod
+    mov x19, x0
+    mov x9, #3600
+    udiv w21, w19, w9                 // hh
+    mov x9, #60
+    udiv x10, x19, x9                 // total minutes
+    mov w11, #60
+    msub w22, w21, w11, w10           // mm = total - hh*60
+    adrp x20, ui_clock_buf
+    add x20, x20, :lo12:ui_clock_buf
+    mov w0, w21
+    mov x1, x20
+    bl fmt2dec
+    mov x20, x1
+    mov w9, #':'
+    strb w9, [x20], #1
+    mov w0, w22
+    mov x1, x20
+    bl fmt2dec
+    mov x20, x1
+    strb wzr, [x20]
     mov x0, #1156
     mov x1, #30
-    adr x2, ui_home_clock
+    adrp x2, ui_clock_buf
+    add x2, x2, :lo12:ui_clock_buf
     LOAD_U32 w3, COL_HOME_MUTED
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
+    // Battery outline + level fill (interior x+2, w=20, y+9, h=10).
     mov x0, #1352
     mov x1, #26
-    mov x2, #6                      // battery outline glyph (unfilled)
+    mov x2, #6                      // battery outline glyph
     LOAD_U32 w3, COL_HOME_MUTED
     bl gui_fb_draw_icon
+    bl battery_mv
+    cmp x0, #0
+    b.lt hs_batt_done               // unknown level: outline only
+    bl battery_pct                  // w0 = 0..100
+    cmp w0, #100
+    b.ls 1f
+    mov w0, #100
+1:
+    mov x9, #20
+    mul x10, x0, x9
+    mov x9, #100
+    udiv x10, x10, x9               // fill w = pct*20/100
+    cbz x10, hs_batt_done
+    mov x0, #1354
+    mov x1, #35
+    mov x2, x10
+    mov x3, #10
+    LOAD_U32 w4, COL_HOME_MUTED
+    bl gui_fb_draw_rect
+hs_batt_done:
     mov x0, #0
     mov x1, #82
     adrp x2, g_ui_fb_width
@@ -4386,7 +4430,6 @@ ui_demo_focus: .asciz "FOCUS"
 ui_demo_base:  .asciz "FB BASE"
 ui_demo_foot:  .asciz "gui_fb_* PRIMITIVES ONLY"
 ui_home_wordmark: .asciz "ainaos"
-ui_home_clock:    .asciz "--:--"
 ui_home_aina_t:   .asciz "AINA"
 ui_home_ask:      .asciz "Ask me anything"
 ui_home_allapps:  .asciz "All apps"
