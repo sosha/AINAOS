@@ -26,12 +26,19 @@ cat > "$stub/adb" <<'STUB'
 #!/bin/bash
 case "${1:-}" in
     get-state) echo device ;;
-    shell)     echo "uid=0(root) gid=0(root) groups=0(root)" ;;
+    shell)
+        case "$*" in
+            *mmcblk0/size*) echo 122142720 ;;
+            *) echo "uid=0(root) gid=0(root) groups=0(root)" ;;
+        esac ;;
     exec-out)
         case "${4:-}" in
             *"/by-name/"*)
                 p=$(printf '%s' "$4" | sed 's/.*by-name\///')
                 yes "stub-$p" | head -c 8192 | tr -d '\n'; echo ;;
+            *mmcblk0boot*) printf 'stub-boot-area' ;;
+            *"count=34"*)  printf 'stub-pgpt' ;;
+            *"count=33"*)  printf 'stub-sgpt' ;;
             *"/data/nvram"*) printf 'fake-gzip-nvram-data' ;;
             *) exit 1 ;;
         esac ;;
@@ -52,13 +59,13 @@ chmod +x "$stub/adb" "$stub/fastboot"
 export PATH="$stub:$PATH"
 
 bk="$tmp/bk"
-if bash tools/backup.sh --out "$bk" --partitions boot,nvram,logo >"$tmp/backup.log" 2>&1; then
+if bash tools/backup.sh --out "$bk" --partitions boot,nvram,logo,boot0,pgpt,sgpt >"$tmp/backup.log" 2>&1; then
     ok "backup.sh captured stub partitions"
 else
     bad "backup.sh failed (see log)"; cat "$tmp/backup.log"
 fi
 
-for f in boot.img nvram.img logo.img data-nvram.tar.gz manifest.txt; do
+for f in boot.img nvram.img logo.img boot0.img pgpt.img sgpt.img data-nvram.tar.gz manifest.txt; do
     [ -f "$bk/$f" ] && ok "backup contains $f" || bad "backup missing $f"
 done
 
