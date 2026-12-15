@@ -68,7 +68,9 @@ memsvc_entry:
     cmp w9, w10
     b.eq memsvc_loop
     add x9, x20, #MB_TABLE
-    mov x10, #(ENT_COUNT * ENT_SIZE)
+    movz x10, #ENT_COUNT
+    movz x11, #ENT_SIZE
+    mul x10, x10, x11
 1:
     cbz x10, 2f
     str xzr, [x9], #8
@@ -112,12 +114,12 @@ memsvc_loop:
 memsvc_proc:
     ldr w9, [x20, #MB_CMD]
     cmp w9, #1
-    b.eq memsvc_store
+    b.eq memsvc_el0_store
     cmp w9, #2
-    b.eq memsvc_query
+    b.eq memsvc_el0_query
     b memsvc_ack
 
-memsvc_store:
+memsvc_el0_store:
     add x21, x20, #MB_TABLE
     mov x22, #ENT_COUNT
 ms_find:
@@ -128,11 +130,12 @@ ms_find:
     add x10, x20, #MB_KEY
     mov x11, #32
 ms_cmp:
-    cbz x11, ms_use                  // keys equal: overwrite slot
+    cbz x11, ms_use                  // 32 equal bytes: overwrite slot
     ldrb w12, [x9], #1
     ldrb w13, [x10], #1
     cmp w12, w13
     b.ne ms_next
+    cbz w12, ms_use                  // both NUL: keys equal (strcmp)
     sub x11, x11, #1
     b ms_cmp
 ms_next:
@@ -169,7 +172,7 @@ ms_nospace:
     str w9, [x20, #MB_STATUS]
     b memsvc_ack
 
-memsvc_query:
+memsvc_el0_query:
     add x21, x20, #MB_TABLE
     mov x22, #ENT_COUNT
 mq_find:
@@ -185,6 +188,7 @@ mq_cmp:
     ldrb w13, [x10], #1
     cmp w12, w13
     b.ne mq_next
+    cbz w12, mq_hit                  // both NUL: keys equal (strcmp)
     sub x11, x11, #1
     b mq_cmp
 mq_next:
@@ -232,8 +236,7 @@ g_memsvc_announced: .skip 8
 // memsvc_mb_pa() -> x0 = mailbox PA (0x58400000). Leaf.
 .type memsvc_mb_pa, @function
 memsvc_mb_pa:
-    movz x0, #0x4000
-    movk x0, #0x0584, lsl #16
+    movz x0, #0x5840, lsl #16        // 0x58400000
     ret
 
 // memsvc_launch() -> x0 = pid (1..7) or -1. Idempotent ensure:
@@ -375,13 +378,32 @@ memsvc_xfer:
     stp x23, x24, [sp, #-16]!
     mov x19, x0                      // key
     mov x20, x1                      // val (may be NULL)
-    mov w21, w2                      // cmd
+    mov w24, w2                      // cmd (w21 is clobbered by ensure!)
     bl memsvc_ensure
     cmn x0, #1
     b.eq memsvc_xfer_fail
     mov x22, x0                      // pid
     bl memsvc_mb_pa
     mov x23, x0                      // mailbox PA
+    // Zero key/val fields first: stale bytes beyond the NUL must not
+    // leak into EL0 compares/copies from earlier transfers.
+    add x9, x23, #MB_KEY
+    mov x10, #4
+    mov x11, xzr
+1:
+    cbz x10, 11f
+    str x11, [x9], #8
+    sub x10, x10, #1
+    b 1b
+11:
+    add x9, x23, #MB_VAL
+    mov x10, #12
+1:
+    cbz x10, 11f
+    str x11, [x9], #8
+    sub x10, x10, #1
+    b 1b
+11:
     // copy key (<=31 chars + NUL)
     add x9, x23, #MB_KEY
     mov x10, #0
@@ -412,7 +434,7 @@ memsvc_xfer:
     strb wzr, [x9, x10]
 7:
 4:
-    str w21, [x23, #MB_CMD]
+    str w24, [x23, #MB_CMD]
     ldr w24, [x23, #MB_REQ]
     add w24, w24, #1
     str w24, [x23, #MB_REQ]

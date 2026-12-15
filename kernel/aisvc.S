@@ -13,6 +13,9 @@
 //   - aiinfer: the resident LLM daemon (user/llm_daemon.S), spawned
 //     via llm_launch_daemon (idempotent: returns the live pid, or
 //     relaunches if the slot is UNUSED/EXITED).
+//   - aimem: the memory & indexing service (user/memsvc.S), spawned
+//     via memsvc_launch (same idempotent pattern; its SHM-resident
+//     table survives respawn, #142).
 //
 // In the initfs acceptance image the EL0 init (PID 1) performs the
 // same ensure via SYS_AI_START (user/init/init.S); both paths funnel
@@ -29,18 +32,32 @@
 ai_supervisor_entry:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    stp x19, xzr, [sp, #-16]!
+    stp x19, x20, [sp, #-16]!
     mov x19, #0                    // last known aiinfer pid
+    mov x20, #0                    // last known aimem pid
 aisvc_loop:
     bl llm_launch_daemon           // idempotent ensure (spawn/respawn)
     cmp x0, #0
-    b.le aisvc_wait
+    b.le aisvc_mem
     cmp x0, x19
-    b.eq aisvc_wait
+    b.eq aisvc_mem
     mov x19, x0
     adr x0, msg_aisvc_pid
     bl uart_puts
     mov x0, x19
+    bl uart_putdec
+    adr x0, msg_aisvc_crlf
+    bl uart_puts
+aisvc_mem:
+    bl memsvc_launch               // #142: memory service ensure
+    cmp x0, #0
+    b.le aisvc_wait
+    cmp x0, x20
+    b.eq aisvc_wait
+    mov x20, x0
+    adr x0, msg_aisvc_mem
+    bl uart_puts
+    mov x0, x20
     bl uart_putdec
     adr x0, msg_aisvc_crlf
     bl uart_puts
@@ -52,4 +69,5 @@ aisvc_wait:
 
 .section .rodata
 msg_aisvc_pid:  .asciz "AISVC: aiinfer pid="
+msg_aisvc_mem:  .asciz "AISVC: aimem pid="
 msg_aisvc_crlf: .asciz "\r\n"
