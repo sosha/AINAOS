@@ -39,13 +39,20 @@ hist_buf:
 // time-of-day is uptime-based: wall_sod = base_wall + (up - base_up),
 // plus the tz offset. `clock set` rebases; defaults (all zero) show
 // uptime-since-boot in UTC until set.
+.global g_clock_tz_min
 g_clock_tz_min:      .skip 8         // signed tz offset, minutes
 g_clock_base_up_s:   .skip 8         // uptime s at last `clock set`
 g_clock_base_wall_s: .skip 8         // wall seconds-of-day at last set
+.global g_clock_alarm_sod
 g_clock_alarm_sod:   .skip 8         // alarm seconds-of-day
+.global g_clock_alarm_armed
 g_clock_alarm_armed: .skip 8         // 0/1
 g_clock_prev_sod:    .skip 8         // last sampled sod (alarm crossing)
+.global g_clock_prev_valid
 g_clock_prev_valid:  .skip 8         // 0/1
+.balign 8
+g_notes_persist_buf:
+    .skip 512                        // persistent notes block (#49): magic+ver+crc+4x32B slots, expdb part block 0
 
 .equ HIST_MAX, 8
 .equ HIST_LINE, 128
@@ -221,6 +228,7 @@ shell_run:
     bl pmic_pwrkey_init                  // test build: fake PMIC/PWM state
     bl pwm_init
 #endif
+    bl notes_load                        // #49: restore persisted note slots
     bl fb_ui_render
 #ifdef SHELL_MARKERS
     SHELL_MARK 700, 0xFFFFFF00, msg_mkF   // F cyan: render done, entering readline
@@ -1423,6 +1431,7 @@ clock_uptime_s:
     ret
 
 // clock_now_sod() -> x0 = local seconds-of-day (0..86399)
+.global clock_now_sod
 .type clock_now_sod, @function
 clock_now_sod:
     stp x29, x30, [sp, #-16]!
@@ -2083,6 +2092,11 @@ do_screen:
     mov w21, #9
     cbnz w0, 1f
     mov x0, x20
+    adr x1, cmd_clock
+    bl str_eq
+    mov w21, #10
+    cbnz w0, 1f
+    mov x0, x20
     adr x1, arg_diag
     bl str_eq
     mov w21, #0
@@ -2097,6 +2111,132 @@ do_screen:
     adr x0, msg_crlf
     bl uart_puts
     b exec_done
+
+// ---- Notes persistence (#49) ---------------------------------------------
+// Block layout (512B at expdb partition block 0, before the log ring):
+//   +0 "NT01" magic, +4 version=1, +8 crc32(payload), +16..143 slots (4x32B).
+// Save on every `note` set; load once at shell bring-up. No expdb
+// partition (QEMU stub) => buffer-only (still peekable in tests).
+notes_crc32:
+    mov w11, #-1
+    mov x10, #0
+1:
+    cmp x10, x1
+    b.hs 3f
+    ldrb w12, [x0, x10]
+    eor w11, w11, w12
+    mov w12, #8
+2:
+    tst w11, #1
+    b.eq 4f
+    lsr w11, w11, #1
+    movz w13, #0x8320
+    movk w13, #0xEDB8, lsl #16
+    eor w11, w11, w13
+    b 5f
+4:
+    lsr w11, w11, #1
+5:
+    subs w12, w12, #1
+    b.ne 2b
+    add x10, x10, #1
+    b 1b
+3:
+    mvn w0, w11
+    ret
+
+notes_save:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    adrp x20, g_notes_persist_buf
+    add x20, x20, :lo12:g_notes_persist_buf
+    mov x21, x20
+    mov x22, #64
+1:
+    str xzr, [x21], #8
+    subs x22, x22, #1
+    b.ne 1b
+    movz w9, #0x544E
+    movk w9, #0x3130, lsl #16        // "NT01"
+    str w9, [x20]
+    mov w9, #1
+    str w9, [x20, #4]                // version
+    adrp x21, g_notes_buf
+    add x21, x21, :lo12:g_notes_buf
+    add x22, x20, #16
+    mov x10, #0
+2:
+    cmp x10, #128
+    b.hs 3f
+    ldrb w11, [x21, x10]
+    strb w11, [x22, x10]
+    add x10, x10, #1
+    b 2b
+3:
+    add x0, x20, #16
+    mov x1, #128
+    bl notes_crc32
+    str w0, [x20, #8]
+    adrp x9, g_expdb_part_first
+    add x9, x9, :lo12:g_expdb_part_first
+    ldr x19, [x9]
+    cbz x19, 9f                      // no expdb partition: buffer-only
+    mov x0, x19
+    mov x1, x20
+    mov x2, #1
+    bl mmc_write_block
+9:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+notes_load:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    adrp x9, g_expdb_part_first
+    add x9, x9, :lo12:g_expdb_part_first
+    ldr x19, [x9]
+    cbz x19, 9f
+    adrp x20, g_notes_persist_buf
+    add x20, x20, :lo12:g_notes_persist_buf
+    mov x0, x19
+    mov x1, x20
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne 9f
+    ldr w9, [x20]
+    movz w10, #0x544E
+    movk w10, #0x3130, lsl #16
+    cmp w9, w10
+    b.ne 9f
+    add x0, x20, #16
+    mov x1, #128
+    bl notes_crc32
+    ldr w9, [x20, #8]
+    cmp w9, w0
+    b.ne 9f
+    adrp x21, g_notes_buf
+    add x21, x21, :lo12:g_notes_buf
+    add x22, x20, #16
+    mov x10, #0
+2:
+    cmp x10, #128
+    b.hs 9f
+    ldrb w11, [x22, x10]
+    strb w11, [x21, x10]
+    add x10, x10, #1
+    b 2b
+9:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
 
 // note <slot 0..3> <text...> — set a Notes slot (max 31 chars) (#49).
 do_note:
@@ -2126,6 +2266,7 @@ do_note:
     b 1b
 2:
     strb wzr, [x23, x10]
+    bl notes_save                    // #49: persist slots across reboot
     adr x0, msg_note_ok
     bl uart_puts
     mov x0, x21

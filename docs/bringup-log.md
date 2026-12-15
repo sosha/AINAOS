@@ -1029,6 +1029,16 @@ TOPRGU). `test_reset.sh` PASS incl. the 8-write PMIC sequence.
 Device test image `1d26a94e...` (243,712 B) ready for the next
 TWRP flash alongside the outside-close fix verification.
 
+**#49 clock screen + Notes persistence (host, 2026-12-15):** screen
+10 Clock (big live time from `clock_now_sod`, TZ±/ALARM±/ARM tap
+buttons hits 50–54; lock numerals now live too) and Notes slots
+persisted to a CRC-checked block at expdb partition block 0 (save
+on `note`, load at bring-up). `test_pda.sh` PASS incl. TZ/alarm
+tap peeks and persist-buffer magic+payload asserts (QEMU stub disk
+reformats per boot, so cross-reboot persistence is proven on the
+next hardware flash). Test image `f3cd1fa5...` supersedes
+`1d26a94e...` for that session.
+
 **#47 battery_mv via MT6332 AUXADC BATSNS (host, 2026-12-15):**
 stock `PMIC_IMM_GetOneChannelValue` sequence implemented in
 `hal/charger_hal.S` (BATSNS_EN, MT6331 AP clock config, CLEAR/SET

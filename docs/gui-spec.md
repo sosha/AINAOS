@@ -253,6 +253,14 @@ constants, so colour-only changes cannot break input.
    GPT). State is peekable globals (`g_notes_buf`, `g_calc_*`,
    `g_files_count`); QEMU-verified by `tests/unit/test_pda.sh`.
    Physical touch operation hardware-verified 2026-12-14 (#45/#137).
+   Clock (screen 10, added 2026-12-15): big local time from
+   `clock_now_sod()`, TZ± / ALARM± / ARM tap buttons (hits 50–54);
+   lock-screen numerals now also live from the same source. Notes
+   slots persist to a CRC-checked block at expdb partition block 0
+   (save on `note`, load at shell bring-up; cross-reboot persistence
+   is hardware-verified on next flash — the QEMU stub disk is
+   reformatted per boot). Settings screen (brightness/volume) still
+   pending the backlight/audio driver paths.
 7. **Pull-Down Control Center** 📋 — **not implemented**. Remains a
    Phase-B target (quick toggles, brightness/volume slabs, LLM daemon
    status slab) pending the panel/brightness driver path (touch input
