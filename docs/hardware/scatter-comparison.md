@@ -10,7 +10,8 @@ why the Gionee E8 factory scatter is not a drop-in replacement.
 | Artifact | Path | Role |
 |---|---|---|
 | Device GPT backup | `backups/stock-20261130/pgpt.img` | Authoritative partition table read from the phone |
-| AINAOS scatter | `device/blu-pure-xl/scatter.txt` | The map used for this device |
+| AINAOS scatter | `device/blu-pure-xl/scatter.txt` | The GPT-verified write map for this device |
+| SPFT scatter | `device/blu-pure-xl/scatter_spft.txt` | The copy SP Flash Tool actually loads; use this one for flashing |
 | Gionee E8 factory scatter | `reference/firmware/MT6795_Android_scatter.txt` | Reference only; targets a different capacity |
 
 These blobs are gitignored, so the check is a local pre-flash step, not a CI
@@ -28,6 +29,23 @@ lists three entries that are not GPT partitions by design:
 
 All three are marked `is_download: false` with `file_name: NONE`, so SP Flash
 Tool cannot write them by accident.
+
+## SP Flash Tool loading (proven in recovery, 2026-12-16)
+
+SP Flash Tool v5.1924 rejects `scatter.txt` with
+`STATUS_SCATTER_FILE_INVALID (0xC0030001)`: its parser holds addresses/sizes
+in 32-bit fields, and this device's real end-of-disk values overflow them
+(`flashinfo` at `0xE8E780000`, `sgpt` size/address, the `0xDB9F80000`
+`userdata` size). `scatter_spft.txt` is the loader-compatible copy: genuine
+MT6795 factory-scatter template (Xiaomi Note 2) with only partition
+addresses/sizes substituted from the device GPT. The three sentinel entries
+keep factory values (`flashinfo` `0xFFFF0084`, `sgpt` `0xFFFF0004`, factory
+`userdata` size `0x60000000`) — none of them is ever downloaded, and the
+`boot` entry is identical to the verified map (`0x1D20000`, size
+`0x1000000`). `frp` is omitted (not in the factory template; never flashed).
+This copy recovered a bootlooping device by flashing only `boot`; procedure:
+Download Only, tick BOOT only, set its Location to the stock `boot.img`,
+click Download, then connect the powered-off phone on USB (no buttons).
 
 ## Factory scatter differences (resolved)
 
@@ -61,13 +79,16 @@ Expected tail:
 RESULT: PASS (device scatter matches the GPT)
 ```
 
-The script fails on any missing partition, byte-different start/size, or
+The script validates `scatter.txt` (the SPFT copy intentionally differs in
+the three sentinel entries described above). The script fails on any missing partition, byte-different start/size, or
 unexpected extra entry. `flashinfo` and `sgpt` in the factory file are reported
 as `SENTINEL` and excluded from the physical comparison.
 
 ## Safety reminder
 
 - Flash only `boot` (and later `cache`) during AINAOS development.
+- In SP Flash Tool, load `scatter_spft.txt` (not `scatter.txt`) and tick ONLY
+  `boot`; set its Location explicitly to the intended image.
 - Never enable `preloader`, `lk`, `tee1` or `tee2` in SP Flash Tool.
 - `nvram` (`0x380000`) holds IMEI/radio calibration; it is backed up but not
   part of this write map.
