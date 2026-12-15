@@ -1029,6 +1029,17 @@ TOPRGU). `test_reset.sh` PASS incl. the 8-write PMIC sequence.
 Device test image `1d26a94e...` (243,712 B) ready for the next
 TWRP flash alongside the outside-close fix verification.
 
+**#49 settings screen + stock PWM sequence (host, 2026-12-15):**
+screen 11 Settings (BRIGHTNESS−/+ via new `pwm_set_level` —
+duty + EN bit + commit in stock `ddp_pwm` order, which also
+upgrades blank/unblank; VOLUME−/+ stored and persisted with the
+notes block, applied when the audio driver lands). Applied
+brightness replays at boot when idx < 8. `test_settings.sh` PASS
+(pwrself fakes: duty sequence 896→1023-clamp→0, EN cleared at
+idx0, volume stored); `test_pwrkey.sh` PASS unchanged. Test
+image `ce467a98...` supersedes `f3cd1fa5...` for the next flash
+(also re-verifies outside-close + `PWMDUTY` backlight diagnosis).
+
 **#49 clock screen + Notes persistence (host, 2026-12-15):** screen
 10 Clock (big live time from `clock_now_sod`, TZ±/ALARM±/ARM tap
 buttons hits 50–54; lock numerals now live too) and Notes slots

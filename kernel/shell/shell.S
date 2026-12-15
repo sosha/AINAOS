@@ -52,7 +52,14 @@ g_clock_prev_sod:    .skip 8         // last sampled sod (alarm crossing)
 g_clock_prev_valid:  .skip 8         // 0/1
 .balign 8
 g_notes_persist_buf:
-    .skip 512                        // persistent notes block (#49): magic+ver+crc+4x32B slots, expdb part block 0
+    .skip 512                        // persistent notes block (#49): magic+ver+crc+4x32B slots+settings, expdb part block 0
+.section .data
+.balign 8
+.global g_settings_bright
+g_settings_bright:   .quad 8         // brightness level index 0..8 (8 = LK default, untouched)
+.global g_settings_volume
+g_settings_volume:   .quad 8         // volume 0..15 (stored; applied by audio driver when it lands)
+.section .bss
 
 .equ HIST_MAX, 8
 .equ HIST_LINE, 128
@@ -229,6 +236,16 @@ shell_run:
     bl pwm_init
 #endif
     bl notes_load                        // #49: restore persisted note slots
+    // Apply persisted brightness (#49 settings): idx 8 = LK default (skip).
+    adrp x9, g_settings_bright
+    add x9, x9, :lo12:g_settings_bright
+    ldr x9, [x9]
+    cmp x9, #8
+    b.hs apply_bright_done
+    adr x10, pwm_bright_levels
+    ldr w0, [x10, x9, lsl #2]
+    bl pwm_set_level
+apply_bright_done:
     bl fb_ui_render
 #ifdef SHELL_MARKERS
     SHELL_MARK 700, 0xFFFFFF00, msg_mkF   // F cyan: render done, entering readline
@@ -2122,6 +2139,11 @@ do_screen:
     mov w21, #10
     cbnz w0, 1f
     mov x0, x20
+    adr x1, arg_settings
+    bl str_eq
+    mov w21, #11
+    cbnz w0, 1f
+    mov x0, x20
     adr x1, arg_diag
     bl str_eq
     mov w21, #0
@@ -2170,6 +2192,8 @@ notes_crc32:
     mvn w0, w11
     ret
 
+.global notes_save
+.type notes_save, @function
 notes_save:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
@@ -2200,8 +2224,17 @@ notes_save:
     add x10, x10, #1
     b 2b
 3:
+    // Settings words at payload+128 (bright idx, volume).
+    adrp x9, g_settings_bright
+    add x9, x9, :lo12:g_settings_bright
+    ldr x9, [x9]
+    str w9, [x20, #144]
+    adrp x9, g_settings_volume
+    add x9, x9, :lo12:g_settings_volume
+    ldr x9, [x9]
+    str w9, [x20, #148]
     add x0, x20, #16
-    mov x1, #128
+    mov x1, #144
     bl notes_crc32
     str w0, [x20, #8]
     adrp x9, g_expdb_part_first
@@ -2241,7 +2274,7 @@ notes_load:
     cmp w9, w10
     b.ne 9f
     add x0, x20, #16
-    mov x1, #128
+    mov x1, #144
     bl notes_crc32
     ldr w9, [x20, #8]
     cmp w9, w0
@@ -2252,11 +2285,27 @@ notes_load:
     mov x10, #0
 2:
     cmp x10, #128
-    b.hs 9f
+    b.hs 4f
     ldrb w11, [x22, x10]
     strb w11, [x21, x10]
     add x10, x10, #1
     b 2b
+4:
+    // Settings words (clamped): bright idx 0..8, volume 0..15.
+    ldr w9, [x20, #144]
+    mov x10, #8
+    cmp w9, w10
+    csel w9, w9, w10, ls
+    adrp x10, g_settings_bright
+    add x10, x10, :lo12:g_settings_bright
+    str x9, [x10]
+    ldr w9, [x20, #148]
+    mov x10, #15
+    cmp w9, w10
+    csel w9, w9, w10, ls
+    adrp x10, g_settings_volume
+    add x10, x10, :lo12:g_settings_volume
+    str x9, [x10]
 9:
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
@@ -3286,6 +3335,9 @@ arg_check:    .asciz "check"
 arg_poll:     .asciz "poll"
 arg_inject:   .asciz "inject"
 arg_raw:      .asciz "raw"
+arg_settings: .asciz "settings"
+pwm_bright_levels:
+    .word 0, 128, 256, 384, 512, 640, 768, 896, 1023
 arg_core:     .asciz "core"
 arg_capture:  .asciz "capture"
 arg_tools:    .asciz "tools"

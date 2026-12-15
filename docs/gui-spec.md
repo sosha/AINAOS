@@ -259,8 +259,11 @@ constants, so colour-only changes cannot break input.
    slots persist to a CRC-checked block at expdb partition block 0
    (save on `note`, load at shell bring-up; cross-reboot persistence
    is hardware-verified on next flash — the QEMU stub disk is
-   reformatted per boot). Settings screen (brightness/volume) still
-   pending the backlight/audio driver paths.
+   reformatted per boot). Settings (screen 11, added 2026-12-15):
+   BRIGHTNESS−/+ drive `pwm_set_level` (duty + EN + commit, stock
+   `ddp_pwm` order); VOLUME−/+ adjust the persisted level (applied
+   once the audio driver lands — the screen says so). Brightness
+   blanking on hardware is still under diagnosis (`PWMDUTY` log).
 7. **Pull-Down Control Center** 📋 — **not implemented**. Remains a
    Phase-B target (quick toggles, brightness/volume slabs, LLM daemon
    status slab) pending the panel/brightness driver path (touch input

@@ -106,72 +106,73 @@ pwm_is_blank:
     ldr x0, [x0]
     ret
 
-// pwm_blank() — duty to zero + commit. No-op if already blank.
-.global pwm_blank
-.type pwm_blank, @function
-pwm_blank:
+// pwm_set_level(w0 = level 0..1023) — stock disp_pwm_set_backlight
+// sequence (#43): duty field, then EN bit (1 if level>0 else 0),
+// then COMMIT pulse. Updates g_pwm_blank. Clamped to 0..1023.
+.global pwm_set_level
+.type pwm_set_level, @function
+pwm_set_level:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, xzr, [sp, #-16]!
-    adrp x9, g_pwm_blank
-    add x9, x9, :lo12:g_pwm_blank
-    ldr x9, [x9]
-    cbnz x9, pwm_blank_done
+    mov x19, x0
+    mov x9, #1023
+    cmp x19, x9
+    csel x19, x19, x9, le
+    cmp x19, #0
+    csel x19, xzr, x19, lt
+    // CON_1 duty field (bits[28:16]), keep period bits.
     mov x0, #0x14
     bl pwm_rd
-    mov x19, x0
     movz x9, #0x1FFF, lsl #16        // duty mask 0x1FFF0000
-    bic x19, x19, x9                 // duty := 0, keep period bits
+    bic x0, x0, x9
+    mov x10, x19
+    lsl x10, x10, #16
+    orr x0, x0, x10
+    mov x1, x0
     mov x0, #0x14
-    mov x1, x19
+    bl pwm_wr
+    // EN bit (reg 0x00 bit0): on iff level > 0.
+    mov x0, #0x00
+    bl pwm_rd
+    cbnz x19, 1f
+    bic x0, x0, #1
+    b 2f
+1:
+    orr x0, x0, #1
+2:
+    mov x1, x0
+    mov x0, #0x00
     bl pwm_wr
     bl pwm_commit
-    adr x0, msg_pk_blank             // TEMP diagnostic
-    mov x1, #1
-    bl tp_log_hex
+    cmp x19, #0
+    cset x10, eq
     adrp x9, g_pwm_blank
     add x9, x9, :lo12:g_pwm_blank
-    mov x10, #1
     str x10, [x9]
-pwm_blank_done:
+    adr x0, msg_pk_blank             // TEMP diagnostic: 1=blank, 0=lit
+    mov x1, x10
+    bl tp_log_hex
     ldp x19, xzr, [sp], #16
     ldp x29, x30, [sp], #16
     ret
 
-// pwm_unblank() — restore saved duty + commit. No-op if not blank.
+// pwm_blank() — duty to zero + EN off + commit (stock level 0).
+.global pwm_blank
+.type pwm_blank, @function
+pwm_blank:
+    mov w0, #0
+    b pwm_set_level
+
+// pwm_unblank() — restore the duty saved at pwm_init.
 .global pwm_unblank
 .type pwm_unblank, @function
 pwm_unblank:
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    stp x19, x20, [sp, #-16]!
-    adrp x9, g_pwm_blank
-    add x9, x9, :lo12:g_pwm_blank
-    ldr x9, [x9]
-    cbz x9, pwm_unblank_done
-    mov x0, #0x14
-    bl pwm_rd
-    mov x19, x0
     adrp x9, g_pwm_saved_duty
     add x9, x9, :lo12:g_pwm_saved_duty
-    ldr x20, [x9]
-    movz x9, #0x1FFF, lsl #16        // duty mask 0x1FFF0000
-    bic x19, x19, x9
-    orr x19, x19, x20                // restore saved duty
-    mov x0, #0x14
-    mov x1, x19
-    bl pwm_wr
-    bl pwm_commit
-    adr x0, msg_pk_blank             // TEMP diagnostic
-    mov x1, xzr
-    bl tp_log_hex
-    adrp x9, g_pwm_blank
-    add x9, x9, :lo12:g_pwm_blank
-    str xzr, [x9]
-pwm_unblank_done:
-    ldp x19, x20, [sp], #16
-    ldp x29, x30, [sp], #16
-    ret
+    ldr x9, [x9]
+    lsr w0, w9, #16
+    b pwm_set_level
 
 .section .rodata
 msg_pwm_duty: .asciz "PWMDUTY="
