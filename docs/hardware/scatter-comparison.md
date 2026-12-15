@@ -47,6 +47,15 @@ This copy recovered a bootlooping device by flashing only `boot`; procedure:
 Download Only, tick BOOT only, set its Location to the stock `boot.img`,
 click Download, then connect the powered-off phone on USB (no buttons).
 
+**Host constraint (learned in recovery):** SP Flash Tool + the MediaTek
+VCOM drivers only worked from a Windows 7 host. On this project's
+Windows 11 machine (build 26300) the preloader port enumerates but fails
+to start (Code 10 / "unrecognized USB device") and SPFT cannot flash.
+Treat Win7 as the required recovery host; do not plan a recovery that
+depends on flashing from Win10/11. Before any future device flash:
+verify the wrapped `boot.img` hash on-device, back up `boot` (p7)
+first, and never write a raw flat binary to a boot partition.
+
 ## Factory scatter differences (resolved)
 
 The Gionee E8 factory scatter differs from this device in exactly these places:
