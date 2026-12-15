@@ -36,6 +36,9 @@ g_cap_table:
 .global g_cap_last_msg
 g_cap_last_msg:
     .zero 96
+.global g_cap_denied
+g_cap_denied:
+    .skip 8                          // denied-invocation counter (#142)
 
 .section .text
 .align 4
@@ -197,7 +200,8 @@ cap_fn_app:
     ldp x29, x30, [sp], #16
     ret
 
-// cap_invoke(x0 = action_id_cstr) -> x0 = 0 on match, -1 if unknown
+// cap_invoke(x0 = action_id_cstr) -> handler result on match (0),
+// -1 if unknown, -13 (-EPERM) if the entry is not LIVE (#142 gate)
 .global cap_invoke
 .type cap_invoke, @function
 cap_invoke:
@@ -225,6 +229,43 @@ cap_invoke:
     add x21, x21, #1
     b 1b
 2:
+    // Permission gate (#142): only LIVE entries execute. Anything
+    // else is denied, counted, expdb-logged, and returns -EPERM.
+    ldr x10, [x9, #CAP_STATE_OFF]
+    adrp x11, cap_st_live
+    add x11, x11, :lo12:cap_st_live
+    cmp x10, x11
+    b.eq cap_allowed
+    adrp x10, g_cap_denied
+    add x10, x10, :lo12:g_cap_denied
+    ldr x11, [x10]
+    add x11, x11, #1
+    str x11, [x10]
+    sub sp, sp, #48
+    mov x10, sp
+    adr x11, str_cap_deny_pre
+cap_deny_copy:
+    ldrb w12, [x11], #1
+    strb w12, [x10], #1
+    cbnz w12, cap_deny_copy
+    sub x10, x10, #1                 // overwrite trailing NUL with the id
+    mov x11, x19
+cap_deny_id:
+    ldrb w12, [x11], #1
+    strb w12, [x10], #1
+    cbnz w12, cap_deny_id
+    mov x0, #3
+    adr x1, str_cap_comp
+    mov x2, sp
+    bl expdb_log_str
+    add sp, sp, #48
+    adrp x0, g_cap_last_msg
+    add x0, x0, :lo12:g_cap_last_msg
+    adr x1, str_cap_denied_msg
+    bl cap_append
+    mov x0, #-13                     // -EPERM
+    b 8f
+cap_allowed:
     ldr x10, [x9, #CAP_CALLS_OFF]
     add x10, x10, #1
     str x10, [x9, #CAP_CALLS_OFF]
@@ -364,6 +405,9 @@ msg_cap_sep:     .asciz "  "
 msg_cap_par:     .asciz " ("
 msg_cap_rpar:    .asciz ")"
 msg_cap_sys_pre:   .asciz "SYS.INFO [LIVE] up="
+str_cap_deny_pre:  .asciz "cap-deny "
+str_cap_comp:      .asciz "cap"
+str_cap_denied_msg: .asciz "denied (stub capability)"
 msg_cap_ms_irqs:   .asciz "ms irqs="
 msg_cap_sys_calls: .asciz " calls="
 msg_cap_app_ok:    .asciz "APP.DEMO launched pid="
