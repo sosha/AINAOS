@@ -1079,3 +1079,12 @@ on after boot). test_led.sh PASS (init/toggle 1,0,1,0/set/
 heartbeat vs fake PMIC, ledelf image); test_fault.sh + test_shell.sh
 still PASS. MT6795 image 92b59c6e... supersedes 3766b039... for the
 next flash (physical buzz + #58 enumeration checks ride along).
+
+**#146 SMP reset-park for secure=on (host, 2026-12-15):** secondaries
+that firmware starts at the reset vector now park at _start on a
+.data release flag (immune to the BSS-zero race) before any MMIO;
+smp_init phase-A releases them (no HVC needed where PSCI is
+SMC@EL3), phase-B CPU_ONs only still-off cores. test_smp.sh PASS
+all cases incl. new single-banner assert; shell/stage2/fault
+regressions PASS. MT6795 image 9eb9b20b... supersedes 92b59c6e...
+(also protects kernshell builds if LK ever releases all cores).

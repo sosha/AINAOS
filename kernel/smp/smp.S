@@ -20,6 +20,11 @@
 // tables core 0 already built (mmu_enable). It then reports its MPIDR and
 // parks in wfi.
 //
+// Cores that firmware instead starts at the reset vector alongside the
+// boot CPU (QEMU virt,secure=on — issue #146) never see CPU_ON: they
+// park at _start on g_smp_release and join this same path via
+// secondary_reset_entry once smp_init sets their flag (phase A).
+//
 // The scheduler is still single-core (P2-05), so secondaries never run tasks:
 // parking keeps them from touching the TCB array until per-core run queues and
 // spinlocks exist. Starting them only proves CPU_ON works and that a secondary
@@ -27,6 +32,16 @@
 
 .equ MAX_CPUS,             8
 .equ SECONDARY_STACK_SIZE, 4096
+
+// Reset-park release flags (#146): one word per CPU, set by smp_init
+// for cores that firmware started at the reset vector and that are
+// parked in _start (boot/start.S). In .data (not .bss) so the boot
+// CPU's BSS zero loop cannot race a parked core's poll with garbage.
+.section .data
+.align 8
+.global g_smp_release
+g_smp_release:
+    .zero MAX_CPUS * 8
 
 .section .bss
 .align 12
@@ -45,6 +60,11 @@ g_smp_started:
 .global g_smp_online
 g_smp_online:
     .zero 8
+
+.align 8
+.global g_smp_cpu_online
+g_smp_cpu_online:
+    .zero MAX_CPUS * 8               // per-CPU arrival flags (aff0-indexed)
 
 .align 4
 // Serialises the multi-line CPU_ON report. Secondaries all write the same
@@ -77,11 +97,46 @@ smp_init:
     mov x19, #1                      // x19 = candidate CPU
     mov x20, #0                      // x20 = successfully started
 
+    // Phase A (#146): release cores that reset-started and are parked
+    // at _start (QEMU virt,secure=on starts every core; the PSCI
+    // conduit there is SMC@EL3, so CPU_ON via HVC is not an option for
+    // them). Cores held off by firmware ignore the flags and are
+    // CPU_ON'd in phase B below. Bounded 200 ms wait for reports.
+    adrp x21, g_smp_release
+    add x21, x21, :lo12:g_smp_release
+    mov x22, #1
+1:
+    mov x9, #1
+    str x9, [x21, x22, lsl #3]
+    add x22, x22, #1
+    cmp x22, #MAX_CPUS
+    b.lo 1b
+    dsb ish
+    adrp x21, g_smp_online
+    add x21, x21, :lo12:g_smp_online
+    mov x22, #0
+2:
+    ldr x9, [x21]
+    cmp x9, #(MAX_CPUS - 1)
+    b.hs 3f
+    cmp x22, #200
+    b.hs 3f
+    mov x0, #10
+    bl udelay                        // 10 ms
+    add x22, x22, #10
+    b 2b
+3:
+    ldr x20, [x21]                   // x20 = cores online from phase A
+
 1:
     cmp x19, #MAX_CPUS
     b.ge 2f
     cmp x19, x23
     b.eq 5f                          // never CPU_ON the boot CPU
+    adrp x9, g_smp_cpu_online
+    add x9, x9, :lo12:g_smp_cpu_online
+    ldr x9, [x9, x19, lsl #3]
+    cbnz x9, 5f                      // already online via phase A
 
     // stack_top = secondary_stacks + (cpu + 1) * SECONDARY_STACK_SIZE
     adrp x9, secondary_stacks
@@ -204,11 +259,27 @@ smp_console_unlock:
 // ------------------------------------------------------------
 // secondary_entry — first code a CPU_ON'd core runs.
 // x0 = stack top passed as the PSCI context id.
+// secondary_reset_entry — a reset-started core released from the
+// _start park loop (#146): x10 = aff0, sp not yet valid. Both paths
+// join at secondary_common with a private stack installed.
 // ------------------------------------------------------------
+.global secondary_reset_entry
+.type secondary_reset_entry, @function
+secondary_reset_entry:
+    adrp x0, secondary_stacks
+    add x0, x0, :lo12:secondary_stacks
+    mov x1, #SECONDARY_STACK_SIZE
+    add x2, x10, #1
+    mul x1, x2, x1
+    add x0, x0, x1                   // mirror smp_init's stack-top math
+    mov sp, x0
+    b secondary_common
+
 .global secondary_entry
 .type secondary_entry, @function
 secondary_entry:
     mov sp, x0                       // private stack: safe before any memory use
+secondary_common:
     msr daifset, #0xf                // secondaries do not take interrupts yet
 
     adrp x0, __vectors_start2
@@ -238,6 +309,13 @@ secondary_entry:
     bl uart_puts
 
     bl smp_console_unlock
+
+    // Per-CPU arrival flag (phase-A/B accounting in smp_init).
+    adrp x1, g_smp_cpu_online
+    add x1, x1, :lo12:g_smp_cpu_online
+    and x2, x19, #0xff
+    mov x3, #1
+    str x3, [x1, x2, lsl #3]
 
     // Publish arrival. LDXR/STXR avoids losing a count if two secondaries
     // report at the same time.

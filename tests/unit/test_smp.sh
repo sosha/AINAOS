@@ -84,6 +84,16 @@ check_multi() {
         fail=1
     fi
 
+    # Exactly one boot banner: secondaries must park at _start instead
+    # of racing the boot path (#146).
+    banners=$(grep -cF "AINAOS boot/start.S" "$log" || true)
+    if [ "$banners" = "1" ]; then
+        echo "  ok: $label single boot banner (secondaries parked, no race)"
+    else
+        echo "  FAIL: $label printed $banners boot banners (secondaries raced _start)"
+        fail=1
+    fi
+
     if faults; then
         echo "  FAIL: $label took a fault"
         fail=1

@@ -6,6 +6,26 @@
 .global _start
 .type _start, @function
 _start:
+// SMP reset park (#146): on machines where firmware starts every core
+// (QEMU virt,secure=on; some real firmware), secondaries must not race
+// the boot CPU through MMIO/GIC setup below. Park aff0 != 0 cores here
+// until smp_init sets their g_smp_release flag (in .data, so the BSS
+// zero loop on the boot CPU cannot race the poll), then enter the same
+// secondary bring-up tail as a PSCI CPU_ON release. Cores held off by
+// firmware (plain virt, MT6795 LK) never reach this code. x9/x10 only;
+// incoming x0 (DTB pointer) is preserved for the boot CPU path.
+mrs x9, mpidr_el1
+and x9, x9, #0xff
+cbz x9, smp_primary_entry
+mov x10, x9                        // x10 = aff0 across the park loop
+smp_park_loop:
+adrp x9, g_smp_release
+add x9, x9, :lo12:g_smp_release
+ldr x9, [x9, x10, lsl #3]
+cbnz x9, secondary_reset_entry
+wfi
+b smp_park_loop
+smp_primary_entry:
 // Save incoming x0 (DTB physical pointer from LK / QEMU per ARM64 boot ABI)
 // in x20 until .bss is zeroed; x20 is untouched across the EL3 drop and BSS loop.
 mov x20, x0
