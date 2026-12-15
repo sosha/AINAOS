@@ -838,6 +838,12 @@ shell_execute:
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_usbtest
+    bl str_eq
+    cbnz w0, do_usbtest
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
     adr x1, cmd_touch
     bl str_eq
     cbnz w0, do_touch
@@ -1894,6 +1900,25 @@ pwrkey_usage:
     adr x0, msg_pwrkey_usage
     bl uart_puts
     b exec_done
+
+// usbtest — run the EP0 selftest against the fake MUSB regfile
+// (USB_EP0_TEST builds only; see hal/usb_ep0.S, tests/unit/test_usb_ep0.sh).
+do_usbtest:
+#ifdef USB_EP0_TEST
+    bl usb_ep0_selftest
+    cbnz x0, usbtest_fail
+    adr x0, msg_usbtest_pass
+    bl uart_puts
+    b exec_done
+usbtest_fail:
+    adr x0, msg_usbtest_fail
+    bl uart_puts
+    b exec_done
+#else
+    adr x0, msg_usbtest_skip
+    bl uart_puts
+    b exec_done
+#endif
 
 // clock_check_alarm() — #49 alarm check, called at every
 // shell_execute entry. Fires "ALARM HH:MM" once when the local
@@ -3052,7 +3077,8 @@ msg_help:
            "  reboot            PSCI SYSTEM_RESET (TOPRGU fallback)\r\n" \
            "  poweroff          PSCI SYSTEM_OFF (TOPRGU reset fallback)\r\n" \
            "  clock [set|tz|alarm]  wall clock: show/set time, tz, alarm (#49)\r\n" \
-           "  pwrkey [inject|release]  PMIC power button: status/inject (#46)\r\n"
+           "  pwrkey [inject|release]  PMIC power button: status/inject (#46)\r\n" \
+           "  usbtest             EP0 selftest vs fake MUSB regs (test builds, #58)\r\n"
 cmd_help:     .asciz "help"
 cmd_echo:     .asciz "echo"
 cmd_history:  .asciz "history"
@@ -3083,6 +3109,7 @@ cmd_focus:    .asciz "focus"
 cmd_kpd:      .asciz "kpd"
 cmd_clock:    .asciz "clock"
 cmd_pwrkey:   .asciz "pwrkey"
+cmd_usbtest:  .asciz "usbtest"
 str_empty:    .asciz ""
 cmd_touch:    .asciz "touch"
 cmd_harness:  .asciz "harness"
@@ -3149,6 +3176,9 @@ msg_reboot_fb:
     .asciz "reboot: TOPRGU watchdog reset\r\n"
 msg_reboot_fb_ret:
     .asciz "reboot: fallback returned (no reset)\r\n"
+msg_usbtest_pass: .asciz "usbtest: PASS\r\n"
+msg_usbtest_fail: .asciz "usbtest: FAIL\r\n"
+msg_usbtest_skip: .asciz "usbtest: needs USB_EP0_TEST build\r\n"
 msg_poweroff:
     .asciz "poweroff: PSCI SYSTEM_OFF\r\n"
 msg_poweroff_fail:

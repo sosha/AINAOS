@@ -181,7 +181,7 @@ ifeq ($(START_MARKERS),1)
     AARCH64_FLAGS += -DSTART_MARKERS
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself faultelf coreelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf
+.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf coreelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -388,6 +388,25 @@ $(PWR_ELF): $(PAYLOAD_SRCS) $(LDS) $(PWR_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DPWRKEY_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(PWR_SYMTAB)
 
 pwrself: $(PWR_ELF)
+
+# USB EP0 test image (#58): full payload + hal/usb_ep0.S with
+# -DUSB_EP0_TEST (fake MUSB HDRC regfile + FIFO capture). Used by
+# tests/unit/test_usb_ep0.sh to drive the EP0 state machine.
+USB_ELF     := $(BUILD)/ainaos.$(PLATFORM).usbself.elf
+USB_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).usbself.nosym.elf
+USB_SYMTAB := $(BUILD)/symtab.$(PLATFORM).usbself.S
+
+$(USB_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(APPDEMO_AINA)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DUSB_EP0_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(USB_SYMTAB): $(USB_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(USB_NOSYM) --out $@
+
+$(USB_ELF): $(PAYLOAD_SRCS) $(LDS) $(USB_SYMTAB) $(APPDEMO_AINA)
+	$(CC) $(AARCH64_FLAGS) -DUSB_EP0_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(USB_SYMTAB)
+
+usbself: $(USB_ELF)
 
 # Unknown/spurious IRQ self-test image (issue #22).
 $(IRQ_NOSYM): $(PAYLOAD_SRCS) $(LDS)

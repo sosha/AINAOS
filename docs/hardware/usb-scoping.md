@@ -93,12 +93,26 @@ Done:
   file, extracts `.rodata.usbdescr`, runs the checker, and flips a
   descriptor byte to prove corruption is rejected.
 
+Done (validated against a fake MUSB HDRC regfile on QEMU):
+
+- EP0 control-transfer state machine (`hal/usb_ep0.S`): `USB_REQ_*`
+  decode, `SET_ADDRESS`, `SET_CONFIGURATION`/`GET_CONFIGURATION`,
+  `GET_DESCRIPTOR` served from the tables above, `GET_STATUS`,
+  `SET_INTERFACE`/`GET_INTERFACE`, and CDC `SET_LINE_CODING`/
+  `GET_LINE_CODING` state. The sequences mirror the kernel BSP gadget
+  EP0 code (`musb_gadget_ep0.c`): SETUP read + `SVDRXPKTRDY` ack +
+  `RXPKTRDY` poll, ≤64 B IN packets with `TXPKTRDY`/`DATAEND`,
+  `SENDSTALL` on unknown requests. `tests/unit/test_usb_ep0.sh`
+  drives full control transfers through the `usbtest` shell command
+  against the fake register block (`-DUSB_EP0_TEST`).
+
 Not done (needs the device or a register map we do not hold):
 
-- EP0 control-transfer state machine: `USB_REQ_*` decode, `SET_ADDRESS`,
-  `SET_CONFIGURATION`, `GET_DESCRIPTOR` served from the tables above,
-  `SET_LINE_CODING`/`GET_LINE_CODING` state.
-- MUSB CSR/FIFO programming and the endpoint interrupt handler.
+- Bulk endpoint programming (EP1 interrupt IN, EP2/EP3 bulk) and the
+  MUSB endpoint interrupt handler (SPI 73) — the EP0 engine above is
+  poll-driven and EP0-only.
+- Silicon confirmation of the real HDRC register path (`0x11200000`):
+  the QEMU fake validates protocol logic, not hardware behaviour.
 - USB PHY clock/reset-unlock in PERICFG (`0x10003000` region; clock
   gate bit for USB0 recovered from mt_clkmgr.c — see Phase 1 above).
   The offsets in section 1 are read-only probe targets, not yet confirmed writes; this
@@ -106,11 +120,12 @@ Not done (needs the device or a register map we do not hold):
   `docs/hardware/power.md` and needs a hardware session before code that
   pokes them can be trusted.
 
-Until those exist, the descriptor blob is inert data: it costs a few
-hundred bytes of `.rodata` and is validated by the host test, but nothing
-enumerates yet. Phase 1's `musb_probe_selftest` remains the only code that
-touches `0x11200000`. See `usb-phase3-blocker.md` for the Phase 3
-blocker report (register map unknown).
+Until the bulk endpoints and PHY/clock unlock exist, the descriptor
+blob plus EP0 engine still cannot enumerate on hardware: the blob is
+validated by the host test and the EP0 state machine by the QEMU fake
+regfile test, but nothing enumerates yet. Phase 1's
+`musb_probe_selftest` remains the only code that touches `0x11200000`
+on silicon. See `usb-phase3-blocker.md` for the Phase 3 status.
 
 ---
 
