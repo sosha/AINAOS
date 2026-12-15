@@ -1212,6 +1212,10 @@ fb_ui_render:
     b.eq ui_screen_calc
     cmp w10, #9
     b.eq ui_screen_files
+    cmp w10, #10
+    b.eq ui_screen_clock
+    cmp w10, #11
+    b.eq ui_screen_settings
 
     // Screen 0: HOME (Metro Panorama + Accordion Drawers)
     LOAD_U32 w0, COL_INK
@@ -1934,6 +1938,576 @@ ui_drawer_caps:
     mov w5, #3
     bl gui_fb_draw_text
     b ui_home_tiles_done
+
+// fmt2dec(w0 = 0..99, x1 = dst) -> x1 = dst+2 (no NUL written).
+// Two zero-padded decimal digits; clobbers w9-w11. Preserves x19+.
+fmt2dec:
+    mov w9, #10
+    udiv w10, w0, w9
+    msub w11, w10, w9, w0
+    add w10, w10, #'0'
+    strb w10, [x1]
+    add w11, w11, #'0'
+    strb w11, [x1, #1]
+    add x1, x1, #2
+    ret
+
+// ---- Screen 10: Clock (#49 PDA apps) -------------------------------------
+// Big local time (clock_now_sod, shell.S), TZ offset and alarm lines,
+// buttons for TZ-/+ (bands y1000), ALARM-/+ (y1300), ARM toggle (y1600).
+// Tap hits: 50 TZ-, 51 TZ+, 52 ALM-, 53 ALM+, 54 ARM. Setting the base
+// time itself stays shell-only (`clock set`) for now.
+ui_screen_clock:
+    LOAD_U32 w0, COL_INK
+    bl gui_fb_clear
+    mov x0, #48
+    mov x1, #48
+    mov x2, #1344
+    mov x3, #112
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #48
+    mov x1, #48
+    mov x2, #12
+    mov x3, #112
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+    mov x0, #76
+    mov x1, #84
+    adr x2, ui_clock_title
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    bl clock_now_sod
+    mov x19, x0                      // sod
+    mov x9, #3600
+    udiv w21, w19, w9                // hh
+    mov x9, #60
+    udiv x10, x19, x9                // total minutes
+    mov w11, #60
+    mul w11, w21, w11
+    sub w22, w10, w11                // mm
+    mov w10, #60
+    mul w10, w21, w10
+    add w10, w10, w22
+    mov w11, #60
+    mul w10, w10, w11
+    sub w23, w19, w10                // ss
+
+    adrp x20, ui_clock_buf
+    add x20, x20, :lo12:ui_clock_buf
+    mov w0, w21
+    mov x1, x20
+    bl fmt2dec
+    mov x20, x1
+    mov w9, #':'
+    strb w9, [x20], #1
+    mov w0, w22
+    mov x1, x20
+    bl fmt2dec
+    mov x20, x1
+    mov w9, #':'
+    strb w9, [x20], #1
+    mov w0, w23
+    mov x1, x20
+    bl fmt2dec
+    mov x20, x1
+    strb wzr, [x20]
+    mov x0, #76
+    mov x1, #300
+    adrp x2, ui_clock_buf
+    add x2, x2, :lo12:ui_clock_buf
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #10
+    bl gui_fb_draw_text
+
+    // TZ line: "TZ +HH:MM" in ui_clock_tzbuf.
+    adrp x20, ui_clock_tzbuf
+    add x20, x20, :lo12:ui_clock_tzbuf
+    mov w9, #'T'
+    strb w9, [x20], #1
+    mov w9, #'Z'
+    strb w9, [x20], #1
+    mov w9, #' '
+    strb w9, [x20], #1
+    adrp x9, g_clock_tz_min
+    add x9, x9, :lo12:g_clock_tz_min
+    ldr x9, [x9]
+    cmp x9, #0
+    b.ge 1f
+    mov w10, #'-'
+    b 2f
+1:
+    mov w10, #'+'
+2:
+    strb w10, [x20], #1
+    cmp x9, #0
+    b.ge 3f
+    neg x9, x9
+3:
+    mov x10, #60
+    udiv x11, x9, x10                // tz hh
+    msub x12, x11, x10, x9           // tz mm
+    mov w0, w11
+    mov x1, x20
+    bl fmt2dec
+    mov x20, x1
+    mov w9, #':'
+    strb w9, [x20], #1
+    mov w0, w12
+    mov x1, x20
+    bl fmt2dec
+    mov x20, x1
+    strb wzr, [x20]
+    mov x0, #76
+    mov x1, #560
+    adrp x2, ui_clock_tzbuf
+    add x2, x2, :lo12:ui_clock_tzbuf
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    // Alarm line: label + HH:MM + ARMED/OFF state.
+    mov x0, #76
+    mov x1, #700
+    adr x2, ui_clock_alarm_lbl
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    adrp x9, g_clock_alarm_sod
+    add x9, x9, :lo12:g_clock_alarm_sod
+    ldr x19, [x9]                    // alarm sod
+    mov x10, #3600
+    udiv x11, x19, x10               // ahh
+    adrp x20, ui_clock_buf
+    add x20, x20, :lo12:ui_clock_buf
+    mov w0, w11
+    mov x1, x20
+    bl fmt2dec
+    mov x20, x1
+    mov w9, #':'
+    strb w9, [x20], #1
+    mov x10, #60
+    udiv x11, x19, x10               // total minutes
+    mov x12, #3600
+    udiv x13, x19, x12               // ahh again
+    mov x14, #60
+    mul x13, x13, x14
+    sub x11, x11, x13                // amm = total_min - ahh*60
+    mov w0, w11
+    mov x1, x20
+    bl fmt2dec
+    mov x20, x1
+    strb wzr, [x20]
+    mov x0, #300
+    mov x1, #700
+    adrp x2, ui_clock_buf
+    add x2, x2, :lo12:ui_clock_buf
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    adrp x9, g_clock_alarm_armed
+    add x9, x9, :lo12:g_clock_alarm_armed
+    ldr x9, [x9]
+    mov x0, #560
+    mov x1, #700
+    cbnz x9, 4f
+    adr x2, ui_clock_off
+    LOAD_U32 w3, COL_MUTED
+    b 5f
+4:
+    adr x2, ui_clock_armed
+    LOAD_U32 w3, COL_ORANGE
+5:
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    // Buttons: TZ row (y1000), ALARM row (y1300), ARM row (y1600).
+    mov x0, #48
+    mov x1, #1000
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #720
+    mov x1, #1000
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #80
+    mov x1, #1044
+    adr x2, ui_clk_tzm
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    mov x0, #752
+    mov x1, #1044
+    adr x2, ui_clk_tzp
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    mov x0, #48
+    mov x1, #1300
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #720
+    mov x1, #1300
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #80
+    mov x1, #1344
+    adr x2, ui_clk_almm
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    mov x0, #752
+    mov x1, #1344
+    adr x2, ui_clk_almp
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    adrp x9, g_clock_alarm_armed
+    add x9, x9, :lo12:g_clock_alarm_armed
+    ldr x9, [x9]
+    mov x0, #48
+    mov x1, #1600
+    mov x2, #1344
+    mov x3, #140
+    cbnz x9, 6f
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #80
+    mov x1, #1644
+    adr x2, ui_clock_arm
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    b 7f
+6:
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+    mov x0, #80
+    mov x1, #1644
+    adr x2, ui_clock_disarm
+    LOAD_U32 w3, COL_INK
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+7:
+    mov x0, #76
+    mov x1, #1900
+    adr x2, ui_clock_hint
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    b ui_blit_backbuf
+
+// tap_clock: bands TZ [1000,1140) ALM [1300,1440) ARM [1600,1740), x<720 = minus.
+tap_clock:
+    cmp x20, #1000
+    b.lo tap_miss
+    cmp x20, #1140
+    b.lo tc_tz
+    cmp x20, #1300
+    b.lo tap_miss
+    cmp x20, #1440
+    b.lo tc_alm
+    cmp x20, #1600
+    b.lo tap_miss
+    cmp x20, #1740
+    b.hs tap_miss
+    // ARM toggle
+    adrp x9, g_clock_alarm_armed
+    add x9, x9, :lo12:g_clock_alarm_armed
+    ldr x10, [x9]
+    eor x10, x10, #1
+    str x10, [x9]
+    cbz x10, tc_done54
+    adrp x9, g_clock_prev_valid
+    add x9, x9, :lo12:g_clock_prev_valid
+    str wzr, [x9]                    // arming: resample (no instant fire)
+    b tc_done54
+tc_tz:
+    cmp x19, #720
+    b.lo tc_tz_minus
+    adrp x11, g_clock_tz_min
+    add x11, x11, :lo12:g_clock_tz_min
+    ldr x9, [x11]
+    add x9, x9, #60
+    mov x10, #840
+    cmp x9, x10
+    csel x9, x9, x10, le
+    str x9, [x11]
+    mov w21, #51
+    b tc_tz_inv
+tc_tz_minus:
+    adrp x11, g_clock_tz_min
+    add x11, x11, :lo12:g_clock_tz_min
+    ldr x9, [x11]
+    sub x9, x9, #60
+    mov x10, #840
+    neg x10, x10
+    cmp x9, x10
+    csel x9, x10, x9, lt
+    str x9, [x11]
+    mov w21, #50
+tc_tz_inv:
+    adrp x9, g_clock_prev_valid
+    add x9, x9, :lo12:g_clock_prev_valid
+    str wzr, [x9]                    // tz jump: resample alarm checker
+    b tc_done
+tc_alm:
+    cmp x19, #720
+    b.lo tc_alm_minus
+    adrp x11, g_clock_alarm_sod
+    add x11, x11, :lo12:g_clock_alarm_sod
+    ldr x9, [x11]
+    add x9, x9, #3600
+    movz x10, #0x5180
+    movk x10, #1, lsl #16            // 86400
+    cmp x9, x10
+    b.lo tc_alm_store_p
+    sub x9, x9, x10
+tc_alm_store_p:
+    str x9, [x11]
+    mov w21, #53
+    b tc_done
+tc_alm_minus:
+    adrp x11, g_clock_alarm_sod
+    add x11, x11, :lo12:g_clock_alarm_sod
+    ldr x9, [x11]
+    sub x9, x9, #3600
+    cmp x9, #0
+    b.ge tc_alm_store_m
+    movz x10, #0x5180
+    movk x10, #1, lsl #16            // 86400
+    add x9, x9, x10
+tc_alm_store_m:
+    str x9, [x11]
+    mov w21, #52
+    b tc_done
+tc_done54:
+    mov w21, #54
+tc_done:
+    bl fb_ui_render
+    mov x0, x21
+    b tap_done
+
+// ---- Screen 11: Settings (#49: brightness + volume) ----------------------
+// Brightness buttons drive pwm_set_level (hal/pwm_hal.S); volume is
+// stored (persisted with the notes block) until the audio driver
+// lands -- the hint line says so on-screen. Hits: 60 BRIGHT-, 61 BRIGHT+,
+// 62 VOL-, 63 VOL+. Bands: bright y[1000,1140), vol y[1300,1440), x<720 = minus.
+ui_screen_settings:
+    LOAD_U32 w0, COL_INK
+    bl gui_fb_clear
+    mov x0, #48
+    mov x1, #48
+    mov x2, #1344
+    mov x3, #112
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #48
+    mov x1, #48
+    mov x2, #12
+    mov x3, #112
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+    mov x0, #76
+    mov x1, #84
+    adr x2, ui_set_title
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    // BRIGHTNESS label + percent value.
+    mov x0, #76
+    mov x1, #300
+    adr x2, ui_set_bright
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    adrp x9, g_settings_bright
+    add x9, x9, :lo12:g_settings_bright
+    ldr x9, [x9]
+    adr x10, ui_bright_levels
+    ldr w10, [x10, x9, lsl #2]         // level 0..1023
+    mov w11, #100
+    mul w10, w10, w11
+    mov w11, #1023
+    udiv w10, w10, w11                 // percent
+    mov x0, #560
+    mov x1, #290
+    mov x2, x10
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #6
+    bl gui_fb_draw_dec
+
+    // VOLUME label + value.
+    mov x0, #76
+    mov x1, #700
+    adr x2, ui_set_vol
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    adrp x9, g_settings_volume
+    add x9, x9, :lo12:g_settings_volume
+    ldr x9, [x9]
+    mov x0, #560
+    mov x1, #690
+    mov x2, x9
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #6
+    bl gui_fb_draw_dec
+
+    // Brightness buttons.
+    mov x0, #48
+    mov x1, #1000
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #720
+    mov x1, #1000
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #80
+    mov x1, #1044
+    adr x2, ui_set_bm
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    mov x0, #752
+    mov x1, #1044
+    adr x2, ui_set_bp
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    // Volume buttons.
+    mov x0, #48
+    mov x1, #1300
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #720
+    mov x1, #1300
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #80
+    mov x1, #1344
+    adr x2, ui_set_vm
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    mov x0, #752
+    mov x1, #1344
+    adr x2, ui_set_vp
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    mov x0, #76
+    mov x1, #1900
+    adr x2, ui_set_hint
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    b ui_blit_backbuf
+
+tap_settings:
+    cmp x20, #1000
+    b.lo tap_miss
+    cmp x20, #1140
+    b.lo ts_bright
+    cmp x20, #1300
+    b.lo tap_miss
+    cmp x20, #1440
+    b.lo ts_vol
+    b tap_miss
+ts_bright:
+    adrp x11, g_settings_bright
+    add x11, x11, :lo12:g_settings_bright
+    ldr x9, [x11]
+    cmp x19, #720
+    b.lo ts_b_minus
+    add x9, x9, #1
+    mov x10, #8
+    cmp x9, x10
+    csel x9, x9, x10, le
+    mov w21, #61
+    b ts_b_apply
+ts_b_minus:
+    sub x9, x9, #1
+    cmp x9, #0
+    csel x9, xzr, x9, lt
+    mov w21, #60
+ts_b_apply:
+    str x9, [x11]
+    adr x10, ui_bright_levels
+    ldr w0, [x10, x9, lsl #2]          // level for new idx
+    bl pwm_set_level
+    bl notes_save
+    b ts_done
+ts_vol:
+    adrp x11, g_settings_volume
+    add x11, x11, :lo12:g_settings_volume
+    ldr x9, [x11]
+    cmp x19, #720
+    b.lo ts_v_minus
+    add x9, x9, #1
+    mov x10, #15
+    cmp x9, x10
+    csel x9, x9, x10, le
+    mov w21, #63
+    b ts_v_apply
+ts_v_minus:
+    sub x9, x9, #1
+    cmp x9, #0
+    csel x9, xzr, x9, lt
+    mov w21, #62
+ts_v_apply:
+    str x9, [x11]
+    bl notes_save
+ts_done:
+    bl fb_ui_render
+    mov x0, x21
+    b tap_done
 
 // ---- Screen 1: Lock Screen (Metro, #125 tranche 2) -----------------------
 ui_screen_lock:
@@ -3076,6 +3650,10 @@ ui_tap:
     b.eq tap_notes
     cmp w10, #8
     b.eq tap_calc
+    cmp w10, #10
+    b.eq tap_clock
+    cmp w10, #11
+    b.eq tap_settings
     cbz w10, tap_home
 
     // On Lock or Harness screen, tapping unlocks / returns Home
@@ -3703,6 +4281,27 @@ ui_lock_open:  .asciz "PUSH THIS SLAB UP TO OPEN"
 ui_hws_title:  .asciz "AINA HARNESS WORKSPACE"
 ui_notes_title: .asciz "NOTES"
 ui_notes_empty: .asciz "(empty)"
+ui_clock_title: .asciz "CLOCK"
+ui_clk_tzm:   .asciz "TZ -"
+ui_clk_tzp:   .asciz "TZ +"
+ui_clk_almm:  .asciz "ALARM -"
+ui_clk_almp:  .asciz "ALARM +"
+ui_clock_arm:   .asciz "ARM ALARM"
+ui_clock_disarm: .asciz "DISARM ALARM"
+ui_clock_alarm_lbl: .asciz "ALARM"
+ui_clock_armed: .asciz "ARMED"
+ui_clock_off:   .asciz "OFF"
+ui_clock_hint:  .asciz "SET TIME: SHELL CLOCK SET"
+ui_set_title:   .asciz "SETTINGS"
+ui_set_bright:  .asciz "BRIGHTNESS"
+ui_set_vol:     .asciz "VOLUME"
+ui_set_bm:      .asciz "BRIGHT -"
+ui_set_bp:      .asciz "BRIGHT +"
+ui_set_vm:      .asciz "VOL -"
+ui_set_vp:      .asciz "VOL +"
+ui_set_hint:    .asciz "VOLUME APPLIES WITH AUDIO DRIVER"
+ui_bright_levels:
+    .word 0, 128, 256, 384, 512, 640, 768, 896, 1023
 ui_calc_title:  .asciz "CALCULATOR"
 ui_files_title: .asciz "FILES"
 ui_files_none:  .asciz "GPT: NO VALID PARTITION TABLE"
