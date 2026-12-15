@@ -129,26 +129,56 @@ Done (validated against a fake MUSB HDRC regfile on QEMU):
   by `phy-clock`/`phy-reset`/`phy-poweron` cases in
   `test_usb_ep0.sh` against fake PERICFG/PHY cells.
 
+- HS slew-rate calibration (`usb_hs_slew_cal`, verbatim
+  `hs_slew_rate_cal`): ring-oscillator on, frequency-meter setup
+  at PHY+0x700, valid-bit poll (3 s bound), `value` rounding math
+  `(1024*48*28)/FM_OUT`, default 4 on timeout, slew nibble to
+  `0x15`. Validated by the `hs-slew` case (both paths).
+- BC1.2 charger-type detection (`hal/usb_bc12.S`): the kernel
+  `hw_bc12_*` FSM over MT6332 PMIC registers via PWRAP
+  (`CORE_CON0` fields, `STA_CON0` CMP_OUT, `CHR_CON16` RST, E1/E2
+  CID encodings) with `Charger_Detect_Init/Release` equivalents
+  (PERI clock + PHY `0x1A` BC11_SW_EN). Classifies SDP/CDP/DCP/
+  nonstandard/Apple-2.1A; all five branches validated against a
+  scripted fake PMIC (`bc12-*` cases). Source extracted to
+  `reference/lineage-kernel/.../pmic_chr_type_det.c`.
+- Mentor HSDMA endpoint DMA (`hal/usb_dma.S`): channel
+  programming per `musbhsdma.c` `configure_channel` (addr/count
+  then CONTROL with ENABLE|IRQEN|INCR16|ep|TRANSMIT|MODE1),
+  gadget CSR handling (TX DMAENAB sans AUTOSET; RX
+  AUTOCLEAR/DMAENAB/DMAMODE writes), INTR poll+ack completion,
+  and the kernel-order abort sequence. Validated by
+  `dma-tx`/`dma-rx`/`dma-abort` cases against the fake DMA window.
+- Boot-time bring-up wiring: `usb_boot_init()` (clock ungate →
+  INFRA hook → reset pulse → PHY power-on → HS slew → EP0 →
+  endpoints → `INTRUSBE=0xF7` restore → SPI 73 route) called from
+  `platform/mt6795/platform_init.S` after MMU/GIC init.
+  MT6795-only by construction (excluded from QEMU builds, and the
+  body is `PLATFORM_MT6795`-guarded); compile-verified via the
+  mt6795 kernshell build.
+
 Not done (needs the device or a register map we do not hold):
 
-- Silicon confirmation of the real HDRC/PERICFG/PHY register paths
-  (`0x11200000`, `0x10003000`, `0x11210800`): the QEMU fakes
-  validate protocol logic and register programming, not hardware
-  behaviour. This is the same class of gap as the charger AUXADC
-  path in `docs/hardware/power.md`.
-- INFRACFG `MT_CG_INFRA_USB(_MCU)` clock enables from the kernel's
-  `usb_enable_clock()`: those enum bits are absent from the
-  extracted `mt_clkmgr.h`, so they are not programmed yet.
-- HS slew-rate calibration / BC1.2 detect (kernel `usb20_phy.c`
-  sequences beyond power-on), endpoint DMA (QMU), and wiring
-  `usb_phy_init`/`usb_endpoints_init` into a boot-time bring-up
-  path (today they run only from the `usbtest` selftest).
+- Silicon confirmation of the real HDRC/PERICFG/PHY/PMIC register
+  paths (`0x11200000`, `0x10003000`, `0x11210800`, PWRAP): the
+  QEMU fakes validate protocol logic and register programming,
+  not hardware behaviour. This is the same class of gap as the
+  charger AUXADC path in `docs/hardware/power.md`.
+- INFRACFG `MT_CG_INFRA_USB(_MCU)` clock bits: absent from every
+  local source (full kernel-ZIP scan finds only the four
+  `usb20_phy.c` call sites; no enum definition). `usb_infra_clock_on()`
+  implements the exact `PDN_CLR` mechanism with sentinel-disabled
+  bits — no values are invented; fill the equates when recovered
+  from the TRM/LK.
+- MTK QMU/GPD DMA engine: base offset `MUSB_QMUBASE` is defined
+  nowhere in the local kernel sources, so the QMU descriptor
+  engine cannot be programmed yet (the HSDMA path above is the
+  grounded DMA engine).
 
 Until silicon confirmation exists, the descriptor blob plus EP0,
-bulk endpoints, IRQ handler, and PHY unlock still cannot enumerate
-on hardware: everything is validated against fakes, but nothing
-enumerates yet. Phase 1's `musb_probe_selftest` remains the only
-code that touches `0x11200000` on silicon. See
+bulk endpoints, IRQ handler, PHY unlock/slew, BC1.2, and HSDMA
+still cannot enumerate on hardware: everything is validated
+against fakes, but nothing enumerates yet. See
 `usb-phase3-blocker.md` for the Phase 3 status.
 
 ---

@@ -65,6 +65,7 @@ g_fake_btx:         .skip 256          // bulk TX FIFO capture 4x64
 g_fake_btx_pos:     .skip 32
 g_fake_bpkt:        .skip 256          // completed bulk packets 4x64
 g_fake_bpktlen:     .skip 32
+g_fake_dma:         .skip 256          // HSDMA window 0x200..0x2FF (#58 DMA)
 #endif
 
 .section .text
@@ -297,7 +298,15 @@ rd16_hi:
     b.eq rd16_regs16
     cmp x0, #0x66
     b.eq rd16_regs16
-    b rd16_zero
+    cmp x0, #0x200
+    b.lo rd16_zero
+    cmp x0, #0x300
+    b.hs rd16_zero
+    sub x0, x0, #0x200
+    adrp x9, g_fake_dma
+    add x9, x9, :lo12:g_fake_dma
+    ldrh w0, [x9, x0]
+    ret
 rd16_indexed:
     sub x11, x0, #0x10
     lsr x11, x11, #1                   // cell 0..7 (even offsets)
@@ -418,6 +427,41 @@ uw16_notintr:
     b.eq uw16_regs16
     cmp x20, #0x66
     b.eq uw16_regs16
+    cmp x20, #0x200
+    b.lo uw16_notdma
+    cmp x20, #0x300
+    b.hs uw16_done
+    // HSDMA window: INTR (0x200) is write-1-to-clear; CONTROL writes
+    // with ENABLE set raise the channel INTR bit (instant engine).
+    cmp x20, #0x200
+    b.ne uw16_dma_store
+    adrp x9, g_fake_dma
+    add x9, x9, :lo12:g_fake_dma
+    ldrh w11, [x9]
+    bic w11, w11, w19
+    strh w11, [x9]
+    b uw16_done
+uw16_dma_store:
+    sub x11, x20, #0x200
+    adrp x9, g_fake_dma
+    add x9, x9, :lo12:g_fake_dma
+    strh w19, [x9, x11]
+    and x12, x11, #0xF
+    cmp x12, #4
+    b.ne uw16_done
+    tst w19, #1                        // CONTROL.ENABLE
+    b.eq uw16_done
+    sub x13, x11, #4
+    lsr x13, x13, #4                   // channel = (off-0x204)/0x10
+    cmp x13, #8
+    b.hs uw16_done
+    ldrh w11, [x9]
+    mov x14, #1
+    lsl x14, x14, x13
+    orr w11, w11, w14
+    strh w11, [x9]
+    b uw16_done
+uw16_notdma:
     cmp x20, #0x20
     b.hs uw16_done
 uw16_indexed:
@@ -492,6 +536,52 @@ uw16_done:
     movz x9, #USB_BASE & 0xFFFF
     movk x9, #(USB_BASE >> 16) & 0xFFFF, lsl #16
     strh w1, [x9, x0]
+    ret
+#endif
+
+// usb_rd32(x0 = off) -> x0 = word at USB0+off. Leaf. (HSDMA regs.)
+.global usb_rd32
+.type usb_rd32, @function
+usb_rd32:
+#ifdef USB_EP0_TEST
+    cmp x0, #0x200
+    b.lo rd32_zero
+    cmp x0, #0x300
+    b.hs rd32_zero
+    sub x0, x0, #0x200
+    adrp x9, g_fake_dma
+    add x9, x9, :lo12:g_fake_dma
+    ldr w0, [x9, x0]
+    ret
+rd32_zero:
+    mov x0, #0
+    ret
+#else
+    movz x9, #USB_BASE & 0xFFFF
+    movk x9, #(USB_BASE >> 16) & 0xFFFF, lsl #16
+    ldr w0, [x9, x0]
+    ret
+#endif
+
+// usb_wr32(x0 = off, x1 = val). Leaf.
+.global usb_wr32
+.type usb_wr32, @function
+usb_wr32:
+#ifdef USB_EP0_TEST
+    cmp x0, #0x200
+    b.lo wr32_done
+    cmp x0, #0x300
+    b.hs wr32_done
+    sub x0, x0, #0x200
+    adrp x9, g_fake_dma
+    add x9, x9, :lo12:g_fake_dma
+    str w1, [x9, x0]
+wr32_done:
+    ret
+#else
+    movz x9, #USB_BASE & 0xFFFF
+    movk x9, #(USB_BASE >> 16) & 0xFFFF, lsl #16
+    str w1, [x9, x0]
     ret
 #endif
 
