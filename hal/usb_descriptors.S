@@ -2,8 +2,9 @@
 //
 // These tables are the part of a device-mode implementation that the USB 2.0
 // and CDC 1.1 specs pin down completely, so they can be written and verified
-// without silicon. The endpoint engine that consumes them (EP0 control
-// transfers, FIFO/CSR programming, PHY/clock unlock) is still outstanding —
+// without silicon. The EP0 control-transfer engine consuming them is
+// hal/usb_ep0.S (validated against a fake HDRC regfile); bulk endpoint
+// programming and PHY/clock unlock are still outstanding —
 // see docs/hardware/usb-scoping.md.
 //
 // Shape: one configuration, two interfaces.

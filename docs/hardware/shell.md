@@ -53,6 +53,7 @@ In polled mode (RX IRQ not routed, e.g. MT6795) it busy-polls instead of
 | `clock alarm off` | Disarm the alarm |
 | `pwrkey` | PMIC power-button status (down/blank); one poll pass |
 | `pwrkey inject` / `pwrkey release` | QEMU test fakes for the PMIC edge/debounce state |
+| `usbtest` | MUSB EP0 selftest vs fake HDRC regs (test builds, #58) |
 
 `peek`/`poke` go through `kernel/irq/fault.S`'s guarded load/store, so a bad
 address returns a status instead of panicking. They are also gated behind the
