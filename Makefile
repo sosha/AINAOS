@@ -181,7 +181,7 @@ ifeq ($(START_MARKERS),1)
     AARCH64_FLAGS += -DSTART_MARKERS
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf coreelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf
+.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf coreelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf ledelf
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -368,6 +368,26 @@ $(BATAUX_ELF): $(PAYLOAD_SRCS) $(LDS) $(BATAUX_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DBAT_AUXADC_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(BATAUX_SYMTAB)
 
 batauxelf: $(BATAUX_ELF)
+
+# LED/vibrator blink-channel test image (#18): full payload +
+# hal/led_hal.S with -DLED_HAL_TEST (fake PMIC regfile; CON12 EN
+# writes logged as a transition sequence). Used by
+# tests/unit/test_led.sh (`ledtest` shell command).
+LED_ELF     := $(BUILD)/ainaos.$(PLATFORM).ledelf.elf
+LED_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).ledelf.nosym.elf
+LED_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).ledelf.S
+
+$(LED_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DLED_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(LED_SYMTAB): $(LED_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(LED_NOSYM) --out $@
+
+$(LED_ELF): $(PAYLOAD_SRCS) $(LDS) $(LED_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DLED_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(LED_SYMTAB)
+
+ledelf: $(LED_ELF)
 
 # Power-key/backlight test image (#46): full payload + hal/pwrkey_hal.S
 # and hal/pwm_hal.S with -DPWRKEY_HAL_TEST (fake PMIC status and fake

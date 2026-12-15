@@ -877,6 +877,12 @@ shell_execute:
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_ledtest
+    bl str_eq
+    cbnz w0, do_ledtest
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
     adr x1, cmd_touch
     bl str_eq
     cbnz w0, do_touch
@@ -2060,6 +2066,26 @@ usbtest_fail:
     b exec_done
 #else
     adr x0, msg_usbtest_skip
+    bl uart_puts
+    b exec_done
+#endif
+
+// ledtest — run the vibrator blink-channel selftest against the
+// fake PMIC regfile (LED_HAL_TEST builds only; see hal/led_hal.S,
+// tests/unit/test_led.sh).
+do_ledtest:
+#ifdef LED_HAL_TEST
+    bl led_selftest
+    cbnz x0, ledtest_fail
+    adr x0, msg_ledtest_pass
+    bl uart_puts
+    b exec_done
+ledtest_fail:
+    adr x0, msg_ledtest_fail
+    bl uart_puts
+    b exec_done
+#else
+    adr x0, msg_ledtest_skip
     bl uart_puts
     b exec_done
 #endif
@@ -3387,7 +3413,8 @@ msg_help:
            "  clock [set|tz|alarm]  wall clock: show/set time, tz, alarm (#49)\r\n" \
            "  pwrkey [inject|release]  PMIC power button: status/inject (#46)\r\n" \
            "  aimem [key [value]]  AI memory service: status/query/store (#142)\r\n" \
-           "  usbtest             EP0 selftest vs fake MUSB regs (test builds, #58)\r\n"
+           "  usbtest             EP0 selftest vs fake MUSB regs (test builds, #58)\r\n" \
+           "  ledtest             panic blink channel selftest (test builds, #18)\r\n"
 cmd_help:     .asciz "help"
 cmd_echo:     .asciz "echo"
 cmd_history:  .asciz "history"
@@ -3420,6 +3447,7 @@ cmd_clock:    .asciz "clock"
 cmd_pwrkey:   .asciz "pwrkey"
 cmd_aimem:    .asciz "aimem"
 cmd_usbtest:  .asciz "usbtest"
+cmd_ledtest:  .asciz "ledtest"
 str_empty:    .asciz ""
 cmd_touch:    .asciz "touch"
 cmd_harness:  .asciz "harness"
@@ -3490,6 +3518,9 @@ msg_reboot_fb:
 msg_reboot_fb_ret:
     .asciz "reboot: fallback returned (no reset)\r\n"
 msg_usbtest_pass: .asciz "usbtest: PASS\r\n"
+msg_ledtest_pass: .asciz "ledtest: PASS\r\n"
+msg_ledtest_fail: .asciz "ledtest: FAIL\r\n"
+msg_ledtest_skip: .asciz "ledtest: needs LED_HAL_TEST build\r\n"
 msg_usbtest_fail: .asciz "usbtest: FAIL\r\n"
 msg_usbtest_skip: .asciz "usbtest: needs USB_EP0_TEST build\r\n"
 msg_poweroff:

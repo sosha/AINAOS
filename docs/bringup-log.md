@@ -1069,3 +1069,13 @@ endpoint reprogram). `test_usb_ep0.sh` PASS incl. new `cdc-tx`,
 MT6795 test image `3766b039...` (249,856 B) supersedes `ce467a98...`
 for the next flash; remaining #58 acceptance (host sees ttyACM,
 shell over USB, replug without reboot) needs that hardware session.
+
+**#18 panic blink channel = vibrator (host, 2026-12-15):** stock
+cust_leds leaves RGB notification LEDs MODE_NONE on this board, so
+hal/led_hal.S now drives the MT6331 vibrator LDO via PWRAP
+(DIGLDO_CON12 EN bit10, DIGLDO_CON20 VOSEL=5/2.8V stock order).
+led_heartbeat ends OFF (toggle-only version would latch the motor
+on after boot). test_led.sh PASS (init/toggle 1,0,1,0/set/
+heartbeat vs fake PMIC, ledelf image); test_fault.sh + test_shell.sh
+still PASS. MT6795 image 92b59c6e... supersedes 3766b039... for the
+next flash (physical buzz + #58 enumeration checks ride along).

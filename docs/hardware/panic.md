@@ -71,14 +71,37 @@ before entering the blink loop (timeout 124 seconds).
 
 ## LED Blink Pattern
 
-`panic_blink(count)` toggles the LED `count` times with short/long pauses:
+`panic_blink(count)` toggles the vibrator channel `count` times with short/long pauses:
 
 - Short delay ≈ 1/8 s (CNTFRQ_EL0 / 8)
 - Long delay ≈ 1 s (CNTFRQ_EL0)
 - Inter-group pause = long delay
 
-The LED itself is the software flag in `hal/led_hal.S: led_toggle`; the
-MT6795 LED GPIO pin/mux confirmation is tracked under issue #137.
+## Blink Channel (`hal/led_hal.S`, #18 completion)
+
+Stock board config (`lcsh6795_lwt_l` `cust_leds.c`) sets the RGB
+notification LEDs to `MT65XX_LED_MODE_NONE`, so there is no usable
+notification-LED channel on this board. The blink channel is the
+**vibrator motor**, driven by the MT6331 PMIC LDO through PWRAP
+(same pattern as the VGP1 touch rail):
+
+| Function | Register | Field |
+|----------|----------|-------|
+| enable | `DIGLDO_CON12` (0x0560) | `RG_VIBR_EN` bit10 |
+| voltage | `DIGLDO_CON20` (0x0570) | `RG_VIBR_VOSEL` bits[6:4] = 5 (2.8 V, stock `cust_vibrator.c` `vib_vol`) |
+
+`led_init` selects VOSEL=5 then EN=0 (stock order); `led_toggle` /
+`led_set` drive EN from the `g_led_state` flag. PWRAP polls are
+bounded and a failed read skips the write, so the panic path is
+safe with interrupts masked and even if the PMIC never came up.
+On QEMU (no PMIC) only the flag moves. `led_heartbeat` (boot
+bring-up pulse) now ends OFF — the old toggle-only version would
+have left the motor driven after boot.
+
+Verified by `tests/unit/test_led.sh` (`ledtest` shell command,
+`-DLED_HAL_TEST` fake PMIC): init VOSEL/EN, toggle sequence
+1,0,1,0, explicit set, heartbeat pulse ends off. Physical buzz
+confirmation rides the next hardware session (#137).
 
 ## Acceptance Criteria
 
