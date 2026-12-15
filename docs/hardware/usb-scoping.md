@@ -93,24 +93,93 @@ Done:
   file, extracts `.rodata.usbdescr`, runs the checker, and flips a
   descriptor byte to prove corruption is rejected.
 
+Done (validated against a fake MUSB HDRC regfile on QEMU):
+
+- EP0 control-transfer state machine (`hal/usb_ep0.S`): `USB_REQ_*`
+  decode, `SET_ADDRESS`, `SET_CONFIGURATION`/`GET_CONFIGURATION`,
+  `GET_DESCRIPTOR` served from the tables above, `GET_STATUS`,
+  `SET_INTERFACE`/`GET_INTERFACE`, and CDC `SET_LINE_CODING`/
+  `GET_LINE_CODING` state. The sequences mirror the kernel BSP gadget
+  EP0 code (`musb_gadget_ep0.c`): SETUP read + `SVDRXPKTRDY` ack +
+  `RXPKTRDY` poll, ≤64 B IN packets with `TXPKTRDY`/`DATAEND`,
+  `SENDSTALL` on unknown requests. `tests/unit/test_usb_ep0.sh`
+  drives full control transfers through the `usbtest` shell command
+  against the fake register block (`-DUSB_EP0_TEST`).
+
+- Bulk/interrupt endpoint programming (`hal/usb_endpoints.S`): EP1
+  interrupt IN (16 B), EP2 bulk OUT (64 B), EP3 bulk IN (64 B) with
+  `TXMAXP`/`RXMAXP`, IN-endpoint `TXCSR = MODE|CLRDATATOG`
+  (+`FLUSHFIFO` when `FIFONOTEMPTY`, written twice), dynamic FIFO
+  sizing (`TXFIFOSZ`/`TXFIFOADD`/`RXFIFOSZ`/`RXFIFOADD`, static map
+  EP1@64, EP2@80, EP3@144), and `INTRTXE`/`INTRRXE` enables — all
+  mirroring `musb_gadget_enable`/`fifo_setup`. PIO data plane:
+  `usb_ep_in` (≤maxp chunks, `TXPKTRDY` + `AUTOSET` while more
+  remains) and `usb_ep_out` (`RXCOUNT` read + `RXPKTRDY` ack).
+- SPI 73 interrupt handler: `usb_irq_handler` records pending
+  TX/RX endpoint bits and `INTRUSB` events and write-back-clears
+  the MUSB interrupt registers; `kernel/irq/irq.S` dispatches on
+  `g_usb_irq` (INTID 105, published by `usb_irq_init`, GIC-routed
+  on MT6795 only) exactly like the UART RX path.
+- USB PHY clock/reset unlock (`hal/usb_phy.S`): PERI USB0 clock
+  ungate (bit10 → `PERICFG+0x10`), PERICFG bit29 reset pulse
+  (10 ms), and the verbatim `usb_phy_poweron` register sequence
+  (force-UART/BC11/100K-pull-off, OTG enable, force-suspend
+  release, force-device-mode) at `0x11210800+off`, followed by
+  `L1INTM=0x105`, `INTRTXE=1`, `INTRUSBE=0xF7`. All three validated
+  by `phy-clock`/`phy-reset`/`phy-poweron` cases in
+  `test_usb_ep0.sh` against fake PERICFG/PHY cells.
+
+- HS slew-rate calibration (`usb_hs_slew_cal`, verbatim
+  `hs_slew_rate_cal`): ring-oscillator on, frequency-meter setup
+  at PHY+0x700, valid-bit poll (3 s bound), `value` rounding math
+  `(1024*48*28)/FM_OUT`, default 4 on timeout, slew nibble to
+  `0x15`. Validated by the `hs-slew` case (both paths).
+- BC1.2 charger-type detection (`hal/usb_bc12.S`): the kernel
+  `hw_bc12_*` FSM over MT6332 PMIC registers via PWRAP
+  (`CORE_CON0` fields, `STA_CON0` CMP_OUT, `CHR_CON16` RST, E1/E2
+  CID encodings) with `Charger_Detect_Init/Release` equivalents
+  (PERI clock + PHY `0x1A` BC11_SW_EN). Classifies SDP/CDP/DCP/
+  nonstandard/Apple-2.1A; all five branches validated against a
+  scripted fake PMIC (`bc12-*` cases). Source extracted to
+  `reference/lineage-kernel/.../pmic_chr_type_det.c`.
+- Mentor HSDMA endpoint DMA (`hal/usb_dma.S`): channel
+  programming per `musbhsdma.c` `configure_channel` (addr/count
+  then CONTROL with ENABLE|IRQEN|INCR16|ep|TRANSMIT|MODE1),
+  gadget CSR handling (TX DMAENAB sans AUTOSET; RX
+  AUTOCLEAR/DMAENAB/DMAMODE writes), INTR poll+ack completion,
+  and the kernel-order abort sequence. Validated by
+  `dma-tx`/`dma-rx`/`dma-abort` cases against the fake DMA window.
+- Boot-time bring-up wiring: `usb_boot_init()` (clock ungate →
+  INFRA hook → reset pulse → PHY power-on → HS slew → EP0 →
+  endpoints → `INTRUSBE=0xF7` restore → SPI 73 route) called from
+  `platform/mt6795/platform_init.S` after MMU/GIC init.
+  MT6795-only by construction (excluded from QEMU builds, and the
+  body is `PLATFORM_MT6795`-guarded); compile-verified via the
+  mt6795 kernshell build.
+
 Not done (needs the device or a register map we do not hold):
 
-- EP0 control-transfer state machine: `USB_REQ_*` decode, `SET_ADDRESS`,
-  `SET_CONFIGURATION`, `GET_DESCRIPTOR` served from the tables above,
-  `SET_LINE_CODING`/`GET_LINE_CODING` state.
-- MUSB CSR/FIFO programming and the endpoint interrupt handler.
-- USB PHY clock/reset-unlock in PERICFG (`0x10003000` region; clock
-  gate bit for USB0 recovered from mt_clkmgr.c — see Phase 1 above).
-  The offsets in section 1 are read-only probe targets, not yet confirmed writes; this
-  is the same class of gap as the charger AUXADC path in
-  `docs/hardware/power.md` and needs a hardware session before code that
-  pokes them can be trusted.
+- Silicon confirmation of the real HDRC/PERICFG/PHY/PMIC register
+  paths (`0x11200000`, `0x10003000`, `0x11210800`, PWRAP): the
+  QEMU fakes validate protocol logic and register programming,
+  not hardware behaviour. This is the same class of gap as the
+  charger AUXADC path in `docs/hardware/power.md`.
+- INFRACFG `MT_CG_INFRA_USB(_MCU)` clock bits: absent from every
+  local source (full kernel-ZIP scan finds only the four
+  `usb20_phy.c` call sites; no enum definition). `usb_infra_clock_on()`
+  implements the exact `PDN_CLR` mechanism with sentinel-disabled
+  bits — no values are invented; fill the equates when recovered
+  from the TRM/LK.
+- MTK QMU/GPD DMA engine: base offset `MUSB_QMUBASE` is defined
+  nowhere in the local kernel sources, so the QMU descriptor
+  engine cannot be programmed yet (the HSDMA path above is the
+  grounded DMA engine).
 
-Until those exist, the descriptor blob is inert data: it costs a few
-hundred bytes of `.rodata` and is validated by the host test, but nothing
-enumerates yet. Phase 1's `musb_probe_selftest` remains the only code that
-touches `0x11200000`. See `usb-phase3-blocker.md` for the Phase 3
-blocker report (register map unknown).
+Until silicon confirmation exists, the descriptor blob plus EP0,
+bulk endpoints, IRQ handler, PHY unlock/slew, BC1.2, and HSDMA
+still cannot enumerate on hardware: everything is validated
+against fakes, but nothing enumerates yet. See
+`usb-phase3-blocker.md` for the Phase 3 status.
 
 ---
 

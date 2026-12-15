@@ -39,13 +39,27 @@ hist_buf:
 // time-of-day is uptime-based: wall_sod = base_wall + (up - base_up),
 // plus the tz offset. `clock set` rebases; defaults (all zero) show
 // uptime-since-boot in UTC until set.
+.global g_clock_tz_min
 g_clock_tz_min:      .skip 8         // signed tz offset, minutes
 g_clock_base_up_s:   .skip 8         // uptime s at last `clock set`
 g_clock_base_wall_s: .skip 8         // wall seconds-of-day at last set
+.global g_clock_alarm_sod
 g_clock_alarm_sod:   .skip 8         // alarm seconds-of-day
+.global g_clock_alarm_armed
 g_clock_alarm_armed: .skip 8         // 0/1
 g_clock_prev_sod:    .skip 8         // last sampled sod (alarm crossing)
+.global g_clock_prev_valid
 g_clock_prev_valid:  .skip 8         // 0/1
+.balign 8
+g_notes_persist_buf:
+    .skip 512                        // persistent notes block (#49): magic+ver+crc+4x32B slots+settings, expdb part block 0
+.section .data
+.balign 8
+.global g_settings_bright
+g_settings_bright:   .quad 8         // brightness level index 0..8 (8 = LK default, untouched)
+.global g_settings_volume
+g_settings_volume:   .quad 8         // volume 0..15 (stored; applied by audio driver when it lands)
+.section .bss
 
 .equ HIST_MAX, 8
 .equ HIST_LINE, 128
@@ -221,6 +235,17 @@ shell_run:
     bl pmic_pwrkey_init                  // test build: fake PMIC/PWM state
     bl pwm_init
 #endif
+    bl notes_load                        // #49: restore persisted note slots
+    // Apply persisted brightness (#49 settings): idx 8 = LK default (skip).
+    adrp x9, g_settings_bright
+    add x9, x9, :lo12:g_settings_bright
+    ldr x9, [x9]
+    cmp x9, #8
+    b.hs apply_bright_done
+    adr x10, pwm_bright_levels
+    ldr w0, [x10, x9, lsl #2]
+    bl pwm_set_level
+apply_bright_done:
     bl fb_ui_render
 #ifdef SHELL_MARKERS
     SHELL_MARK 700, 0xFFFFFF00, msg_mkF   // F cyan: render done, entering readline
@@ -844,6 +869,12 @@ shell_execute:
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_usbtest
+    bl str_eq
+    cbnz w0, do_usbtest
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
     adr x1, cmd_touch
     bl str_eq
     cbnz w0, do_touch
@@ -1126,7 +1157,7 @@ do_poweroff:
 do_poweroff_fb:
     adr x0, msg_poweroff_fb
     bl uart_puts
-    bl platform_reset_fallback
+    bl platform_poweroff_fallback
     adr x0, msg_poweroff_fb_ret
     bl uart_puts
     b exec_done
@@ -1429,6 +1460,7 @@ clock_uptime_s:
     ret
 
 // clock_now_sod() -> x0 = local seconds-of-day (0..86399)
+.global clock_now_sod
 .type clock_now_sod, @function
 clock_now_sod:
     stp x29, x30, [sp, #-16]!
@@ -1999,6 +2031,35 @@ aimem_status:
     bl uart_puts
     b exec_done
 
+// usbtest — run the EP0 + bulk-endpoint + PHY selftests against
+// the fake MUSB regfile (USB_EP0_TEST builds only; see
+// hal/usb_ep0.S, hal/usb_endpoints.S, hal/usb_phy.S,
+// tests/unit/test_usb_ep0.sh).
+do_usbtest:
+#ifdef USB_EP0_TEST
+    bl usb_ep0_selftest
+    cbnz x0, usbtest_fail
+    bl usb_endpoints_selftest
+    cbnz x0, usbtest_fail
+    bl usb_phy_selftest
+    cbnz x0, usbtest_fail
+    bl usb_bc12_selftest
+    cbnz x0, usbtest_fail
+    bl usb_dma_selftest
+    cbnz x0, usbtest_fail
+    adr x0, msg_usbtest_pass
+    bl uart_puts
+    b exec_done
+usbtest_fail:
+    adr x0, msg_usbtest_fail
+    bl uart_puts
+    b exec_done
+#else
+    adr x0, msg_usbtest_skip
+    bl uart_puts
+    b exec_done
+#endif
+
 // clock_check_alarm() — #49 alarm check, called at every
 // shell_execute entry. Fires "ALARM HH:MM" once when the local
 // time crosses the armed alarm (midnight-wrap aware). Preserves
@@ -2187,6 +2248,16 @@ do_screen:
     mov w21, #9
     cbnz w0, 1f
     mov x0, x20
+    adr x1, cmd_clock
+    bl str_eq
+    mov w21, #10
+    cbnz w0, 1f
+    mov x0, x20
+    adr x1, arg_settings
+    bl str_eq
+    mov w21, #11
+    cbnz w0, 1f
+    mov x0, x20
     adr x1, arg_diag
     bl str_eq
     mov w21, #0
@@ -2201,6 +2272,159 @@ do_screen:
     adr x0, msg_crlf
     bl uart_puts
     b exec_done
+
+// ---- Notes persistence (#49) ---------------------------------------------
+// Block layout (512B at expdb partition block 0, before the log ring):
+//   +0 "NT01" magic, +4 version=1, +8 crc32(payload), +16..143 slots (4x32B).
+// Save on every `note` set; load once at shell bring-up. No expdb
+// partition (QEMU stub) => buffer-only (still peekable in tests).
+notes_crc32:
+    mov w11, #-1
+    mov x10, #0
+1:
+    cmp x10, x1
+    b.hs 3f
+    ldrb w12, [x0, x10]
+    eor w11, w11, w12
+    mov w12, #8
+2:
+    tst w11, #1
+    b.eq 4f
+    lsr w11, w11, #1
+    movz w13, #0x8320
+    movk w13, #0xEDB8, lsl #16
+    eor w11, w11, w13
+    b 5f
+4:
+    lsr w11, w11, #1
+5:
+    subs w12, w12, #1
+    b.ne 2b
+    add x10, x10, #1
+    b 1b
+3:
+    mvn w0, w11
+    ret
+
+.global notes_save
+.type notes_save, @function
+notes_save:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    adrp x20, g_notes_persist_buf
+    add x20, x20, :lo12:g_notes_persist_buf
+    mov x21, x20
+    mov x22, #64
+1:
+    str xzr, [x21], #8
+    subs x22, x22, #1
+    b.ne 1b
+    movz w9, #0x544E
+    movk w9, #0x3130, lsl #16        // "NT01"
+    str w9, [x20]
+    mov w9, #1
+    str w9, [x20, #4]                // version
+    adrp x21, g_notes_buf
+    add x21, x21, :lo12:g_notes_buf
+    add x22, x20, #16
+    mov x10, #0
+2:
+    cmp x10, #128
+    b.hs 3f
+    ldrb w11, [x21, x10]
+    strb w11, [x22, x10]
+    add x10, x10, #1
+    b 2b
+3:
+    // Settings words at payload+128 (bright idx, volume).
+    adrp x9, g_settings_bright
+    add x9, x9, :lo12:g_settings_bright
+    ldr x9, [x9]
+    str w9, [x20, #144]
+    adrp x9, g_settings_volume
+    add x9, x9, :lo12:g_settings_volume
+    ldr x9, [x9]
+    str w9, [x20, #148]
+    add x0, x20, #16
+    mov x1, #144
+    bl notes_crc32
+    str w0, [x20, #8]
+    adrp x9, g_expdb_part_first
+    add x9, x9, :lo12:g_expdb_part_first
+    ldr x19, [x9]
+    cbz x19, 9f                      // no expdb partition: buffer-only
+    mov x0, x19
+    mov x1, x20
+    mov x2, #1
+    bl mmc_write_block
+9:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+notes_load:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    adrp x9, g_expdb_part_first
+    add x9, x9, :lo12:g_expdb_part_first
+    ldr x19, [x9]
+    cbz x19, 9f
+    adrp x20, g_notes_persist_buf
+    add x20, x20, :lo12:g_notes_persist_buf
+    mov x0, x19
+    mov x1, x20
+    mov x2, #1
+    bl mmc_read_block
+    cmp x0, #1
+    b.ne 9f
+    ldr w9, [x20]
+    movz w10, #0x544E
+    movk w10, #0x3130, lsl #16
+    cmp w9, w10
+    b.ne 9f
+    add x0, x20, #16
+    mov x1, #144
+    bl notes_crc32
+    ldr w9, [x20, #8]
+    cmp w9, w0
+    b.ne 9f
+    adrp x21, g_notes_buf
+    add x21, x21, :lo12:g_notes_buf
+    add x22, x20, #16
+    mov x10, #0
+2:
+    cmp x10, #128
+    b.hs 4f
+    ldrb w11, [x22, x10]
+    strb w11, [x21, x10]
+    add x10, x10, #1
+    b 2b
+4:
+    // Settings words (clamped): bright idx 0..8, volume 0..15.
+    ldr w9, [x20, #144]
+    mov x10, #8
+    cmp w9, w10
+    csel w9, w9, w10, ls
+    adrp x10, g_settings_bright
+    add x10, x10, :lo12:g_settings_bright
+    str x9, [x10]
+    ldr w9, [x20, #148]
+    mov x10, #15
+    cmp w9, w10
+    csel w9, w9, w10, ls
+    adrp x10, g_settings_volume
+    add x10, x10, :lo12:g_settings_volume
+    str x9, [x10]
+9:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
 
 // note <slot 0..3> <text...> — set a Notes slot (max 31 chars) (#49).
 do_note:
@@ -2230,6 +2454,7 @@ do_note:
     b 1b
 2:
     strb wzr, [x23, x10]
+    bl notes_save                    // #49: persist slots across reboot
     adr x0, msg_note_ok
     bl uart_puts
     mov x0, x21
@@ -2507,6 +2732,10 @@ do_battery:
     adr x1, arg_check
     bl tok_eq
     cbnz w0, bat_check
+    mov x0, x20
+    adr x1, arg_raw
+    bl tok_eq
+    cbnz w0, bat_raw
 
 bat_show:
     bl charger_probe
@@ -2545,6 +2774,22 @@ bat_state_line:
     bl uart_puts
     mov x0, x21
     bl uart_puthex
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+bat_raw:
+    add x0, x20, #3                  // past "raw"
+    bl parse_dec
+    cbz w2, bat_bad
+    mov w21, w0
+    adrp x9, g_bat_fake_raw
+    add x9, x9, :lo12:g_bat_fake_raw
+    str w21, [x9]
+    adr x0, msg_bat_raw_ok
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
     adr x0, msg_crlf
     bl uart_puts
     b exec_done
@@ -3137,7 +3382,8 @@ msg_help:
            "  poweroff          PSCI SYSTEM_OFF (TOPRGU reset fallback)\r\n" \
            "  clock [set|tz|alarm]  wall clock: show/set time, tz, alarm (#49)\r\n" \
            "  pwrkey [inject|release]  PMIC power button: status/inject (#46)\r\n" \
-           "  aimem [key [value]]  AI memory service: status/query/store (#142)\r\n"
+           "  aimem [key [value]]  AI memory service: status/query/store (#142)\r\n" \
+           "  usbtest             EP0 selftest vs fake MUSB regs (test builds, #58)\r\n"
 cmd_help:     .asciz "help"
 cmd_echo:     .asciz "echo"
 cmd_history:  .asciz "history"
@@ -3169,6 +3415,7 @@ cmd_kpd:      .asciz "kpd"
 cmd_clock:    .asciz "clock"
 cmd_pwrkey:   .asciz "pwrkey"
 cmd_aimem:    .asciz "aimem"
+cmd_usbtest:  .asciz "usbtest"
 str_empty:    .asciz ""
 cmd_touch:    .asciz "touch"
 cmd_harness:  .asciz "harness"
@@ -3203,6 +3450,10 @@ arg_scan:     .asciz "scan"
 arg_check:    .asciz "check"
 arg_poll:     .asciz "poll"
 arg_inject:   .asciz "inject"
+arg_raw:      .asciz "raw"
+arg_settings: .asciz "settings"
+pwm_bright_levels:
+    .word 0, 128, 256, 384, 512, 640, 768, 896, 1023
 arg_core:     .asciz "core"
 arg_capture:  .asciz "capture"
 arg_tools:    .asciz "tools"
@@ -3234,12 +3485,15 @@ msg_reboot_fb:
     .asciz "reboot: TOPRGU watchdog reset\r\n"
 msg_reboot_fb_ret:
     .asciz "reboot: fallback returned (no reset)\r\n"
+msg_usbtest_pass: .asciz "usbtest: PASS\r\n"
+msg_usbtest_fail: .asciz "usbtest: FAIL\r\n"
+msg_usbtest_skip: .asciz "usbtest: needs USB_EP0_TEST build\r\n"
 msg_poweroff:
     .asciz "poweroff: PSCI SYSTEM_OFF\r\n"
 msg_poweroff_fail:
     .asciz "poweroff: PSCI refused\r\n"
 msg_poweroff_fb:
-    .asciz "poweroff: TOPRGU reset fallback (PMIC off map unknown)\r\n"
+    .asciz "poweroff: PMIC RTC BBPU fallback\r\n"
 msg_poweroff_fb_ret:
     .asciz "poweroff: fallback returned (no reset)\r\n"
 msg_clock:        .asciz "clock "
@@ -3281,6 +3535,7 @@ msg_tp_xy:     .asciz "touch: xy="
 msg_harness_ok:.asciz "harness: diagnostics\r\n"
 msg_tp_none:   .asciz "touch: none\r\n"
 msg_i2c_usage: .asciz "usage: i2c scan [<bus 0-4>]\r\n"
+msg_bat_raw_ok:  .asciz "battery: raw="
 msg_bat_mv:      .asciz "battery: mv="
 msg_bat_pct:     .asciz " pct="
 msg_bat_state:   .asciz " state="

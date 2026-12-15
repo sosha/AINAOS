@@ -112,6 +112,18 @@ irq_handler:
     cmp w10, w9
     b.ne 1f
     bl uart_rx_irq
+
+    // USB0 (SPI 73, #58). g_usb_irq holds the INTID (105) published
+    // by usb_irq_init; 0 = disabled.
+    adrp x9, g_usb_irq
+    add x9, x9, :lo12:g_usb_irq
+    ldr x9, [x9]
+    cbz x9, irq_usb_done
+    and w10, w19, #0x3ff
+    cmp w10, w9
+    b.ne irq_usb_done
+    bl usb_irq_handler
+irq_usb_done:
 1:
     mov x0, x19
     bl gic_eoi

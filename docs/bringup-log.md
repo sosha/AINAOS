@@ -1020,4 +1020,42 @@ per owner request; AINAOS test image `ccf5d1c5...` (build/boot-kshell.img,
 power blank via `PWMDUTY`/`PKBLANK` logs, boot-to-touch time) when
 the phone is next in TWRP.
 
+**#48 PMIC fallbacks implemented (host, 2026-12-15):**
+`platform_poweroff_fallback` (RTC BBPU pull-low via PWRAP at 0x8000:
+unlock seq, F32KOB, BBPU=0x4309, ~1 s charger grace then TOPRGU
+reset) and a PMIC full-reset second layer in
+`platform_reset_fallback` (TOP_RST_MISC SET 0x0168/0x80C4 after
+TOPRGU). `test_reset.sh` PASS incl. the 8-write PMIC sequence.
+Device test image `1d26a94e...` (243,712 B) ready for the next
+TWRP flash alongside the outside-close fix verification.
+
+**#49 settings screen + stock PWM sequence (host, 2026-12-15):**
+screen 11 Settings (BRIGHTNESS−/+ via new `pwm_set_level` —
+duty + EN bit + commit in stock `ddp_pwm` order, which also
+upgrades blank/unblank; VOLUME−/+ stored and persisted with the
+notes block, applied when the audio driver lands). Applied
+brightness replays at boot when idx < 8. `test_settings.sh` PASS
+(pwrself fakes: duty sequence 896→1023-clamp→0, EN cleared at
+idx0, volume stored); `test_pwrkey.sh` PASS unchanged. Test
+image `ce467a98...` supersedes `f3cd1fa5...` for the next flash
+(also re-verifies outside-close + `PWMDUTY` backlight diagnosis).
+
+**#49 clock screen + Notes persistence (host, 2026-12-15):** screen
+10 Clock (big live time from `clock_now_sod`, TZ±/ALARM±/ARM tap
+buttons hits 50–54; lock numerals now live too) and Notes slots
+persisted to a CRC-checked block at expdb partition block 0 (save
+on `note`, load at bring-up). `test_pda.sh` PASS incl. TZ/alarm
+tap peeks and persist-buffer magic+payload asserts (QEMU stub disk
+reformats per boot, so cross-reboot persistence is proven on the
+next hardware flash). Test image `f3cd1fa5...` supersedes
+`1d26a94e...` for that session.
+
+**#47 battery_mv via MT6332 AUXADC BATSNS (host, 2026-12-15):**
+stock `PMIC_IMM_GetOneChannelValue` sequence implemented in
+`hal/charger_hal.S` (BATSNS_EN, MT6331 AP clock config, CLEAR/SET
+request, ADC0 ready poll, `mv = raw*25/16`); `test_battery_aux.sh`
+PASS (2572→4018mV/95%, 2048→3200mV/0%, never-ready→unknown);
+existing `test_battery.sh` still PASS. Remaining: silicon
+comparison vs stock percentage at next TWRP session.
+
 

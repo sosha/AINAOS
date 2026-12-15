@@ -181,7 +181,7 @@ ifeq ($(START_MARKERS),1)
     AARCH64_FLAGS += -DSTART_MARKERS
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself faultelf coreelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
+.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf coreelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -349,6 +349,26 @@ $(RESET_ELF): $(PAYLOAD_SRCS) $(LDS) $(RESET_SYMTAB)
 
 resetself: $(RESET_ELF)
 
+# AUXADC battery test image (#47): full payload + hal/charger_hal.S with
+# -DBAT_AUXADC_TEST (fake PMIC register file + scripted ADC0 raw), used
+# by tests/unit/test_battery_aux.sh to drive battery_mv's MT6332
+# BATSNS sequence on QEMU.
+BATAUX_ELF     := $(BUILD)/ainaos.$(PLATFORM).batauxelf.elf
+BATAUX_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).batauxelf.nosym.elf
+BATAUX_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).batauxelf.S
+
+$(BATAUX_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DBAT_AUXADC_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(BATAUX_SYMTAB): $(BATAUX_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(BATAUX_NOSYM) --out $@
+
+$(BATAUX_ELF): $(PAYLOAD_SRCS) $(LDS) $(BATAUX_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DBAT_AUXADC_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(BATAUX_SYMTAB)
+
+batauxelf: $(BATAUX_ELF)
+
 # Power-key/backlight test image (#46): full payload + hal/pwrkey_hal.S
 # and hal/pwm_hal.S with -DPWRKEY_HAL_TEST (fake PMIC status and fake
 # DISP_PWM0 register file). Used by tests/unit/test_pwrkey.sh to drive
@@ -368,6 +388,25 @@ $(PWR_ELF): $(PAYLOAD_SRCS) $(LDS) $(PWR_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DPWRKEY_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(PWR_SYMTAB)
 
 pwrself: $(PWR_ELF)
+
+# USB EP0 test image (#58): full payload + hal/usb_ep0.S with
+# -DUSB_EP0_TEST (fake MUSB HDRC regfile + FIFO capture). Used by
+# tests/unit/test_usb_ep0.sh to drive the EP0 state machine.
+USB_ELF     := $(BUILD)/ainaos.$(PLATFORM).usbself.elf
+USB_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).usbself.nosym.elf
+USB_SYMTAB := $(BUILD)/symtab.$(PLATFORM).usbself.S
+
+$(USB_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(APPDEMO_AINA)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DUSB_EP0_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(USB_SYMTAB): $(USB_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(USB_NOSYM) --out $@
+
+$(USB_ELF): $(PAYLOAD_SRCS) $(LDS) $(USB_SYMTAB) $(APPDEMO_AINA)
+	$(CC) $(AARCH64_FLAGS) -DUSB_EP0_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(USB_SYMTAB)
+
+usbself: $(USB_ELF)
 
 # Unknown/spurious IRQ self-test image (issue #22).
 $(IRQ_NOSYM): $(PAYLOAD_SRCS) $(LDS)

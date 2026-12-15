@@ -73,12 +73,29 @@ record() { # record <file>
     echo "  ok: $(basename "$f") ($s bytes)"
 }
 
+capture_part() { # capture_part <part> <outfile>
+    # GPT partitions live at by-name symlinks; the eMMC boot-area
+    # partitions (boot0/boot1) and the GPT header copies (pgpt/sgpt,
+    # raw disk head/tail) do not, so they need explicit paths.
+    case "$1" in
+        boot0) "$ADB" exec-out su -c "cat /dev/block/mmcblk0boot0" > "$2" ;;
+        boot1) "$ADB" exec-out su -c "cat /dev/block/mmcblk0boot1" > "$2" ;;
+        pgpt)  "$ADB" exec-out su -c "dd if=/dev/block/mmcblk0 bs=512 count=34" > "$2" ;;
+        sgpt)
+            _total=$("$ADB" shell su -c "cat /sys/block/mmcblk0/size")
+            case "$_total" in *[!0-9]*|'') echo "backup.sh: bad sector count: '$_total'" >&2; exit 1 ;; esac
+            _skip=$((_total - 33))
+            "$ADB" exec-out su -c "dd if=/dev/block/mmcblk0 bs=512 skip=$_skip count=33" > "$2" ;;
+        *)     "$ADB" exec-out su -c "cat /dev/block/by-name/$1" > "$2" ;;
+    esac
+}
+
 echo "backup.sh: capturing to $out"
 for p in $parts; do
     # Reject anything that is not a plain partition name.
     case "$p" in *[!A-Za-z0-9_-]*|'') echo "backup.sh: bad partition name: $p" >&2; exit 1 ;; esac
     echo "  $p ..."
-    "$ADB" exec-out su -c "cat /dev/block/by-name/$p" > "$out/$p.img"
+    capture_part "$p" "$out/$p.img"
     record "$out/$p.img"
 done
 

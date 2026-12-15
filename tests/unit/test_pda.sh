@@ -30,7 +30,11 @@ note_focus=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_note_focus"{print $1}')
 calc_acc=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_calc_acc"{print $1}')
 calc_entry=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_calc_entry"{print $1}')
 files_count=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_files_count"{print $1}')
-if [ -z "$notes_buf" ] || [ -z "$calc_acc" ] || [ -z "$files_count" ]; then
+tz_min=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_clock_tz_min"{print $1}')
+alarm_armed=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_clock_alarm_armed"{print $1}')
+persist_buf=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_notes_persist_buf"{print $1}')
+if [ -z "$notes_buf" ] || [ -z "$calc_acc" ] || [ -z "$files_count" ] \
+|| [ -z "$tz_min" ] || [ -z "$alarm_armed" ] || [ -z "$persist_buf" ]; then
     echo "  FAIL: PDA globals missing from image"; exit 1
 fi
 
@@ -99,6 +103,21 @@ send "peek 0x$calc_acc"     # expect 5
 send "screen files"
 send "peek 0x$files_count"  # expect 0 on QEMU (no MMC/GPT)
 
+# ---- Clock screen (#49): TZ+ tap, ARM toggle (hits 51/54) ----
+send "screen clock"
+send "tap 1000 1070"        # TZ+ band right half -> hit 51, tz=60
+send "peek 0x$tz_min"       # expect 60
+send "tap 720 1670"         # ARM band -> hit 54, armed=1
+send "peek 0x$alarm_armed"  # expect 1
+
+# ---- Notes persistence (#49): block built at note-set ----
+# The QEMU stub disk is reformatted by platform_init on every boot, so
+# cross-reboot persistence is hardware-only evidence; here we assert
+# the serialized block (magic/version + slot payload + CRC-covered).
+send "peek $persist_buf"    # NT01 magic + version word
+payload1=$(printf '0x%x' $((16#$persist_buf + 48)))
+send "peek $payload1"       # slot 1 payload bytes ("hello no...")
+
 exec 4>&- 2>/dev/null || true
 kill "$qpid" 2>/dev/null || true
 wait "$qpid" 2>/dev/null || true
@@ -110,14 +129,17 @@ grep -qF "tap: hit=21" "$log" && ok "notes slot tap hit=21" || bad "notes tap hi
 grep -qF "tap: hit=1" "$log" && ok "calc digit tap hit=1" || bad "calc digit tap missing"
 grep -qF "screen: calc" "$log" && ok "screen calc selects Calculator" || bad "screen calc missing"
 grep -qF "screen: files" "$log" && ok "screen files selects Files" || bad "screen files missing"
+grep -qF "screen: clock" "$log" && ok "screen clock selects Clock" || bad "screen clock missing"
+grep -qF "tap: hit=51" "$log" && ok "TZ+ tap hit=51" || bad "TZ+ tap hit missing"
+grep -qF "tap: hit=54" "$log" && ok "ARM toggle tap hit=54" || bad "ARM tap hit missing"
 
-python3 - "$log" "$slot1" "0x$note_focus" "0x$calc_acc" "0x$calc_entry" "0x$files_count" <<'PYEOF' \
-    && ok "peeked state: note text/focus, calc 12+3=15, C=0, 20/4=5, files=0" \
+python3 - "$log" "$slot1" "0x$note_focus" "0x$calc_acc" "0x$calc_entry" "0x$files_count" "0x$tz_min" "0x$alarm_armed" "$persist_buf" "$payload1" <<'PYEOF' \
+    && ok "peeked state: note text/focus, calc 12+3=15, C=0, 20/4=5, files=0, tz=60, armed=1, persist magic+payload" \
     || bad "peeked PDA state wrong"
 import re, sys
 log = open(sys.argv[1], errors="ignore").read()
 addrs = [int(a, 16) for a in sys.argv[2:]]
-slot1, focus_a, acc_a, entry_a, files_a = addrs
+slot1, focus_a, acc_a, entry_a, files_a, tz_a, arm_a, persist_a, payload_a = addrs
 vals = {}
 for a, v in re.findall(r"peek 0x([0-9a-fA-F]+) = 0x([0-9a-fA-F]+)", log):
     vals.setdefault(int(a, 16), []).append(bytes.fromhex(v.rjust(16, "0"))[::-1])
@@ -134,11 +156,15 @@ assert u32s(focus_a) and u32s(focus_a)[-1] == 1, u32s(focus_a)
 assert u32s(acc_a) == [15, 0, 5], u32s(acc_a)
 assert u32s(entry_a) and u32s(entry_a)[-1] == 15, u32s(entry_a)
 assert u32s(files_a) and u32s(files_a)[-1] == 0, u32s(files_a)
-print("  peeked:", vals.get(slot1), u32s(focus_a), u32s(acc_a), u32s(entry_a), u32s(files_a))
+assert u32s(tz_a) and u32s(tz_a)[-1] == 60, u32s(tz_a)
+assert u32s(arm_a) and u32s(arm_a)[-1] == 1, u32s(arm_a)
+assert u32s(persist_a) and u32s(persist_a)[-1] == 0x3130544E, u32s(persist_a)
+assert vals.get(payload_a) and vals[payload_a][-1][:8] == b"hello no", vals.get(payload_a)
+print("  peeked:", vals.get(slot1), u32s(focus_a), u32s(acc_a), u32s(entry_a), u32s(files_a), u32s(tz_a), u32s(arm_a), u32s(persist_a), vals.get(payload_a))
 PYEOF
 
 if [ "$fail" -eq 0 ]; then
-    echo "RESULT: PASS (PDA Notes/Calculator/Files screens #49)"
+    echo "RESULT: PASS (PDA Notes/Calculator/Files/Clock screens #49)"
     exit 0
 fi
 echo "--- pda log tail ---"
