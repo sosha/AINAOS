@@ -53,17 +53,62 @@ g_usb_fake_txbuf:   .skip 64           // FIFO0 write capture
 g_usb_fake_tx_pos:  .skip 8
 g_usb_fake_pkt:     .skip 64           // last completed TX packet
 g_usb_fake_pktlen:  .skip 8
+// Bulk-endpoint fake model (#58): INDEX-selected indexed regs, per-ep
+// FIFO windows (FIFO0 + ep*4), and INTRTX/RX cells for the IRQ handler.
+g_usb_fake_index:   .skip 8            // current INDEX selection
+g_fake_idx16:       .skip 64           // 4 eps x 8 halfwords (0x10..0x1E)
+g_fake_intr:        .skip 16           // INTRTX,INTRRX,INTRTXE,INTRRXE
+g_fake_brx:         .skip 256          // bulk RX buffers 4x64
+g_fake_brx_len:     .skip 32           // 4 x 8B
+g_fake_brx_pos:     .skip 32
+g_fake_btx:         .skip 256          // bulk TX FIFO capture 4x64
+g_fake_btx_pos:     .skip 32
+g_fake_bpkt:        .skip 256          // completed bulk packets 4x64
+g_fake_bpktlen:     .skip 32
 #endif
 
 .section .text
 .align 4
 
 // usb_rd8(x0 = off) -> x0 = byte. Leaf.
+.global usb_rd8
 .type usb_rd8, @function
 usb_rd8:
 #ifdef USB_EP0_TEST
     cmp x0, #REG_FIFO0
-    b.ne 1f
+    b.lo rd8_notfifo
+    sub x10, x0, #REG_FIFO0
+    lsr x10, x10, #2                   // ep = (off - 0x20) / 4
+    cmp x10, #4
+    b.hs rd8_notfifo
+    cbz x10, rd8_ep0fifo
+    // bulk FIFO read: brx[ep][pos++]
+    adrp x9, g_fake_brx_pos
+    add x9, x9, :lo12:g_fake_brx_pos
+    ldr x11, [x9, x10, lsl #3]
+    stp x0, x10, [sp, #-16]!
+    adrp x9, g_fake_brx_len
+    add x9, x9, :lo12:g_fake_brx_len
+    ldr x12, [x9, x10, lsl #3]
+    ldp x0, x10, [sp], #16
+    cmp x11, x12
+    b.hs rd8_zero
+    adrp x9, g_fake_brx
+    add x9, x9, :lo12:g_fake_brx
+    lsl x12, x10, #6
+    add x9, x9, x12
+    ldrb w0, [x9, x11]
+    add x11, x11, #1
+    stp x0, x10, [sp, #-16]!
+    adrp x9, g_fake_brx_pos
+    add x9, x9, :lo12:g_fake_brx_pos
+    str x11, [x9, x10, lsl #3]
+    ldp x0, x10, [sp], #16
+    ret
+rd8_zero:
+    mov x0, #0
+    ret
+rd8_ep0fifo:
     adrp x9, g_usb_fake_rx_pos
     add x9, x9, :lo12:g_usb_fake_rx_pos
     ldr x10, [x9]
@@ -71,7 +116,7 @@ usb_rd8:
     add x9, x9, :lo12:g_usb_fake_rx_len
     ldr x11, [x9]
     cmp x10, x11
-    b.hs 2f
+    b.hs rd8_zero
     adrp x9, g_usb_fake_rxbuf
     add x9, x9, :lo12:g_usb_fake_rxbuf
     ldrb w0, [x9, x10]
@@ -82,10 +127,28 @@ usb_rd8:
     str x10, [x9]
     ldp x0, x10, [sp], #16
     ret
-2:
-    mov x0, #0
+rd8_notfifo:
+    adrp x9, g_usb_fake_index
+    add x9, x9, :lo12:g_usb_fake_index
+    ldr x10, [x9]
+    cbz x10, rd8_regs
+    cmp x0, #0x10
+    b.lo rd8_regs
+    cmp x0, #0x20
+    b.hs rd8_regs
+    sub x11, x0, #0x10                 // 0..15
+    and x12, x11, #1                   // byte lane
+    lsr x11, x11, #1                   // halfword cell 0..7
+    adrp x9, g_fake_idx16
+    add x9, x9, :lo12:g_fake_idx16
+    lsl x13, x10, #4                   // ep * 16 bytes
+    add x9, x9, x13
+    lsl x11, x11, #1
+    add x9, x9, x11
+    add x9, x9, x12
+    ldrb w0, [x9]
     ret
-1:
+rd8_regs:
     adrp x9, g_usb_fake_regs
     add x9, x9, :lo12:g_usb_fake_regs
     ldrb w0, [x9, x0]
@@ -98,16 +161,38 @@ usb_rd8:
 #endif
 
 // usb_wr8(x0 = off, x1 = val). Leaf.
+.global usb_wr8
 .type usb_wr8, @function
 usb_wr8:
 #ifdef USB_EP0_TEST
     cmp x0, #REG_FIFO0
-    b.ne 1f
+    b.lo wr8_notfifo
+    sub x10, x0, #REG_FIFO0
+    lsr x10, x10, #2                   // ep = (off - 0x20) / 4
+    cmp x10, #4
+    b.hs wr8_notfifo
+    cbz x10, wr8_ep0fifo
+    adrp x9, g_fake_btx_pos
+    add x9, x9, :lo12:g_fake_btx_pos
+    ldr x11, [x9, x10, lsl #3]
+    cmp x11, #64
+    b.hs wr8_done
+    adrp x9, g_fake_btx
+    add x9, x9, :lo12:g_fake_btx
+    lsl x12, x10, #6
+    add x9, x9, x12
+    strb w1, [x9, x11]
+    add x11, x11, #1
+    adrp x9, g_fake_btx_pos
+    add x9, x9, :lo12:g_fake_btx_pos
+    str x11, [x9, x10, lsl #3]
+    ret
+wr8_ep0fifo:
     adrp x9, g_usb_fake_tx_pos
     add x9, x9, :lo12:g_usb_fake_tx_pos
     ldr x10, [x9]
     cmp x10, #64
-    b.hs 2f
+    b.hs wr8_done
     adrp x9, g_usb_fake_txbuf
     add x9, x9, :lo12:g_usb_fake_txbuf
     strb w1, [x9, x10]
@@ -115,9 +200,46 @@ usb_wr8:
     adrp x9, g_usb_fake_tx_pos
     add x9, x9, :lo12:g_usb_fake_tx_pos
     str x10, [x9]
-2:
+wr8_done:
     ret
-1:
+wr8_notfifo:
+    cmp x0, #REG_INDEX
+    b.ne wr8_regindex_done
+    adrp x9, g_usb_fake_index
+    add x9, x9, :lo12:g_usb_fake_index
+    str x1, [x9]
+    b wr8_regs
+wr8_regindex_done:
+    cmp x0, #0x0A                      // INTRUSB: write-1-to-clear
+    b.ne wr8_notintrusb
+    adrp x9, g_usb_fake_regs
+    add x9, x9, :lo12:g_usb_fake_regs
+    ldrb w10, [x9, x0]
+    bic w10, w10, w1
+    strb w10, [x9, x0]
+    ret
+wr8_notintrusb:
+    adrp x9, g_usb_fake_index
+    add x9, x9, :lo12:g_usb_fake_index
+    ldr x10, [x9]
+    cbz x10, wr8_regs
+    cmp x0, #0x10
+    b.lo wr8_regs
+    cmp x0, #0x20
+    b.hs wr8_regs
+    sub x11, x0, #0x10
+    and x12, x11, #1
+    lsr x11, x11, #1
+    adrp x9, g_fake_idx16
+    add x9, x9, :lo12:g_fake_idx16
+    lsl x13, x10, #4
+    add x9, x9, x13
+    lsl x11, x11, #1
+    add x9, x9, x11
+    add x9, x9, x12
+    strb w1, [x9]
+    ret
+wr8_regs:
     adrp x9, g_usb_fake_regs
     add x9, x9, :lo12:g_usb_fake_regs
     strb w1, [x9, x0]
@@ -130,23 +252,67 @@ usb_wr8:
 #endif
 
 // usb_rd16(x0 = off) -> x0 = halfword. Leaf.
+.global usb_rd16
 .type usb_rd16, @function
 usb_rd16:
 #ifdef USB_EP0_TEST
+    adrp x9, g_usb_fake_index
+    add x9, x9, :lo12:g_usb_fake_index
+    ldr x10, [x9]
     cmp x0, #REG_CSR0
-    b.ne 1f
+    b.ne rd16_notcsr0
+    cbnz x10, rd16_indexed
     adrp x0, g_usb_fake_csr0
     add x0, x0, :lo12:g_usb_fake_csr0
     ldrh w0, [x0]
     ret
-1:
+rd16_notcsr0:
     cmp x0, #REG_COUNT0
-    b.ne 2f
+    b.ne rd16_notcount0
+    cbnz x10, rd16_indexed
     adrp x0, g_usb_fake_rx_len
     add x0, x0, :lo12:g_usb_fake_rx_len
     ldr x0, [x0]
     ret
-2:
+rd16_notcount0:
+    cmp x0, #0x02
+    b.lo rd16_zero
+    cmp x0, #0x08
+    b.hi rd16_notintr
+    tst x0, #1
+    b.ne rd16_zero                     // odd offsets (0x03..) unused
+    sub x11, x0, #2
+    lsr x11, x11, #1                   // cell 0..3
+    adrp x9, g_fake_intr
+    add x9, x9, :lo12:g_fake_intr
+    ldrh w0, [x9, x11, lsl #1]
+    ret
+rd16_notintr:
+    cmp x0, #0x10
+    b.lo rd16_zero
+    cmp x0, #0x20
+    b.lo rd16_indexed
+rd16_hi:
+    cmp x0, #0x64
+    b.eq rd16_regs16
+    cmp x0, #0x66
+    b.eq rd16_regs16
+    b rd16_zero
+rd16_indexed:
+    sub x11, x0, #0x10
+    lsr x11, x11, #1                   // cell 0..7 (even offsets)
+    adrp x9, g_fake_idx16
+    add x9, x9, :lo12:g_fake_idx16
+    lsl x12, x10, #4
+    add x9, x9, x12
+    ldrh w0, [x9, x11, lsl #1]
+    ret
+rd16_regs16:
+    adrp x9, g_usb_fake_regs
+    add x9, x9, :lo12:g_usb_fake_regs
+    ldrh w0, [x9, x0]
+    ret
+rd16_zero:
     mov x0, #0
     ret
 #else
@@ -159,60 +325,168 @@ usb_rd16:
 // usb_wr16(x0 = off, x1 = val). Leaf; fake CSR0 writes model the
 // hardware side effects the service loops poll for (TXPKTRDY
 // auto-clear with packet capture, RXPKTRDY/SETUPEND clears).
+// Bulk path (INDEX != 0): indexed TXCSR/RXCSR cells, TXPKTRDY packet
+// snapshot into the per-ep capture, RXPKTRDY ack clear. INTRTX/RX
+// writes are write-1-to-clear; INTRTXE/RXE store plainly.
+.global usb_wr16
 .type usb_wr16, @function
 usb_wr16:
 #ifdef USB_EP0_TEST
-    cmp x0, #REG_CSR0
-    b.ne 1f
     stp x19, x20, [sp, #-16]!
-    mov w19, w1
+    mov w19, w1                        // val
+    mov x20, x0                        // off
+    adrp x9, g_usb_fake_index
+    add x9, x9, :lo12:g_usb_fake_index
+    ldr x10, [x9]                      // index
+    cmp x20, #REG_CSR0
+    b.ne uw16_notcsr0
+    cbnz x10, uw16_indexed
+    // ---- EP0 CSR0 ----
     adrp x9, g_usb_fake_csr0
     add x9, x9, :lo12:g_usb_fake_csr0
     strh w19, [x9]
     tst w19, #CSR0_SVDRXPKTRDY
-    b.eq 2f
-    ldrh w10, [x9]
-    bic w10, w10, #CSR0_RXPKTRDY
-    strh w10, [x9]
-2:
+    b.eq uw16_csr0_svdsetupend
+    ldrh w11, [x9]
+    bic w11, w11, #CSR0_RXPKTRDY
+    strh w11, [x9]
+uw16_csr0_svdsetupend:
     tst w19, #CSR0_SVDSETUPEND
-    b.eq 3f
-    ldrh w10, [x9]
-    bic w10, w10, #CSR0_SETUPEND
-    strh w10, [x9]
-3:
+    b.eq uw16_csr0_tx
+    ldrh w11, [x9]
+    bic w11, w11, #CSR0_SETUPEND
+    strh w11, [x9]
+uw16_csr0_tx:
     tst w19, #CSR0_TXPKTRDY
-    b.eq 4f
+    b.eq uw16_done
     // snapshot FIFO capture as the completed packet
+    stp x19, x20, [sp, #-16]!
     adrp x20, g_usb_fake_tx_pos
     add x20, x20, :lo12:g_usb_fake_tx_pos
-    ldr x10, [x20]
-    adrp x11, g_usb_fake_pktlen
-    add x11, x11, :lo12:g_usb_fake_pktlen
-    str x10, [x11]
-    adrp x11, g_usb_fake_txbuf
-    add x11, x11, :lo12:g_usb_fake_txbuf
-    adrp x12, g_usb_fake_pkt
-    add x12, x12, :lo12:g_usb_fake_pkt
-    mov x13, #0
-5:
-    cmp x13, x10
-    b.hs 6f
-    ldrb w14, [x11, x13]
-    strb w14, [x12, x13]
-    add x13, x13, #1
-    b 5b
-6:
+    ldr x11, [x20]
+    adrp x12, g_usb_fake_pktlen
+    add x12, x12, :lo12:g_usb_fake_pktlen
+    str x11, [x12]
+    adrp x12, g_usb_fake_txbuf
+    add x12, x12, :lo12:g_usb_fake_txbuf
+    adrp x13, g_usb_fake_pkt
+    add x13, x13, :lo12:g_usb_fake_pkt
+    mov x14, #0
+uw16_snap_loop:
+    cmp x14, x11
+    b.hs uw16_snap_done
+    ldrb w15, [x12, x14]
+    strb w15, [x13, x14]
+    add x14, x14, #1
+    b uw16_snap_loop
+uw16_snap_done:
     str xzr, [x20]
+    ldp x19, x20, [sp], #16
     adrp x9, g_usb_fake_csr0
     add x9, x9, :lo12:g_usb_fake_csr0
-    ldrh w10, [x9]
-    bic w10, w10, #CSR0_TXPKTRDY
-    strh w10, [x9]
-4:
+    ldrh w11, [x9]
+    bic w11, w11, #CSR0_TXPKTRDY
+    strh w11, [x9]
+    b uw16_done
+uw16_notcsr0:
+    cmp x20, #0x02
+    b.lo uw16_done
+    cmp x20, #0x08
+    b.hi uw16_notintr
+    tst x20, #1
+    b.ne uw16_done
+    sub x11, x20, #2
+    lsr x11, x11, #1                   // cell 0..3
+    cmp x11, #2
+    b.hs uw16_intr_store               // INTRTXE/RXE: plain store
+    // INTRTX/INTRRX: write-1-to-clear
+    adrp x9, g_fake_intr
+    add x9, x9, :lo12:g_fake_intr
+    ldrh w12, [x9, x11, lsl #1]
+    bic w12, w12, w19
+    strh w12, [x9, x11, lsl #1]
+    b uw16_done
+uw16_intr_store:
+    adrp x9, g_fake_intr
+    add x9, x9, :lo12:g_fake_intr
+    strh w19, [x9, x11, lsl #1]
+    b uw16_done
+uw16_notintr:
+    cmp x20, #0x10
+    b.lo uw16_done
+    cmp x20, #0x64
+    b.eq uw16_regs16
+    cmp x20, #0x66
+    b.eq uw16_regs16
+    cmp x20, #0x20
+    b.hs uw16_done
+uw16_indexed:
+    sub x11, x20, #0x10
+    lsr x11, x11, #1                   // cell
+    adrp x9, g_fake_idx16
+    add x9, x9, :lo12:g_fake_idx16
+    lsl x12, x10, #4
+    add x9, x9, x12
+    strh w19, [x9, x11, lsl #1]
+    cmp x20, #REG_CSR0                 // TXCSR (0x12): snapshot on TXPKTRDY
+    b.ne uw16_not_txcsr
+    tst w19, #1                        // TXCSR_TXPKTRDY
+    b.eq uw16_done
+    stp x19, x20, [sp, #-16]!
+    // len = btx_pos[ep]
+    adrp x12, g_fake_btx_pos
+    add x12, x12, :lo12:g_fake_btx_pos
+    ldr x13, [x12, x10, lsl #3]
+    adrp x14, g_fake_bpktlen
+    add x14, x14, :lo12:g_fake_bpktlen
+    str x13, [x14, x10, lsl #3]
+    adrp x14, g_fake_btx
+    add x14, x14, :lo12:g_fake_btx
+    lsl x15, x10, #6
+    add x14, x14, x15
+    adrp x15, g_fake_bpkt
+    add x15, x15, :lo12:g_fake_bpkt
+    mov x17, x10
+    lsl x17, x17, #6
+    add x15, x15, x17                  // dest = bpkt[ep]
+    mov x16, #0
+uw16_bs_loop:
+    cmp x16, x13
+    b.hs uw16_bs_done
+    ldrb w17, [x14, x16]
+    strb w17, [x15, x16]
+    add x16, x16, #1
+    b uw16_bs_loop
+uw16_bs_done:
+    // x10 still holds ep (no calls were made in the snapshot loop)
+    adrp x12, g_fake_btx_pos
+    add x12, x12, :lo12:g_fake_btx_pos
+    str xzr, [x12, x10, lsl #3]
     ldp x19, x20, [sp], #16
-    ret
-1:
+    // bic TXPKTRDY in the TXCSR cell (cell 1) we just wrote
+    adrp x9, g_fake_idx16
+    add x9, x9, :lo12:g_fake_idx16
+    lsl x11, x10, #4
+    add x9, x9, x11
+    ldrh w11, [x9, #2]
+    bic w11, w11, #1
+    strh w11, [x9, #2]
+    b uw16_done
+uw16_not_txcsr:
+    cmp x20, #0x16                     // RXCSR: ack clears RXPKTRDY
+    b.ne uw16_done
+    tst w19, #1
+    b.eq uw16_done
+    ldrh w11, [x9, x11, lsl #1]
+    bic w11, w11, #1
+    strh w11, [x9, x11, lsl #1]
+    b uw16_done
+uw16_regs16:
+    adrp x9, g_usb_fake_regs
+    add x9, x9, :lo12:g_usb_fake_regs
+    strh w19, [x9, x20]
+uw16_done:
+    ldp x19, x20, [sp], #16
     ret
 #else
     movz x9, #USB_BASE & 0xFFFF
@@ -678,6 +952,85 @@ usb_fake_seed_setup:
     add sp, sp, #32
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
+    ret
+
+// usb_fake_seed_bulk_rx(x0 = ep, x1 = src, x2 = len)
+// Copies src into the bulk RX buffer for ep, sets RXCOUNT=len and
+// RXPKTRDY in the fake RXCSR cell, as hardware would on packet RX.
+.global usb_fake_seed_bulk_rx
+.type usb_fake_seed_bulk_rx, @function
+usb_fake_seed_bulk_rx:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    mov x19, x0                        // ep
+    mov x20, x1                        // src
+    mov x21, x2                        // len
+    adrp x22, g_fake_brx
+    add x22, x22, :lo12:g_fake_brx
+    lsl x9, x19, #6
+    add x22, x22, x9
+    mov x9, #0
+1:
+    cmp x9, x21
+    b.hs 2f
+    ldrb w10, [x20, x9]
+    strb w10, [x22, x9]
+    add x9, x9, #1
+    b 1b
+2:
+    adrp x9, g_fake_brx_len
+    add x9, x9, :lo12:g_fake_brx_len
+    str x21, [x9, x19, lsl #3]
+    adrp x9, g_fake_brx_pos
+    add x9, x9, :lo12:g_fake_brx_pos
+    str xzr, [x9, x19, lsl #3]
+    adrp x9, g_fake_idx16
+    add x9, x9, :lo12:g_fake_idx16
+    lsl x10, x19, #4
+    add x9, x9, x10
+    strh w21, [x9, #8]                 // RXCOUNT cell 4
+    ldrh w10, [x9, #6]                 // RXCSR cell 3
+    orr w10, w10, #1                   // RXPKTRDY
+    strh w10, [x9, #6]
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// usb_fake_bulk_tx_len(x0 = ep) -> x0 = completed packet length
+.global usb_fake_bulk_tx_len
+.type usb_fake_bulk_tx_len, @function
+usb_fake_bulk_tx_len:
+    adrp x9, g_fake_bpktlen
+    add x9, x9, :lo12:g_fake_bpktlen
+    ldr x0, [x9, x0, lsl #3]
+    ret
+
+// usb_fake_bulk_tx_ptr(x0 = ep) -> x0 = completed packet buffer ptr
+.global usb_fake_bulk_tx_ptr
+.type usb_fake_bulk_tx_ptr, @function
+usb_fake_bulk_tx_ptr:
+    mov x9, x0
+    adrp x0, g_fake_bpkt
+    add x0, x0, :lo12:g_fake_bpkt
+    lsl x9, x9, #6
+    add x0, x0, x9
+    ret
+
+// usb_fake_set_intr(w0 = txmask, w1 = rxmask, w2 = usbbits)
+// Seeds INTRTX/INTRRX cells and the INTRUSB byte for IRQ tests.
+.global usb_fake_set_intr
+.type usb_fake_set_intr, @function
+usb_fake_set_intr:
+    adrp x9, g_fake_intr
+    add x9, x9, :lo12:g_fake_intr
+    strh w0, [x9, #0]
+    strh w1, [x9, #2]
+    adrp x9, g_usb_fake_regs
+    add x9, x9, :lo12:g_usb_fake_regs
+    strb w2, [x9, #0x0A]
     ret
 
 // usb_ep0_selftest() -> x0 = 0 pass, -1 fail. Prints one line per case.

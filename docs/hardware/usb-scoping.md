@@ -106,26 +106,50 @@ Done (validated against a fake MUSB HDRC regfile on QEMU):
   drives full control transfers through the `usbtest` shell command
   against the fake register block (`-DUSB_EP0_TEST`).
 
+- Bulk/interrupt endpoint programming (`hal/usb_endpoints.S`): EP1
+  interrupt IN (16 B), EP2 bulk OUT (64 B), EP3 bulk IN (64 B) with
+  `TXMAXP`/`RXMAXP`, IN-endpoint `TXCSR = MODE|CLRDATATOG`
+  (+`FLUSHFIFO` when `FIFONOTEMPTY`, written twice), dynamic FIFO
+  sizing (`TXFIFOSZ`/`TXFIFOADD`/`RXFIFOSZ`/`RXFIFOADD`, static map
+  EP1@64, EP2@80, EP3@144), and `INTRTXE`/`INTRRXE` enables — all
+  mirroring `musb_gadget_enable`/`fifo_setup`. PIO data plane:
+  `usb_ep_in` (≤maxp chunks, `TXPKTRDY` + `AUTOSET` while more
+  remains) and `usb_ep_out` (`RXCOUNT` read + `RXPKTRDY` ack).
+- SPI 73 interrupt handler: `usb_irq_handler` records pending
+  TX/RX endpoint bits and `INTRUSB` events and write-back-clears
+  the MUSB interrupt registers; `kernel/irq/irq.S` dispatches on
+  `g_usb_irq` (INTID 105, published by `usb_irq_init`, GIC-routed
+  on MT6795 only) exactly like the UART RX path.
+- USB PHY clock/reset unlock (`hal/usb_phy.S`): PERI USB0 clock
+  ungate (bit10 → `PERICFG+0x10`), PERICFG bit29 reset pulse
+  (10 ms), and the verbatim `usb_phy_poweron` register sequence
+  (force-UART/BC11/100K-pull-off, OTG enable, force-suspend
+  release, force-device-mode) at `0x11210800+off`, followed by
+  `L1INTM=0x105`, `INTRTXE=1`, `INTRUSBE=0xF7`. All three validated
+  by `phy-clock`/`phy-reset`/`phy-poweron` cases in
+  `test_usb_ep0.sh` against fake PERICFG/PHY cells.
+
 Not done (needs the device or a register map we do not hold):
 
-- Bulk endpoint programming (EP1 interrupt IN, EP2/EP3 bulk) and the
-  MUSB endpoint interrupt handler (SPI 73) — the EP0 engine above is
-  poll-driven and EP0-only.
-- Silicon confirmation of the real HDRC register path (`0x11200000`):
-  the QEMU fake validates protocol logic, not hardware behaviour.
-- USB PHY clock/reset-unlock in PERICFG (`0x10003000` region; clock
-  gate bit for USB0 recovered from mt_clkmgr.c — see Phase 1 above).
-  The offsets in section 1 are read-only probe targets, not yet confirmed writes; this
-  is the same class of gap as the charger AUXADC path in
-  `docs/hardware/power.md` and needs a hardware session before code that
-  pokes them can be trusted.
+- Silicon confirmation of the real HDRC/PERICFG/PHY register paths
+  (`0x11200000`, `0x10003000`, `0x11210800`): the QEMU fakes
+  validate protocol logic and register programming, not hardware
+  behaviour. This is the same class of gap as the charger AUXADC
+  path in `docs/hardware/power.md`.
+- INFRACFG `MT_CG_INFRA_USB(_MCU)` clock enables from the kernel's
+  `usb_enable_clock()`: those enum bits are absent from the
+  extracted `mt_clkmgr.h`, so they are not programmed yet.
+- HS slew-rate calibration / BC1.2 detect (kernel `usb20_phy.c`
+  sequences beyond power-on), endpoint DMA (QMU), and wiring
+  `usb_phy_init`/`usb_endpoints_init` into a boot-time bring-up
+  path (today they run only from the `usbtest` selftest).
 
-Until the bulk endpoints and PHY/clock unlock exist, the descriptor
-blob plus EP0 engine still cannot enumerate on hardware: the blob is
-validated by the host test and the EP0 state machine by the QEMU fake
-regfile test, but nothing enumerates yet. Phase 1's
-`musb_probe_selftest` remains the only code that touches `0x11200000`
-on silicon. See `usb-phase3-blocker.md` for the Phase 3 status.
+Until silicon confirmation exists, the descriptor blob plus EP0,
+bulk endpoints, IRQ handler, and PHY unlock still cannot enumerate
+on hardware: everything is validated against fakes, but nothing
+enumerates yet. Phase 1's `musb_probe_selftest` remains the only
+code that touches `0x11200000` on silicon. See
+`usb-phase3-blocker.md` for the Phase 3 status.
 
 ---
 
