@@ -48,10 +48,10 @@ expect() {
 expect "LLM: resident daemon pid=1" "daemon booted as PID 1"
 expect "LLM: prompt='status' tok=A" "status -> A (AINA:OK [ACT:SYS.INFO])"
 expect "AINA:OK [ACT:SYS.INFO]" "status action output"
-expect "LLM: prompt='cam' tok=C" "cam -> C (CAM:STUB [ACT:CAM.OPEN])"
-expect "LLM: prompt='wifi' tok=W" "wifi -> W (WIFI:STUB [ACT:NET.STAT])"
-expect "LLM: prompt='phone' tok=P" "phone -> P (PHONE:STUB [ACT:TEL.IDLE])"
-expect "LLM: prompt='fp' tok=F" "fp -> F (FPC:STUB [ACT:SEC.SCAN])"
+expect "LLM: prompt='cam' tok=C" "cam -> C (CAM:UNAVAIL, cap retired #142)"
+expect "LLM: prompt='wifi' tok=W" "wifi -> W (WIFI:UNAVAIL, cap retired #142)"
+expect "LLM: prompt='phone' tok=P" "phone -> P (PHONE:UNAVAIL, cap retired #142)"
+expect "LLM: prompt='fp' tok=F" "fp -> F (FPC:UNAVAIL, cap retired #142)"
 expect "LLM: daemon faulted/timeout (OS alive)" "daemon crash survived cleanly"
 expect "LLM-SELFTEST: PASS" "all prompts + fault restart passed"
 
@@ -145,7 +145,7 @@ if [ "$fail" -eq 0 ]; then
     sh_expect "LLM: resident daemon pid=" "init-supervised daemon announces on first shell query"
     sh_expect "AINA:OK [ACT:SYS.INFO]"    "shell llm status executes from external AINA-FS weights"
     sh_expect "peek 0x00000000580000E8 = 0x0000000100000000" "daemon loaded external SHM weights (SHM_SRC=1)"
-    sh_expect "CAM:STUB [ACT:CAM.OPEN]"   "shell llm cam executes with temp=0.6 top-k=4 sampler (#68)"
+    sh_expect "CAM:UNAVAIL"   "shell llm cam executes with temp=0.6 top-k=4 sampler (#68, retired cap #142)"
     sh_expect "ui: fb=0x0000000048000000" "shell ui renders live SHM harness bar"
     sh_expect "peek 0x0000000058000000 = 0x0000000141494E41" "SHM magic=AINA & status=READY verified"
     if [ "$fail" -ne 0 ]; then cat "$sh_log"; fi

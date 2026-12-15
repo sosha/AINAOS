@@ -19,6 +19,7 @@
 .equ SYS_EXIT,       0
 .equ SYS_IPC_RECV,   13
 .equ SYS_SHM_MAP,    14
+.equ SYS_AI_START,   36
 
 // Mailbox offsets (within the service window at PA 0x58400000).
 .equ MB_MAGIC,   0x00                 // "AINM" once table initialised
@@ -104,12 +105,52 @@ memsvc_loop:
     movz w10, #0x5243
     movk w10, #0x5341, lsl #16       // "CRAS"
     cmp w9, w10
-    b.ne memsvc_proc
+    b.ne ms_ai_probe
     ldrb w10, [x20, #MB_KEY + 4]
     cmp w10, #'H'
-    b.ne memsvc_proc
+    b.ne ms_ai_probe
     movz x9, #0x4008, lsl #16
     ldr w0, [x9]
+
+    // Authorization probe (#142): key "AISTART" -> attempt SYS_AI_START
+    // from this EL0 service task (pid != 1) and store the verdict as the
+    // value ("DENIED" for -EPERM, "ALLOWED" if a pid was returned). The
+    // shell test then queries the key to confirm non-PID1 EL0 tasks
+    // cannot spawn supervised services.
+ms_ai_probe:
+    ldr w9, [x20, #MB_KEY]
+    movz w10, #0x4941
+    movk w10, #0x5453, lsl #16       // "AIST" (LE bytes A,I,S,T)
+    cmp w9, w10
+    b.ne memsvc_proc
+    ldrb w10, [x20, #MB_KEY + 4]
+    cmp w10, #'A'
+    b.ne memsvc_proc
+    ldrb w10, [x20, #MB_KEY + 5]
+    cmp w10, #'R'
+    b.ne memsvc_proc
+    ldrb w10, [x20, #MB_KEY + 6]
+    cmp w10, #'T'
+    b.ne memsvc_proc
+    mov x8, #SYS_AI_START
+    svc #0                           // x0 = pid (>0) or -EPERM
+    add x9, x20, #MB_VAL
+    cmp x0, #0
+    b.le ms_ai_denied
+    movz w10, #0x4C41
+    movk w10, #0x4F4C, lsl #16       // "ALLO"
+    str w10, [x9]
+    movz w10, #0x4557
+    movk w10, #0x0044, lsl #16       // "WED\0"
+    str w10, [x9, #4]
+    b memsvc_proc                    // dispatch store (cmd=1) as usual
+ms_ai_denied:
+    movz w10, #0x4544
+    movk w10, #0x494E, lsl #16       // "DENI"
+    str w10, [x9]
+    movz w10, #0x4445                // "ED\0\0"
+    str w10, [x9, #4]
+    b memsvc_proc                    // dispatch store (cmd=1) as usual
 
 memsvc_proc:
     ldr w9, [x20, #MB_CMD]

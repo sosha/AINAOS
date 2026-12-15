@@ -883,6 +883,12 @@ shell_execute:
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_captest
+    bl str_eq
+    cbnz w0, do_captest
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
     adr x1, cmd_touch
     bl str_eq
     cbnz w0, do_touch
@@ -2090,6 +2096,35 @@ ledtest_fail:
     b exec_done
 #endif
 
+// captest — capability permission-gate selftest (#142). Invokes
+// cap_invoke directly per caller class and verifies:
+//   SYS.INFO class 0 (shell)  -> handler runs (0)
+//   SYS.INFO class 1 (daemon) -> handler runs (ALLOW_ALL policy)
+//   APP.DEMO class 1 (daemon) -> -EPERM (NO_DAEMON policy, no handler)
+// Side effects: SYS.INFO calls +2, deny counter +1, one expdb record.
+// (tests/unit/test_aisvc.sh peeks g_cap_denied to confirm the count.)
+do_captest:
+    adr x0, captest_id_sys
+    mov x1, #0                       // class 0 = shell
+    bl cap_invoke
+    cbnz x0, captest_fail
+    adr x0, captest_id_sys
+    mov x1, #1                       // class 1 = daemon action path
+    bl cap_invoke
+    cbnz x0, captest_fail
+    adr x0, captest_id_app
+    mov x1, #1                       // daemon must not launch apps
+    bl cap_invoke
+    cmn x0, #13                      // -EPERM?
+    b.ne captest_fail
+    adr x0, msg_captest_pass
+    bl uart_puts
+    b exec_done
+captest_fail:
+    adr x0, msg_captest_fail
+    bl uart_puts
+    b exec_done
+
 // clock_check_alarm() — #49 alarm check, called at every
 // shell_execute entry. Fires "ALARM HH:MM" once when the local
 // time crosses the armed alarm (midnight-wrap aware). Preserves
@@ -2169,6 +2204,7 @@ do_cap:
     bl cap_dump
     b exec_done
 1:
+    mov x1, #0                       // caller class 0 = shell (#142)
     bl cap_invoke
     cmn x0, #1
     b.ne 2f
@@ -3414,7 +3450,8 @@ msg_help:
            "  pwrkey [inject|release]  PMIC power button: status/inject (#46)\r\n" \
            "  aimem [key [value]]  AI memory service: status/query/store (#142)\r\n" \
            "  usbtest             EP0 selftest vs fake MUSB regs (test builds, #58)\r\n" \
-           "  ledtest             panic blink channel selftest (test builds, #18)\r\n"
+           "  ledtest             panic blink channel selftest (test builds, #18)\r\n" \
+           "  captest             capability permission-gate selftest (#142)\r\n"
 cmd_help:     .asciz "help"
 cmd_echo:     .asciz "echo"
 cmd_history:  .asciz "history"
@@ -3448,6 +3485,9 @@ cmd_pwrkey:   .asciz "pwrkey"
 cmd_aimem:    .asciz "aimem"
 cmd_usbtest:  .asciz "usbtest"
 cmd_ledtest:  .asciz "ledtest"
+cmd_captest:  .asciz "captest"
+captest_id_sys: .asciz "SYS.INFO"
+captest_id_app: .asciz "APP.DEMO"
 str_empty:    .asciz ""
 cmd_touch:    .asciz "touch"
 cmd_harness:  .asciz "harness"
@@ -3521,6 +3561,8 @@ msg_usbtest_pass: .asciz "usbtest: PASS\r\n"
 msg_ledtest_pass: .asciz "ledtest: PASS\r\n"
 msg_ledtest_fail: .asciz "ledtest: FAIL\r\n"
 msg_ledtest_skip: .asciz "ledtest: needs LED_HAL_TEST build\r\n"
+msg_captest_pass: .asciz "captest: PASS\r\n"
+msg_captest_fail: .asciz "captest: FAIL\r\n"
 msg_usbtest_fail: .asciz "usbtest: FAIL\r\n"
 msg_usbtest_skip: .asciz "usbtest: needs USB_EP0_TEST build\r\n"
 msg_poweroff:

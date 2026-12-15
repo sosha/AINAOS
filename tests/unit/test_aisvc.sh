@@ -1,9 +1,11 @@
 #!/bin/bash
 # Unit test: isolated AI services (#142).
 #
-# 1. Permission gate: `cap CAM.OPEN` is a STUB entry -> cap_invoke
-#    denies it (-EPERM), counts it (g_cap_denied), and the shell
-#    prints the denial message. A LIVE entry (SYS.INFO) still runs.
+# 1. Permission gate (#142): `captest` invokes cap_invoke per caller
+#    class — SYS.INFO runs as shell+daemon (ALLOW_ALL), APP.DEMO as
+#    daemon is denied (-EPERM, NO_DAEMON policy), counted in
+#    g_cap_denied. Retired stub caps (CAM.OPEN) are now unknown ids,
+#    and a LIVE entry (SYS.INFO) still runs from the shell.
 # 2. Memory service: `aimem` shell command stores/queries through
 #    the EL0 aimem service (user/memsvc.S) over its SHM mailbox.
 # 3. Crash isolation: storing key CRASH faults the EL0 service on
@@ -76,6 +78,7 @@ wait_for 'AISVC: aimem pid=' 300 && ok "supervisor spawned aimem" || bad "aimem 
 wait_for 'AINAOS> ' 100 || true
 
 send "debug on" || true
+send "captest" || true
 send "cap CAM.OPEN" || true
 send "cap SYS.INFO" || true
 send "peek $denied_addr" || true
@@ -83,6 +86,11 @@ send "aimem" || true
 send "aimem color blue" || true
 send "aimem color" || true
 send "aimem missing" || true
+# SYS_AI_START authorization probe (#142): the EL0 aimem service
+# (pid != 1) attempts SYS_AI_START on key AISTART; the kernel must
+# return -EPERM and memsvc stores the DENIED verdict as the value.
+send "aimem AISTART x" || true
+send "aimem AISTART" || true
 # Crash the EL0 memory service; supervisor must respawn it and the
 # SHM-resident table must still answer. Retry the query a few times:
 # the respawned entry may still be coming up on the first attempt.
@@ -100,10 +108,12 @@ exec 4>&- 2>/dev/null || true
 kill "$qpid" 2>/dev/null || true
 wait "$qpid" 2>/dev/null || true
 
-grep -qF "denied (stub capability)" "$log" \
-    && ok "stub capability denied with message" || bad "denial message missing"
+grep -qF "captest: PASS" "$log" \
+    && ok "captest permission selftest passes" || bad "captest PASS missing"
+grep -qF "cap: unknown id" "$log" \
+    && ok "retired stub cap is unknown id" || bad "unknown-id message missing"
 grep -qF "= 0x0000000000000001" "$log" \
-    && ok "g_cap_denied incremented to 1" || bad "denied counter mismatch"
+    && ok "g_cap_denied incremented to 1 (daemon APP.DEMO denial)" || bad "denied counter mismatch"
 grep -qF "SYS.INFO [LIVE]" "$log" \
     && ok "live capability still executes" || bad "live cap output missing"
 grep -qF "aimem: pid=" "$log" \
@@ -114,6 +124,8 @@ grep -qF "aimem: blue" "$log" \
     && ok "aimem query round-trip" || bad "aimem query mismatch"
 grep -qF "aimem: not found" "$log" \
     && ok "aimem miss reported cleanly" || bad "aimem miss line missing"
+grep -qF "aimem: DENIED" "$log" \
+    && ok "SYS_AI_START denied to non-PID1 EL0 service" || bad "AI_START denial verdict missing"
 n=$(grep -oF 'AISVC: aimem pid=' "$log" | wc -l)
 [ "$n" -ge 2 ] \
     && ok "aimem respawned after crash (pid lines=$n)" || bad "aimem respawn missing (lines=$n)"
