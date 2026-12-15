@@ -1029,4 +1029,12 @@ TOPRGU). `test_reset.sh` PASS incl. the 8-write PMIC sequence.
 Device test image `1d26a94e...` (243,712 B) ready for the next
 TWRP flash alongside the outside-close fix verification.
 
+**#47 battery_mv via MT6332 AUXADC BATSNS (host, 2026-12-15):**
+stock `PMIC_IMM_GetOneChannelValue` sequence implemented in
+`hal/charger_hal.S` (BATSNS_EN, MT6331 AP clock config, CLEAR/SET
+request, ADC0 ready poll, `mv = raw*25/16`); `test_battery_aux.sh`
+PASS (2572→4018mV/95%, 2048→3200mV/0%, never-ready→unknown);
+existing `test_battery.sh` still PASS. Remaining: silicon
+comparison vs stock percentage at next TWRP session.
+
 

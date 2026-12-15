@@ -181,7 +181,7 @@ ifeq ($(START_MARKERS),1)
     AARCH64_FLAGS += -DSTART_MARKERS
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself faultelf coreelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
+.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself faultelf coreelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -348,6 +348,26 @@ $(RESET_ELF): $(PAYLOAD_SRCS) $(LDS) $(RESET_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DRESET_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(RESET_SYMTAB)
 
 resetself: $(RESET_ELF)
+
+# AUXADC battery test image (#47): full payload + hal/charger_hal.S with
+# -DBAT_AUXADC_TEST (fake PMIC register file + scripted ADC0 raw), used
+# by tests/unit/test_battery_aux.sh to drive battery_mv's MT6332
+# BATSNS sequence on QEMU.
+BATAUX_ELF     := $(BUILD)/ainaos.$(PLATFORM).batauxelf.elf
+BATAUX_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).batauxelf.nosym.elf
+BATAUX_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).batauxelf.S
+
+$(BATAUX_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DBAT_AUXADC_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(BATAUX_SYMTAB): $(BATAUX_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(BATAUX_NOSYM) --out $@
+
+$(BATAUX_ELF): $(PAYLOAD_SRCS) $(LDS) $(BATAUX_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DBAT_AUXADC_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(BATAUX_SYMTAB)
+
+batauxelf: $(BATAUX_ELF)
 
 # Power-key/backlight test image (#46): full payload + hal/pwrkey_hal.S
 # and hal/pwm_hal.S with -DPWRKEY_HAL_TEST (fake PMIC status and fake

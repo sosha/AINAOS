@@ -2403,6 +2403,10 @@ do_battery:
     adr x1, arg_check
     bl tok_eq
     cbnz w0, bat_check
+    mov x0, x20
+    adr x1, arg_raw
+    bl tok_eq
+    cbnz w0, bat_raw
 
 bat_show:
     bl charger_probe
@@ -2441,6 +2445,22 @@ bat_state_line:
     bl uart_puts
     mov x0, x21
     bl uart_puthex
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+bat_raw:
+    add x0, x20, #3                  // past "raw"
+    bl parse_dec
+    cbz w2, bat_bad
+    mov w21, w0
+    adrp x9, g_bat_fake_raw
+    add x9, x9, :lo12:g_bat_fake_raw
+    str w21, [x9]
+    adr x0, msg_bat_raw_ok
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
     adr x0, msg_crlf
     bl uart_puts
     b exec_done
@@ -3097,6 +3117,7 @@ arg_scan:     .asciz "scan"
 arg_check:    .asciz "check"
 arg_poll:     .asciz "poll"
 arg_inject:   .asciz "inject"
+arg_raw:      .asciz "raw"
 arg_core:     .asciz "core"
 arg_capture:  .asciz "capture"
 arg_tools:    .asciz "tools"
@@ -3169,6 +3190,7 @@ msg_tp_xy:     .asciz "touch: xy="
 msg_harness_ok:.asciz "harness: diagnostics\r\n"
 msg_tp_none:   .asciz "touch: none\r\n"
 msg_i2c_usage: .asciz "usage: i2c scan [<bus 0-4>]\r\n"
+msg_bat_raw_ok:  .asciz "battery: raw="
 msg_bat_mv:      .asciz "battery: mv="
 msg_bat_pct:     .asciz " pct="
 msg_bat_state:   .asciz " state="
