@@ -42,9 +42,15 @@ g_usb_cdc_enabled:  .skip 8           // 1 after usb_cdc_init
 g_usb_cdc_tx_head:  .skip 8           // producer index (uart_putc tee)
 .global g_usb_cdc_tx_tail
 g_usb_cdc_tx_tail:  .skip 8           // consumer index (usb_cdc_service)
+g_usb_framing_mode: .skip 8           // 0=text, 1=binary frame (#59)
+g_usb_frame_len:    .skip 8           // expected payload length
+g_usb_frame_pos:    .skip 8           // received payload bytes
+g_usb_frame_crc:    .skip 4           // expected crc32 (LE)
+g_usb_frame_skip:   .skip 8           // 1 = next payload byte is stuff
 cdc_tx_buf:         .skip 2048
 cdc_rx_buf:         .skip 64
 cdc_tx_pkt:         .skip 64
+g_usb_frame_buf:    .skip 256         // binary frame payload buffer
 
 .section .text
 .align 4
@@ -58,6 +64,15 @@ usb_cdc_init:
     str xzr, [x9]
     adrp x9, g_usb_cdc_tx_tail
     add x9, x9, :lo12:g_usb_cdc_tx_tail
+    str xzr, [x9]
+    adrp x9, g_usb_framing_mode
+    add x9, x9, :lo12:g_usb_framing_mode
+    str xzr, [x9]                       // framing_mode = 0 (text)
+    adrp x9, g_usb_frame_len
+    add x9, x9, :lo12:g_usb_frame_len
+    str xzr, [x9]
+    adrp x9, g_usb_frame_pos
+    add x9, x9, :lo12:g_usb_frame_pos
     str xzr, [x9]
     adrp x9, g_usb_cdc_enabled
     add x9, x9, :lo12:g_usb_cdc_enabled
@@ -127,6 +142,9 @@ usb_cdc_service:
     adrp x9, g_usb_cdc_tx_tail
     add x9, x9, :lo12:g_usb_cdc_tx_tail
     str x10, [x9]                     // flush TX ring
+    adrp x9, g_usb_framing_mode
+    add x9, x9, :lo12:g_usb_framing_mode
+    str xzr, [x9]                     // abort any partial frame (#59)
     tst w20, #INTRUSB_RESET
     b.eq cdc_ep0_pump
     bl usb_endpoints_init             // RESET: restore FIFO/toggle state
@@ -171,10 +189,348 @@ cdc_rx_loop:
     adrp x9, cdc_rx_buf
     add x9, x9, :lo12:cdc_rx_buf
     ldrb w10, [x9, x21]
+    adrp x13, g_usb_framing_mode
+    add x13, x13, :lo12:g_usb_framing_mode
+    ldr x14, [x13]
+    cbnz x14, rx_binary_call
+    cmp w10, #0x1b
+    b.ne rx_push
+    mov x15, #1
+    str x15, [x13]
+    adrp x13, g_usb_frame_pos
+    add x13, x13, :lo12:g_usb_frame_pos
+    str xzr, [x13]
+    adrp x13, g_usb_frame_len
+    add x13, x13, :lo12:g_usb_frame_len
+    str xzr, [x13]
+    adrp x13, g_usb_frame_skip
+    add x13, x13, :lo12:g_usb_frame_skip
+    str xzr, [x13]
+    add x21, x21, #1
+    b cdc_rx_loop
+rx_push:
     mov w0, w10
     bl uart_rx_push
     add x21, x21, #1
     b cdc_rx_loop
+rx_binary_call:
+    bl cdc_rx_binary_byte
+    add x21, x21, #1
+    b cdc_rx_loop
+
+    // cdc_rx_binary_byte(w10 = byte) — one byte of a framed packet (#59).
+    // State lives in BSS globals (persists across EP2 packets / calls).
+    // Wire: ESC len crc32le stuffed(payload). payload byte == ESC is sent
+    // as ESC,0x00; the stuff byte is skipped here. On completion the CRC
+    // is verified (gpt_crc32, zlib convention) and cdc_frame_dispatch runs.
+    // Preserves x21/x22 (RX loop indices) and x19/x20.
+cdc_rx_binary_byte:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    adrp x13, g_usb_frame_skip
+    add x13, x13, :lo12:g_usb_frame_skip
+    ldr x14, [x13]
+    cbz x14, bb1
+    str xzr, [x13]
+    adrp x13, g_usb_frame_pos
+    add x13, x13, :lo12:g_usb_frame_pos
+    ldr x15, [x13]
+    adrp x12, g_usb_frame_buf
+    add x12, x12, :lo12:g_usb_frame_buf
+    sub x16, x15, #5
+    mov w11, #0x1b
+    strb w11, [x12, x16]
+    add x15, x15, #1
+    str x15, [x13]
+    b bb_complete
+bb1:
+    adrp x13, g_usb_frame_pos
+    add x13, x13, :lo12:g_usb_frame_pos
+    ldr x15, [x13]
+    cmp x15, #0
+    b.ne bb2
+    adrp x13, g_usb_frame_len
+    add x13, x13, :lo12:g_usb_frame_len
+    str x10, [x13]
+    mov x15, #1
+    adrp x13, g_usb_frame_pos
+    add x13, x13, :lo12:g_usb_frame_pos
+    str x15, [x13]
+    b bb_ret
+bb2:
+    cmp x15, #5
+    b.lo bb_crc
+    cmp w10, #0x1b
+    b.ne bb_store
+    adrp x13, g_usb_frame_skip
+    add x13, x13, :lo12:g_usb_frame_skip
+    mov x14, #1
+    str x14, [x13]
+    b bb_ret
+bb_store:
+    adrp x12, g_usb_frame_buf
+    add x12, x12, :lo12:g_usb_frame_buf
+    sub x16, x15, #5
+    strb w10, [x12, x16]
+    add x15, x15, #1
+    adrp x13, g_usb_frame_pos
+    add x13, x13, :lo12:g_usb_frame_pos
+    str x15, [x13]
+    b bb_complete
+bb_crc:
+    sub x16, x15, #1
+    adrp x12, g_usb_frame_crc
+    add x12, x12, :lo12:g_usb_frame_crc
+    strb w10, [x12, x16]
+    add x15, x15, #1
+    adrp x13, g_usb_frame_pos
+    add x13, x13, :lo12:g_usb_frame_pos
+    str x15, [x13]
+    cmp x15, #5
+    b.ne bb_ret
+    adrp x13, g_usb_frame_len
+    add x13, x13, :lo12:g_usb_frame_len
+    ldr x16, [x13]
+    cbz x16, bb_complete
+    b bb_ret
+bb_complete:
+    adrp x13, g_usb_frame_pos
+    add x13, x13, :lo12:g_usb_frame_pos
+    ldr x15, [x13]
+    adrp x13, g_usb_frame_len
+    add x13, x13, :lo12:g_usb_frame_len
+    ldr x16, [x13]
+    add x16, x16, #5
+    cmp x15, x16
+    b.ne bb_ret
+    mov x0, #-1
+    adrp x1, g_usb_frame_buf
+    add x1, x1, :lo12:g_usb_frame_buf
+    adrp x13, g_usb_frame_len
+    add x13, x13, :lo12:g_usb_frame_len
+    ldr x2, [x13]
+    bl gpt_crc32
+    mvn w0, w0
+    adrp x13, g_usb_frame_crc
+    add x13, x13, :lo12:g_usb_frame_crc
+    ldr w17, [x13]
+    cmp w0, w17
+    b.ne bb_bad
+    bl cdc_frame_dispatch
+bb_bad:
+    adrp x13, g_usb_framing_mode
+    add x13, x13, :lo12:g_usb_framing_mode
+    str xzr, [x13]
+bb_ret:
+    ldp x29, x30, [sp], #16
+    ret
+
+// cdc_frame_dispatch() — handle one CRC-valid frame (#59). Payload:
+// [op][path_len][path][data...]; op 1=PUSH 2=PULL 3=LIST (root level;
+// a single leading '/' is stripped). Builds the response payload in
+// g_usb_frame_buf and queues it framed via usb_cdc_tx_push (df_send).
+// Preserves x21/x22. Builds without ainafs.S get a plain error frame.
+cdc_frame_dispatch:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov w26, #0
+    adrp x28, g_usb_frame_buf
+    add x28, x28, :lo12:g_usb_frame_buf
+    adrp x13, g_usb_frame_len
+    add x13, x13, :lo12:g_usb_frame_len
+    ldr x27, [x13]
+    cbz x27, df_err
+    ldrb w26, [x28]
+    cmp x27, #2
+    b.lo df_err
+    ldrb w14, [x28, #1]
+    mov x25, x14
+    cbz x25, df_err
+    add x14, x25, #2
+    cmp x14, x27
+    b.hi df_err
+#if defined(PLATFORM_MT6795) || defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+    adrp x13, g_fs_mounted
+    add x13, x13, :lo12:g_fs_mounted
+    ldr x13, [x13]
+    cbz x13, df_err
+    mov x24, #2
+    ldrb w14, [x28, x24]
+    cmp w14, #0x2f
+    b.ne df_path_ready
+    add x24, x24, #1
+    sub x25, x25, #1
+df_path_ready:
+    cmp w26, #1
+    b.eq df_push
+    cmp w26, #2
+    b.eq df_pull
+    cmp w26, #3
+    b.eq df_list
+    b df_err
+df_push:
+    cbz x25, df_err
+    mov x15, x24
+    add x16, x24, x25
+df_push_scan:
+    cmp x15, x16
+    b.hs df_push_go
+    ldrb w14, [x28, x15]
+    cmp w14, #0x2f
+    b.eq df_err
+    add x15, x15, #1
+    b df_push_scan
+df_push_go:
+    adrp x0, g_fs_root_inode
+    add x0, x0, :lo12:g_fs_root_inode
+    ldr x0, [x0]
+    mov x20, x0
+    mov x0, x20
+    add x1, x28, x24
+    mov x2, x25
+    bl afs_unlink
+    mov x0, x20
+    add x1, x28, x24
+    mov x2, x25
+    movz x3, #0x81a4
+    bl afs_create
+    cmp x0, #0
+    b.lt df_err
+    mov x19, x0
+    mov x0, x19
+    mov x1, xzr
+    add x2, x28, x16
+    sub x3, x27, x16
+    mov x23, x3
+    bl afs_write_file
+    cmp x0, x23
+    b.ne df_err
+    strb w26, [x28]
+    mov w14, #0
+    strb w14, [x28, #1]
+    mov x27, #2
+    b df_send
+df_pull:
+    cbz x25, df_err
+    mov x15, x24
+    add x16, x24, x25
+df_pull_scan:
+    cmp x15, x16
+    b.hs df_pull_go
+    ldrb w14, [x28, x15]
+    cmp w14, #0x2f
+    b.eq df_err
+    add x15, x15, #1
+    b df_pull_scan
+df_pull_go:
+    adrp x0, g_fs_root_inode
+    add x0, x0, :lo12:g_fs_root_inode
+    ldr x0, [x0]
+    add x1, x28, x24
+    mov x2, x25
+    bl afs_lookup
+    cmp x0, #0
+    b.lt df_err
+    mov x19, x0
+    mov x0, x19
+    mov x1, xzr
+    add x2, x28, #1
+    mov x3, #254
+    bl afs_read_file
+    cmp x0, #0
+    b.lt df_err
+    add x27, x0, #1
+    strb w26, [x28]
+    b df_send
+df_list:
+    cbz x25, df_list_root
+    mov x15, x24
+    add x16, x24, x25
+df_list_scan:
+    cmp x15, x16
+    b.hs df_list_go
+    ldrb w14, [x28, x15]
+    cmp w14, #0x2f
+    b.eq df_err
+    add x15, x15, #1
+    b df_list_scan
+df_list_go:
+    adrp x0, g_fs_root_inode
+    add x0, x0, :lo12:g_fs_root_inode
+    ldr x0, [x0]
+    add x1, x28, x24
+    mov x2, x25
+    bl afs_lookup
+    cmp x0, #0
+    b.lt df_err
+    mov x19, x0
+    b df_list_read
+df_list_root:
+    adrp x19, g_fs_root_inode
+    add x19, x19, :lo12:g_fs_root_inode
+    ldr x19, [x19]
+df_list_read:
+    mov x0, x19
+    add x1, x28, #1
+    mov x2, #254
+    bl afs_read_dir
+    cmp x0, #0
+    b.lt df_err
+    cmp x0, #254
+    b.ls df_list_ok
+    mov x0, #254
+df_list_ok:
+    add x27, x0, #1
+    strb w26, [x28]
+    b df_send
+#else
+    b df_err
+#endif
+df_err:
+    strb w26, [x28]
+    mov w14, #0xff
+    strb w14, [x28, #1]
+    mov x27, #2
+df_send:
+    mov x0, #-1
+    mov x1, x28
+    mov x2, x27
+    bl gpt_crc32
+    mvn w0, w0
+    mov x23, x0
+    mov w1, #0x1b
+    bl usb_cdc_tx_push
+    mov w1, w27
+    bl usb_cdc_tx_push
+    mov w1, w23
+    bl usb_cdc_tx_push
+    lsr w1, w23, #8
+    bl usb_cdc_tx_push
+    lsr w1, w23, #16
+    bl usb_cdc_tx_push
+    lsr w1, w23, #24
+    bl usb_cdc_tx_push
+    mov x25, #0
+df_send_loop:
+    cmp x25, x27
+    b.hs df_send_done
+    ldrb w14, [x28, x25]
+    cmp w14, #0x1b
+    b.ne df_send_plain
+    mov w1, #0x1b
+    bl usb_cdc_tx_push
+    mov w1, #0
+    bl usb_cdc_tx_push
+    b df_send_next
+df_send_plain:
+    mov w1, w14
+    bl usb_cdc_tx_push
+df_send_next:
+    add x25, x25, #1
+    b df_send_loop
+df_send_done:
+    ldp x29, x30, [sp], #16
+    ret
 
     // ---- TX: ring -> EP3 bulk IN ---------------------------------------
 cdc_tx_path:
