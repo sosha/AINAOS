@@ -73,7 +73,7 @@ exec 4>&- 2>/dev/null || true
 kill "$qpid" 2>/dev/null || true
 wait "$qpid" 2>/dev/null || true
 
-for c in getdesc-device getdesc-config set-address unknown-stall get-line-coding; do
+for c in getdesc-device getdesc-config set-address unknown-stall get-line-coding bulk-init bulk-in bulk-out int-in irq-handler phy-clock phy-reset phy-poweron; do
     grep -qF "usbtest: $c ... ok" "$log" \
         && ok "case $c" || bad "case $c missing/failing"
 done

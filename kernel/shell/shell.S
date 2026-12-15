@@ -1927,11 +1927,17 @@ pwrkey_usage:
     bl uart_puts
     b exec_done
 
-// usbtest — run the EP0 selftest against the fake MUSB regfile
-// (USB_EP0_TEST builds only; see hal/usb_ep0.S, tests/unit/test_usb_ep0.sh).
+// usbtest — run the EP0 + bulk-endpoint + PHY selftests against
+// the fake MUSB regfile (USB_EP0_TEST builds only; see
+// hal/usb_ep0.S, hal/usb_endpoints.S, hal/usb_phy.S,
+// tests/unit/test_usb_ep0.sh).
 do_usbtest:
 #ifdef USB_EP0_TEST
     bl usb_ep0_selftest
+    cbnz x0, usbtest_fail
+    bl usb_endpoints_selftest
+    cbnz x0, usbtest_fail
+    bl usb_phy_selftest
     cbnz x0, usbtest_fail
     adr x0, msg_usbtest_pass
     bl uart_puts
