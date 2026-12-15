@@ -292,7 +292,7 @@ home_render_lumen:
 
     mov x21, #0                          // idx
 hr_loop:
-    cmp x21, #15
+    cmp x21, #16
     b.hs hr_navbar
     mov w0, w21
     bl home_tile_box                     // x0=x x1=y x2=w x3=h

@@ -57,9 +57,14 @@ SECTIONS
 
     /* Segoe glyph atlases (fb_segoe_hal.S): placed last so their ~2.4 MB
      * does not push .rodata/.bss out of ADR (+-1 MB) range of boot code.
-     * Reached via ADRP only. */
-    .fontdata : {
+     * Reached via ADRP only. LMA is packed right after .data (== __bss_start,
+     * which is NOLOAD so the file has no hole): boot/start.S copies the
+     * atlases from LMA to VMA before zeroing .bss, so LK does not inflate
+     * megabytes of zero padding on every boot. */
+    .fontdata : AT(__bss_start) {
+        __fontdata_start = .;
         *(.fontdata)
+        __fontdata_end = .;
     }
 
     __aina_end = .;

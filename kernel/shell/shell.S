@@ -210,11 +210,11 @@ shell_run:
 #endif
     bl pmic_pwrkey_init                  // #46/#47: PMIC power-key enable
     bl pwm_init                          // #43: save LK backlight duty
-    // Resident LLM startup inference (#69): start PID daemon & run initial status prompt
-    adr x0, arg_llm_def
-    bl llm_host_query
+    // The LLM daemon is owned by the AI supervisor task (#56,
+    // kernel/aisvc.S): shell boot must not spawn or wait on it.
+    // Queries resolve the running daemon via llm_wait_daemon.
 #ifdef SHELL_MARKERS
-    SHELL_MARK 620, 0xFFFF00FF, msg_mkE   // E magenta: llm_host_query done
+    SHELL_MARK 620, 0xFFFF00FF, msg_mkE   // E magenta: boot probe+init done
 #endif
 #endif
 #if defined(PWRKEY_HAL_TEST) && !defined(UART_MT6795)
@@ -2979,7 +2979,7 @@ msg_mkA: .asciz "MKA shell_run+kpd_init done"
 msg_mkB: .asciz "MKB pre REGDUMP"
 msg_mkC: .asciz "MKC post REGDUMP"
 msg_mkD: .asciz "MKD post touch_probe"
-msg_mkE: .asciz "MKE post llm_query"
+msg_mkE: .asciz "MKE post probe+init"
 msg_mkF: .asciz "MKF post render, readline"
 msg_rd_peri: .asciz "REGDUMP PERI_STA="
 msg_rd_tx0:  .asciz "REGDUMP TX0 TOP/BG/CON0: "

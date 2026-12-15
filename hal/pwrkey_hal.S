@@ -85,21 +85,33 @@ pwrkey_wr16:
 
 // pmic_pwrkey_init() — enable the PWRKEY interrupt source so the
 // status latch works; best-effort (read failure is tolerated).
+// TEMP diagnostics (#46 on-device debug): PKRD=/PKWR= expdb records
+// show whether the INT_CON0 read-modify-write reaches the PMIC.
 .global pmic_pwrkey_init
 .type pmic_pwrkey_init, @function
 pmic_pwrkey_init:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
+    stp x19, xzr, [sp, #-16]!
 #if defined(PLATFORM_MT6795) && !defined(PWRKEY_HAL_TEST)
     mov x0, #0x016C                  // INT_CON0
     bl pwrap_read16
-    cmn x0, #1
+    mov x19, x0
+    adr x0, msg_pk_rd
+    mov x1, x19
+    bl tp_log_hex
+    cmn x19, #1
     b.eq pwrkey_init_done            // read failed: leave as-is
-    orr x1, x0, #1                   // RG_INT_EN_PWRKEY bit0
+    orr x1, x19, #1                  // RG_INT_EN_PWRKEY bit0
     mov x0, #0x016C
     bl pwrap_write16
+    mov x19, x0
+    adr x0, msg_pk_wr
+    mov x1, x19
+    bl tp_log_hex
 #endif
 pwrkey_init_done:
+    ldp x19, xzr, [sp], #16
     ldp x29, x30, [sp], #16
     ret
 
@@ -216,6 +228,9 @@ pkey_released:
     str xzr, [x9]
     b pkey_none
 pkey_edge:
+    adr x0, msg_pk_edge                // TEMP diagnostic: edge latched
+    mov x1, #1
+    bl tp_log_hex
     bl timer_uptime_ms
     adrp x9, g_pwrkey_press_ms
     add x9, x9, :lo12:g_pwrkey_press_ms
@@ -240,3 +255,8 @@ pkey_done:
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
+
+.section .rodata
+msg_pk_rd:   .asciz "PKRD="
+msg_pk_wr:   .asciz "PKWR="
+msg_pk_edge: .asciz "PKEDGE="

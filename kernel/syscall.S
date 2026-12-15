@@ -45,6 +45,7 @@
 //  29: aina_mkdir(x0 = path, x1 = mode) -> 0 / -errno                          (#53)
 //  30: aina_rename(x0 = oldpath, x1 = newpath) -> 0 / -errno                  (#53)
 //  35: touch_read(x0 = out{type,x,y,seq}, x1 = nonblock) -> 0 / -errno        (#56 windowed apps)
+//  36: ai_start   () -> daemon pid / -EPERM unless PID 1 (#56 supervision)
 
 // System call numbers (must match PLAN.md §3.6 and docs/hardware/el0.md)
 .equ SYS_EXIT,       0
@@ -83,6 +84,7 @@
 .equ SYS_TASK_LIST,    33
 .equ SYS_EXPDB_LOG,    34
 .equ SYS_TOUCH_READ,   35
+.equ SYS_AI_START,     36
 
 .equ EPERM,   -1
 .equ ENOENT,  -2
@@ -225,6 +227,8 @@ syscall_dispatch:
     b.eq sys_expdb_log
     cmp x8, #SYS_TOUCH_READ
     b.eq sys_touch_read
+    cmp x8, #SYS_AI_START
+    b.eq sys_ai_start
 
     mov x0, #ENOSYS
     b sys_return
@@ -447,6 +451,37 @@ sys_fb_flush:
 // Owner-only; implementation (queue + blocking yield loop) in win.S.
 sys_touch_read:
     bl win_touch_read
+    b sys_return
+
+// ai_start() -> daemon pid / -EPERM (#56): PID 1 (init) owns the AI
+// runtime lifecycle. Spawns (or returns) the resident EL0 LLM daemon
+// via llm_launch_daemon; init supervises + respawns it on exit. The
+// shell never spawns it -- queries resolve the running pid instead.
+sys_ai_start:
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    ldr x0, [x9]
+    cmp x0, #1
+    b.ne 1f
+    bl llm_launch_daemon
+    cmp x0, #0
+    b.le sys_return                  // -1: spawn failed, passthrough
+    // Detach (ppid = 0): init supervises by ensuring liveness each
+    // loop (SYS_AI_START is idempotent), NOT via waitpid -- an
+    // immortal daemon child would block init's SYS_WAIT(-1) drain.
+    stp x19, xzr, [sp, #-16]!
+    mov x19, x0
+    adrp x9, g_tcb_array
+    add x9, x9, :lo12:g_tcb_array
+    mov x10, #688                    // TCB_SIZE (sched.S)
+    mul x10, x19, x10
+    add x9, x9, x10
+    str wzr, [x9, #680]              // TCB_PPID = 0
+    mov x0, x19
+    ldp x19, xzr, [sp], #16
+    b sys_return
+1:
+    mov x0, #EPERM
     b sys_return
 
 // input_read(x0 = nonblock) -> byte (0..255) or -EAGAIN

@@ -29,7 +29,8 @@
 // in-RAM buffering: every expdb_log() is one synchronous MMC block
 // write before it returns, which is what makes the panic-path record
 // meaningful. The cost is one block write per log call and one
-// 4096-block scan per expdb_init — acceptable at bring-up scale.
+// Chunked multi-block scan per expdb_init (128 records per MMC
+// transaction), keeping boot latency low (~0.1-0.3s vs ~4s single-block).
 //
 // Before a successful expdb_init, expdb_log*() is a cheap no-op that
 // bumps g_expdb_dropped and returns -ENODEV; in particular the panic
@@ -128,6 +129,8 @@ g_expdb_in_log:
 .align 8
 g_expdb_rec_buf:
     .zero EXPDB_REC_SIZE             // one record being built/scanned
+g_expdb_scan_buf:
+    .skip 128 * EXPDB_REC_SIZE       // chunked-scan staging (128 records)
 
 .section .text
 .align 4
@@ -202,6 +205,8 @@ expdb_scan:
     stp x21, x22, [sp, #-16]!
     stp x23, x24, [sp, #-16]!
     stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    sub sp, sp, #16                  // temp: blocks read this chunk ([sp])
 
     adrp x26, g_expdb_base_lba
     add x26, x26, :lo12:g_expdb_base_lba
@@ -216,37 +221,68 @@ expdb_scan:
     mov x23, #0                      // scan (read) errors
     mov x24, #0                      // found-any flag
 
+    // Chunked scan: one multi-block MMC read per 128 records instead
+    // of 4096 single-block transactions (boot latency, #56 follow-up).
+    adrp x27, g_expdb_scan_buf
+    add x27, x27, :lo12:g_expdb_scan_buf
 expdb_scan_loop:
     cmp x19, #EXPDB_RING_RECORDS
     b.hs expdb_scan_done
+    mov x10, #EXPDB_RING_RECORDS
+    sub x10, x10, x19                // remaining slots
+    mov x11, #128
+    cmp x10, x11
+    b.lo 1f
+    mov x10, x11
+1:
+    mov x28, x10                     // requested chunk blocks
     add x0, x26, x19                 // lba = base + slot
-    mov x1, x25
-    mov x2, #1
+    mov x1, x27
+    mov x2, x10
     bl mmc_read_block
     cmp x0, #1
-    b.ne expdb_scan_readerr
-
-    mov x0, x25
+    b.lt expdb_scan_chunkerr         // <=0: whole chunk unreadable
+    cmp x0, x28
+    b.le 2f
+    mov x0, x28                      // clamp to requested
+2:
+    str x0, [sp]                     // blocks actually read (temp)
+    mov x12, x27                     // record cursor
+    mov x11, #0                      // index in chunk
+es_rec_loop:
+    ldr x13, [sp]
+    cmp x11, x13
+    b.hs es_chunk_done
+    mov x0, x12
     bl expdb_record_valid
-    cbz x0, expdb_scan_next          // empty/corrupt: skip
-
+    cbz x0, es_rec_next              // empty/corrupt: skip
     add x22, x22, #1
-    ldr w9, [x25, #EXPDB_OFF_SEQ]    // zero-extended seq
-    cbnz x24, 1f
-    b expdb_scan_take
-1:
+    ldr w9, [x12, #EXPDB_OFF_SEQ]    // zero-extended seq
+    cbnz x24, 3f
+    b es_take
+3:
     cmp x9, x20
-    b.ls expdb_scan_next             // not newer than max: keep old
-expdb_scan_take:
+    b.ls es_rec_next                 // not newer than max: keep old
+es_take:
     mov x20, x9                      // max seq
-    mov x21, x19                     // its slot
+    add x21, x19, x11                // its slot = chunk base + i
     mov x24, #1
-    b expdb_scan_next
-
-expdb_scan_readerr:
-    add x23, x23, #1
-expdb_scan_next:
-    add x19, x19, #1
+es_rec_next:
+    add x11, x11, #1
+    add x12, x12, #EXPDB_REC_SIZE
+    b es_rec_loop
+es_chunk_done:
+    ldr x9, [sp]
+    cmp x9, x28
+    b.hs es_advance
+    sub x13, x28, x9
+    add x23, x23, x13                // short read: missing blocks = errors
+es_advance:
+    add x19, x19, x28
+    b expdb_scan_loop
+expdb_scan_chunkerr:
+    add x23, x23, x28
+    add x19, x19, x28
     b expdb_scan_loop
 
 expdb_scan_done:
@@ -281,6 +317,8 @@ expdb_scan_fresh_slot:
 3:
     str x10, [x9]
 
+    add sp, sp, #16                  // drop chunk temp
+    ldp x27, x28, [sp], #16
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16

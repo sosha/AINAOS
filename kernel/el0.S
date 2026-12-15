@@ -120,6 +120,23 @@ el0_svc:
 // A fault from EL0 that is not an SVC. This includes data/instruction aborts
 // caused by probing kernel memory, so it must never panic the kernel.
 el0_fault:
+    // Expdb fault record first (survives a freeze; UART may be dead).
+    ldr x19, [sp, #F_ESR]
+    mrs x20, far_el1
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    ldr x1, [x9]
+    adr x0, msg_el0_pid
+    bl tp_log_hex
+    adr x0, msg_el0_esrlog
+    mov x1, x19
+    bl tp_log_hex
+    adr x0, msg_el0_farlog
+    mov x1, x20
+    bl tp_log_hex
+    ldp x29, x30, [sp], #16
     adr x0, msg_el0_fault
     bl uart_puts
     adrp x9, g_current_task
@@ -220,6 +237,9 @@ el0_setup_done:
 #endif
 
 .section .rodata
+msg_el0_pid: .asciz "EL0PID="
+msg_el0_esrlog: .asciz "EL0ESR="
+msg_el0_farlog: .asciz "EL0FAR="
 msg_el0_fault:
     .asciz "EL0: killed task "
 msg_el0_esr:

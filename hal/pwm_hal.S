@@ -91,6 +91,9 @@ pwm_init:
     adrp x1, g_pwm_saved_duty
     add x1, x1, :lo12:g_pwm_saved_duty
     str x0, [x1]
+    mov x1, x0                       // TEMP diagnostic: LK duty at init
+    adr x0, msg_pwm_duty
+    bl tp_log_hex
     ldp x29, x30, [sp], #16
     ret
 
@@ -123,6 +126,9 @@ pwm_blank:
     mov x1, x19
     bl pwm_wr
     bl pwm_commit
+    adr x0, msg_pk_blank             // TEMP diagnostic
+    mov x1, #1
+    bl tp_log_hex
     adrp x9, g_pwm_blank
     add x9, x9, :lo12:g_pwm_blank
     mov x10, #1
@@ -156,6 +162,9 @@ pwm_unblank:
     mov x1, x19
     bl pwm_wr
     bl pwm_commit
+    adr x0, msg_pk_blank             // TEMP diagnostic
+    mov x1, xzr
+    bl tp_log_hex
     adrp x9, g_pwm_blank
     add x9, x9, :lo12:g_pwm_blank
     str xzr, [x9]
@@ -163,3 +172,7 @@ pwm_unblank_done:
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
+
+.section .rodata
+msg_pwm_duty: .asciz "PWMDUTY="
+msg_pk_blank: .asciz "PKBLANK="

@@ -470,19 +470,31 @@ launch_ret:
     ldp x29, x30, [sp], #16
     ret
 
-// llm_spawn_daemon() -> x0 = daemon pid (1..7) or -1.
-// Ensures the resident EL0 LLM daemon is running and waits until SHM is READY.
-.global llm_spawn_daemon
-.type llm_spawn_daemon, @function
-llm_spawn_daemon:
+// llm_wait_daemon() -> x0 = daemon pid (1..7) or -1.
+// Waits for the init-spawned daemon's SHM magic; NEVER spawns (#56:
+// init owns the AI runtime lifecycle, the shell only queries it).
+.global llm_wait_daemon
+.type llm_wait_daemon, @function
+llm_wait_daemon:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
 
-    bl llm_launch_daemon
-    cmn x0, #1
-    b.eq spawn_fail
-    mov x19, x0                      // pid
+    adrp x9, g_llm_pid
+    add x9, x9, :lo12:g_llm_pid
+    ldr x19, [x9]                    // daemon pid (0 until init spawns it)
+    cbz x19, wait_fail
+    // Dead daemon (crashed, init respawning): fail fast -- SHM magic
+    // is stale from the previous incarnation and must not be trusted.
+    adrp x9, g_tcb_array
+    add x9, x9, :lo12:g_tcb_array
+    mov x10, #TCB_SIZE
+    mul x10, x19, x10
+    add x9, x9, x10
+    ldr w10, [x9, #TCB_STATE]
+    cbz w10, wait_fail               // UNUSED
+    cmp w10, #4                      // ST_EXITED
+    b.eq wait_fail
 
     // Wait cooperatively for EL0 daemon to initialize and publish SHM magic
     mov w20, #20000
@@ -498,7 +510,7 @@ llm_spawn_daemon:
     ldp x9, x10, [sp], #16
     subs w20, w20, #1
     b.ne 3b
-    b spawn_fail
+    b wait_fail
 4:
     adrp x9, g_llm_announced
     add x9, x9, :lo12:g_llm_announced
@@ -514,8 +526,30 @@ llm_spawn_daemon:
     bl uart_puts
 5:
     mov x0, x19
-    b spawn_ret
+    b wait_ret
+wait_fail:
+    mov x0, #-1
+wait_ret:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
 
+// llm_spawn_daemon() -> x0 = daemon pid (1..7) or -1.
+// Legacy wrapper: launch (guarded, returns the live pid) + wait.
+// Kept for early-boot callers; the shell query path uses
+// llm_wait_daemon so init remains the daemon's owner (#56).
+.global llm_spawn_daemon
+.type llm_spawn_daemon, @function
+llm_spawn_daemon:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+
+    bl llm_launch_daemon
+    cmn x0, #1
+    b.eq spawn_fail
+    bl llm_wait_daemon
+    b spawn_ret
 spawn_fail:
     mov x0, #-1
 spawn_ret:
@@ -534,7 +568,9 @@ llm_host_query:
     stp x21, x22, [sp, #-16]!
 
     mov x19, x0                      // prompt
-    bl llm_spawn_daemon
+    // Init owns the daemon lifecycle (#56): wait for the running
+    // daemon only; never spawn from the shell query path.
+    bl llm_wait_daemon
     cmn x0, #1
     b.eq q_fail
     mov x20, x0                      // daemon pid
@@ -641,6 +677,10 @@ llm_selftest:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
 
+    // Simulate init's startup spawn (#56 supervision): production
+    // queries are wait-only and rely on init having spawned it.
+    bl llm_spawn_daemon
+
     adr x0, p_status
     bl llm_host_query
     cbnz x0, st_fail
@@ -662,6 +702,8 @@ llm_selftest:
     bl llm_host_query
     cmn x0, #1
     b.ne st_fail
+    // Simulate init respawning the crashed daemon (#56 supervision).
+    bl llm_spawn_daemon
     adr x0, p_status
     bl llm_host_query
     cbnz x0, st_fail

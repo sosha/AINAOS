@@ -983,4 +983,41 @@ in-window tap → lime re-composite → up → outside close → relaunch);
 EL0 exec + FB mapping on MT6795 silicon is the remaining verification
 (previous p7 `c55c999c...` still live; flash when the phone frees up).
 
+**Observed (device tests 2026-12-15):** merged-tree image
+`cfe69bad...` — AppDemo tile missing (render loop still bounded at 15
+tiles; fixed to 16). Boot timeline from expdb: shell created 4.3 s,
+touch probe done 4.6 s, first touch 36.8 s — the gap was the old
+boot-path LLM query (spawn-wait + initial inference) blocking render
+and input. Power-key edges latch (`PKEDGE`) but backlight blanking
+does nothing (PWM path — diagnostics added: `PKRD=`/`PKWR=` init
+results were 0x5/0x0, so PMIC comms work; duty path suspect).
+
+Image `6b39568d` (boot reorder: render before any LLM work, daemon
+spawn deferred) — touch responsive at ~5 s (remaining time is the
+pre-shell expdb scan + boot chain). AppDemo tap froze the phone at
+first composite: expdb fault records (`FESR=0x96000044`,
+`FFAR=0x208f229b5e0`, `WBLITST=0x100001680`) pinpointed a 64-bit load
+of the 32-bit `g_fb_stride` merging `g_fb_ovl_en` above it.
+
+Image `fdbca804` (stride load fixed to `ldr w23`) — inside-tap works
+on hardware (accent cycles, `WBLITST=0x1680`), but the outside-tap
+close froze: `FESR=0x96000061`, `FFAR=0xd`, FELR in `win_evt_push` —
+the seq temp `ldr w12` clobbered the slot pointer in `x12` (QEMU's
+identity map covers VA 0, masking it; MT6795 faults). Fixed to `w13`.
+That image also carries: chunked expdb scan (4096 single-block reads
+→ 32×128 multi-block; shell-created 4.3 s → ~2 s), the AI supervisor
+task + `SYS_AI_START` (PID-1-only, detached ppid) with init-side
+ensure, wait-only shell queries, and fault-path expdb logging
+(`EL0ESR/EL0FAR/FESR/FFAR/FELR`).
+
+**Boot-trim (host):** `.fontdata` LMA packed after `.data` with an
+early copy loop in `start.S` — flat payload 11.4 MB (incl. a 7.3 MB
+zero hole for .bss) → 4.06 MB; LK inflate output shrinks accordingly.
+
+Stock Android restored (`cf2b71c1` boot + `dbef6882` logo verified)
+per owner request; AINAOS test image `ccf5d1c5...` (build/boot-kshell.img,
+243,712 B) built and ready — flash + full retest (outside-close,
+power blank via `PWMDUTY`/`PKBLANK` logs, boot-to-touch time) when
+the phone is next in TWRP.
+
 

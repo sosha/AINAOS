@@ -278,6 +278,17 @@ fault_dispatch:
     adrp x19, fault_frame
     add x19, x19, :lo12:fault_frame
 
+    // Expdb fault record (survives the panic; UART may be dead).
+    ldr x1, [x19, #FF_ESR]
+    adr x0, msg_f_esr
+    bl tp_log_hex
+    ldr x1, [x19, #FF_FAR]
+    adr x0, msg_f_far
+    bl tp_log_hex
+    ldr x1, [x19, #FF_ELR]
+    adr x0, msg_f_elr
+    bl tp_log_hex
+
     ldr x0, [x19, #FF_ESR]
     bl fault_describe              // "ESR 0x...: <class> <detail>"
 
@@ -512,6 +523,12 @@ fsc_external_walk:
 .section .rodata
 msg_nested:
     .asciz "FAULT: nested fault while reporting, halting\r\n"
+msg_f_esr:
+    .asciz "FESR="
+msg_f_far:
+    .asciz "FFAR="
+msg_f_elr:
+    .asciz "FELR="
 msg_esr:
     .asciz "ESR 0x"
 msg_colon:
