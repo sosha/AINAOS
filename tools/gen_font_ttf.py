@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 
-UNICODES = "U+0020-00FF"
+UNICODES = "U+0020-00FF,U+2026"
 
 
 def find_font():

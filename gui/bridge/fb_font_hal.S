@@ -227,6 +227,7 @@ ttf_measure_n:
     stp x23, x24, [sp, #-16]!
     stp x25, x26, [sp, #-16]!
     stp d8, d9, [sp, #-16]!
+    sub sp, sp, #16                  // [sp] = tabw px (#155; 0 = fallback)
     mov x19, x0                      // str ptr
     mov x25, x1                      // end (exclusive)
     mov w20, w2                      // dstcell
@@ -242,11 +243,30 @@ ttf_measure_n:
     ldr w10, [x9]
     scvtf d0, w10
     fdiv d9, d9, d0                  // d9 = sx = px/upem
+    mov w0, #0x20
+    bl fb_ttf_lookup
+    cmp x0, #0
+    b.lt tm_tabw0
+    bl ttf_hor_metrics               // x0 = space advance units
+    cmn x0, #1
+    b.eq tm_tabw0
+    scvtf d0, x0
+    fmul d0, d0, d9                  // spacew px
+    fmov d1, #8.0
+    fmul d0, d0, d1                  // tabw = 8 spaces
+    str d0, [sp, #0]
+    b tm_tabw_done
+tm_tabw0:
+    str xzr, [sp, #0]
+tm_tabw_done:
     fmov d8, xzr                     // pen (total advance px)
     mov w22, wzr                     // prev glyph
 tm_loop:
     cmp x19, x25
     b.hs tm_done
+    ldrb w9, [x19]
+    cmp w9, #9                       // '\t': jump to next tab stop (#155)
+    b.eq tm_tab
     mov x0, x19
     bl ttf_utf8_decode
     mov x19, x0
@@ -277,12 +297,32 @@ tm_advpx:
     fadd d8, d8, d0
     mov w22, wzr
     b tm_loop
+tm_tab:
+    add x19, x19, #1
+    ldr d0, [sp, #0]
+    fcmp d0, #0.0
+    b.eq tm_tabpx
+    fdiv d0, d8, d0                  // pen/tabw (origin = substring start)
+    frintm d0, d0
+    fcvtzs x10, d0
+    add x10, x10, #1
+    scvtf d0, x10
+    ldr d1, [sp, #0]
+    fmul d8, d0, d1
+    mov w22, wzr                     // no kern across a tab stop
+    b tm_loop
+tm_tabpx:
+    scvtf d0, w21
+    fadd d8, d8, d0
+    mov w22, wzr
+    b tm_loop
 tm_done:
     fcvtzs x0, d8                    // floor (non-negative total)
     b tm_ret
 tm_zero:
     mov x0, xzr
 tm_ret:
+    add sp, sp, #16
     ldp d8, d9, [sp], #16
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
@@ -542,6 +582,7 @@ ttf_draw_text_aa_n:
     stp x25, x26, [sp, #-16]!
     stp x27, x28, [sp, #-16]!
     stp d8, d9, [sp, #-16]!
+    sub sp, sp, #16                  // [sp] = tabw px (#155; 0 = fallback)
     mov x19, x2
     mov x22, x3                      // end (exclusive)
     mov w21, w4
@@ -565,6 +606,31 @@ ttf_draw_text_aa_n:
     ldr w25, [x9]
     mov w26, wzr
     scvtf d8, x28
+
+    // compute tabw = 8 * spacew (#155)
+    adrp x9, g_ttf_upem
+    add x9, x9, :lo12:g_ttf_upem
+    ldr w9, [x9]
+    cbz w9, 2f
+    scvtf d0, w9
+    scvtf d1, w24                    // em_px
+    fdiv d9, d1, d0                  // sx = em_px / upem
+    mov w0, #0x20
+    bl fb_ttf_lookup
+    cmp x0, #0
+    b.lt 2f
+    bl ttf_hor_metrics               // x0 = space advance units
+    cmn x0, #1
+    b.eq 2f
+    scvtf d0, x0
+    fmul d0, d0, d9                  // spacew px
+    fmov d1, #8.0
+    fmul d0, d0, d1                  // tabw = 8 * spacew
+    str d0, [sp, #0]
+    b 3f
+2:
+    str xzr, [sp, #0]
+3:
 fdaa_loop:
     cmp x19, x22                     // bounded by end (decoder consumes)
     b.hs fdaa_done
@@ -572,6 +638,8 @@ fdaa_loop:
     bl ttf_utf8_decode               // w1 = cp, x0 = next ptr (#154)
     mov x19, x0
     mov w27, w1
+    cmp w27, #9                      // '\t': tab stop (#155)
+    b.eq fdaa_tab
     mov w0, w27
     bl fb_ttf_lookup
     cmp x0, #0
@@ -609,7 +677,21 @@ fdaa_advance_px:
     fadd d8, d8, d0
     mov w26, wzr
     b fdaa_loop
+fdaa_tab:
+    ldr d0, [sp, #0]
+    fcmp d0, #0.0
+    b.eq fdaa_advance_px             // no tabw: single-space fallback
+    fdiv d0, d8, d0                  // pen / tabw (origin = string start)
+    frintm d0, d0
+    fcvtzs x9, d0
+    add x9, x9, #1
+    scvtf d0, x9
+    ldr d1, [sp, #0]
+    fmul d8, d0, d1                  // pen = next multiple of tabw
+    mov w26, wzr                     // no kern across a tab stop
+    b fdaa_loop
 fdaa_done:
+    add sp, sp, #16
     ldp d8, d9, [sp], #16
     ldp x27, x28, [sp], #16
     ldp x25, x26, [sp], #16
@@ -948,6 +1030,195 @@ wm_next_row:
     b wm_row_loop
 
 wm_done:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// fb_truncate(x0 = str, x1 = end, w2 = max_px, w3 = dstcell) -> x0 = clipped_str_end ptr
+// Returns an end pointer such that str[:end] (exclusive) plus "..." fits within max_px.
+// "..." is 3 periods (ASCII 0x2E), simple fallback when U+2026 glyph unavailable.
+// Uses ttf_measure_n for bounded measurement.
+// Preserves x19-x28, d8/d9.
+.global fb_truncate
+.type fb_truncate, @function
+fb_truncate:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    stp d8, d9, [sp, #-16]!
+
+    mov x19, x0                      // str ptr
+    mov x25, x1                        // end (exclusive)
+    mov w20, w3                      // dstcell
+    mov w21, w2                      // max_px
+    mov x27, xzr                     // best = str (fallback: no truncation needed)
+
+    // measure "..." ellipsis width at dstcell (3 dots: 0x2E 0x2E 0x2E)
+    adrp x9, .LC_ellipsis3
+    add x9, x9, :lo12:.LC_ellipsis3
+    mov x0, x9
+    mov x1, x9
+    add x1, x1, #3                   // 3 bytes for "..."
+    mov w2, w20
+    bl ttf_measure_n                 // x0 = ellipsis width
+    cbz x0, ft_ret                   // no ellipsis: return end
+    mov x28, x0                      // ellipsis_width
+
+    // first check: full string fits?
+    mov x0, x19
+    mov x1, x25
+    mov w2, w20
+    bl ttf_measure_n                 // x0 = full width
+    cmp x0, x21
+    b.le ft_ret                    // full fits, return original end
+
+    // need truncation: greedy scan for longest prefix + "..." that fits
+    add x25, x21, x28                // available width for prefix
+    mov x26, x19                   // scan cursor
+    mov x24, xzr                   // prefix width = 0
+
+ft_scan:
+    cmp x26, x19
+    b.eq ft_scan_first               // first char
+
+    // measure prefix (str to scan cursor)
+    mov x0, x19
+    mov x1, x26
+    mov w2, w20
+    bl ttf_measure_n
+    cmp x0, x25                    // prefix + ellipsis <= available?
+    b.le ft_update_best            // update best = cursor
+
+ft_scan_first:
+    // advance scan by next UTF-8 char
+    mov x0, x26
+    bl ttf_utf8_decode
+    cmp x0, x25                    // cursor past end?
+    b.hs ft_done
+    mov x26, x0
+    b ft_scan
+
+ft_update_best:
+    mov x27, x26                   // best = cursor position
+    b ft_scan
+
+ft_done:
+    cbz x27, ft_ret                // nothing fit before ellipsis: return str
+    mov x0, x27                    // return prefix end
+    b ft_ret
+
+ft_ret:
+    ldp d8, d9, [sp], #16
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+.align 4
+.LC_ellipsis3:
+    .ascii "..."                      // 3 ASCII periods (UTF-8: 2E 2E 2E)
+
+// fb_draw_truncated(x0 = x, x1 = y, x2 = str, w3 = fg, w4 = size_px, w5 = max_px)
+// Truncates string to fit max_px, drawing "..." at the end if needed.
+// Returns x0 = width drawn (truncated prefix + optional ellipsis).
+.global fb_draw_truncated
+.type fb_draw_truncated, @function
+fb_draw_truncated:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+
+    mov x19, x2                      // str ptr
+    cbz x19, fd_ret
+    mov x20, xzr                     // end = NUL-scan
+    mov x21, x19
+fd_end_scan:
+    ldrb w22, [x21]
+    cbz w22, fd_end_scan_done
+    add x21, x21, #1
+    b fd_end_scan
+fd_end_scan_done:
+    mov x21, x21                     // end = NUL position
+
+    mov x0, x19
+    mov x1, x21
+    mov w2, w4
+    bl ttf_measure_n                 // x0 = full width
+    adrp x9, .LC_ellipsis3
+    add x9, x9, :lo12:.LC_ellipsis3
+    mov x0, x9
+    mov x1, x9
+    add x1, x1, #3
+    mov w2, w4
+    bl ttf_measure_n                 // x0 = ellipsis width
+    cbz x0, fd_ret_full
+    mov x22, x0                      // ellipsis_width
+
+    cmp x22, x5                      // ellipsis alone exceeds max_px?
+    b.gt fd_truncate                 // yes: must truncate anyway
+    add w5, w5, w22                  // max_px adjusted down for ellipsis
+
+    // measure prefix under adjusted max
+    mov x0, x19
+    mov x1, x21
+    mov w2, w4
+    bl ttf_measure_n                 // x0 = full width
+    cmp x0, x5
+    b.le fd_ret_full                // prefix + ellipsis fits
+
+fd_truncate:
+    // call fb_truncate to get clipped end
+    mov x0, x19
+    mov x1, x21
+    mov w2, w5
+    mov w3, w4
+    bl fb_truncate
+    cbz x0, fd_ret_full               // fallback: nothing fit
+
+    // draw truncated prefix
+    mov x10, x0                        // save clipped end
+    mov x0, x19
+    mov x1, x0
+    mov w2, w4
+    bl ttf_draw_text_aa_n
+
+    // draw ellipsis
+    adrp x9, .LC_ellipsis3
+    add x9, x9, :lo12:.LC_ellipsis3
+    mov x1, x9
+    add x2, x9, #3
+    mov w2, w4
+    bl ttf_draw_text_aa_n
+
+    // compute total width = prefix width + ellipsis width
+    mov x0, x10
+    sub x0, x0, x19                  // prefix len (chars)
+    mov x1, x19
+    mov x2, x10
+    mov w2, w4
+    bl ttf_measure_n
+    add x0, x0, x22                  // + ellipsis
+
+    b fd_ret
+
+fd_ret_full:
+    mov x0, x21                      // return width = full text
+    b fd_ret
+
+fd_ret:
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
