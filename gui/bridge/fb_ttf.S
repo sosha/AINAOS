@@ -47,12 +47,20 @@ tf_100:      .double 100.0
 .global tf_1000
 tf_1000:     .double 1000.0
 msg_Lhhea:   .asciz "Lhhea "
+msg_Ltab:    .asciz "Ltab="
+msg_Lseg:    .asciz "Lseg="
+msg_Lmem:    .asciz "Lmem="
+msg_Ltabarg: .asciz "Ltabarg="
+msg_Lsrch:   .asciz "Lsrch="
+msg_Lmid:    .asciz "Lmid="
+msg_Lsp:     .asciz " "
 msg_Lcmap:   .asciz "Lcmap "
 
 .section .bss
 .balign 8
 .global g_ttf_loaded
 g_ttf_loaded:    .skip 8            // 1 after successful fb_ttf_load
+.global g_ttf_mem
 g_ttf_mem:       .skip 8            // font memory base
 g_ttf_size:      .skip 4            // font size (bytes)
 g_ttf_upem:      .skip 4            // unitsPerEm
@@ -393,6 +401,20 @@ ttf_cmap4:
     b.hs cmap4_zero
     mov w20, w1                      // shortCode
     mov w19, w0                      // table
+    adr x0, msg_Lmem
+    bl uart_puts
+    adrp x9, g_ttf_mem
+    add x9, x9, :lo12:g_ttf_mem
+    ldr x0, [x9]
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    adr x0, msg_Ltabarg
+    bl uart_puts
+    mov x0, x19
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
     mov w0, w19
     mov w1, #8
     bl ttf_safe
@@ -400,6 +422,12 @@ ttf_cmap4:
     mov w0, w19
     bl ttf_u16
     mov w21, w0                      // segCountX2
+    adr x0, msg_Lseg
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
     tst w21, #1
     b.ne cmap4_err
     cbz w21, cmap4_err
@@ -419,20 +447,26 @@ ttf_cmap4:
 c4_search:
     cmp w27, w28
     b.eq c4_found
-    add w9, w27, w28
-    lsr w9, w9, #1                   // mid (low+high)/2 == low+(high-low)/2
+    add w26, w27, w28
+    lsr w26, w26, #1                   // mid (kept in w26: u16 clobbers x9-x12)
     mov w0, w22
-    add w0, w0, w9, lsl #1
+    add w0, w0, w26, lsl #1
     bl ttf_u16
     cmp w20, w0
     b.hi c4_lo_up
-    mov w28, w9
+    mov w28, w26
     b c4_search
 c4_lo_up:
-    add w27, w9, #1
+    add w27, w26, #1
     b c4_search
 c4_found:
     lsl w28, w27, #1                 // segIdxX2 (survives u16 calls)
+    adr x0, msg_Lmid
+    bl uart_puts
+    mov x0, x27
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
     mov w0, w23
     add w0, w0, w28
     bl ttf_u16                       // startCode
@@ -735,6 +769,15 @@ lk_bmp:
     b.eq lk_fmt6
     b lk_err
 lk_fmt4:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    adr x0, msg_Ltab
+    bl uart_puts
+    mov x0, x20
+    bl uart_putdec
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
     add w0, w20, #6
     mov w1, w19
     bl ttf_cmap4
@@ -1045,7 +1088,8 @@ ttf_simple_points:
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
     stp x23, x24, [sp, #-16]!
-    stp x25, xzr, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
     mov w19, w0                      // off
     mov w20, w1                      // numPts
     mov x21, x2                      // flags
@@ -1055,10 +1099,10 @@ ttf_simple_points:
 sp_xloop:
     cmp w24, w20
     b.hs sp_ylead
-    ldrb w9, [x21, x24]
-    tst w9, #2
+    ldrb w28, [x21, x24]             // flag (survives safe/u8 calls)
+    tst w28, #2
     b.ne sp_xsmall
-    tst w9, #0x10
+    tst w28, #0x10
     b.ne sp_xstore
     mov w0, w19
     mov w1, #2
@@ -1077,7 +1121,7 @@ sp_xsmall:
     mov w0, w19
     bl ttf_u8
     add w19, w19, #1
-    and x10, x9, #0x10
+    and x10, x28, #0x10
     cmp x10, #0
     cset x12, ne                     // bit = !!(flag & POSITIVE)
     neg x11, x12                     // -bit
@@ -1098,10 +1142,10 @@ sp_ylead:
 sp_yloop:
     cmp w24, w20
     b.hs sp_done
-    ldrb w9, [x21, x24]
-    tst w9, #4
+    ldrb w28, [x21, x24]
+    tst w28, #4
     b.ne sp_ysmall
-    tst w9, #0x20
+    tst w28, #0x20
     b.ne sp_ystore
     mov w0, w19
     mov w1, #2
@@ -1120,7 +1164,7 @@ sp_ysmall:
     mov w0, w19
     bl ttf_u8
     add w19, w19, #1
-    and x10, x9, #0x20
+    and x10, x28, #0x20
     cmp x10, #0
     cset x12, ne
     neg x11, x12
@@ -1142,7 +1186,8 @@ sp_done:
 sp_err:
     mov x0, #-1
 sp_ret:
-    ldp x25, xzr, [sp], #16
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
@@ -1957,14 +2002,12 @@ ttf_draw_line:
     cset w23, gt
     fcmp d12, #0.0
     cset w9, lt
-    neg w9, w9
-    sub w23, w23, w9
+    sub w23, w23, w9                 // dir.x = SIGN(delta.x)
     fcmp d13, #0.0
     cset w24, gt
     fcmp d13, #0.0
     cset w9, lt
-    neg w9, w9
-    sub w24, w24, w9
+    sub w24, w24, w9                 // dir.y = SIGN(delta.y)
     cbz w24, dl_ret                  // horizontal: nothing to draw
     // crossingIncr.x -> d6, .y -> d7
     cbz w23, dl_incx1
@@ -2245,10 +2288,11 @@ ro_clear:
     sub x11, x11, #8
     b ro_clear
 ro_cleared:
+    mov w0, wzr                      // start = 0
     adrp x9, ttf_num_points
     add x9, x9, :lo12:ttf_num_points
-    ldr w0, [x9]
-    mov x1, x19
+    ldr w1, [x9]                     // count = numPoints
+    mov x2, x19                      // trf
     bl ttf_transform_points
     adrp x9, ttf_num_points
     add x9, x9, :lo12:ttf_num_points
