@@ -81,6 +81,15 @@ expect "fonttest cp=56 px=176 glyph=25 advm=94875 w=82 h=129 b=7 top=126 crc=4EC
 expect "fonttest cp=50 px=117 glyph=19 advm=63070 w=52 h=85 b=6 top=84 crc=1B5564EB bad=0" \
     "'2'@117 metrics + alpha CRC match libschrift reference"
 expect "kern AV@48=-3281" "GPOS-synthesized legacy kern pair A-V = -140 units (#151)"
+expect "measure0=101" "measure Hello @aa48 (#150 host parity)"
+expect "measure1=119" "measure AVATo @aa48 incl. kern pairs (#150)"
+expect "measure2=102" "measure école @aa48 via UTF-8 path (#150/#154)"
+expect "measure3=104" "measure mwifi @aa48 (#150)"
+expect "measure4=237" "measure digits @aa48 (#150)"
+expect "measure5=0" "measure empty string = 0 (#150)"
+expect "lineh aa48=48" "AA line height = dstcell (#150)"
+expect "lineh classic3=24" "classic line height = 8*scale (#150)"
+expect "width classic3 Hello=50" "classic-API width parity (#150)"
 expect "fonttest: PASS" "fonttest probe passed"
 
 exec 3>&- 2>/dev/null || true

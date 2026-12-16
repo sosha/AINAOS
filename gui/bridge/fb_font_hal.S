@@ -199,6 +199,132 @@ ttf_baseline:
     add x0, x0, x9
     ret
 
+// ttf_measure(x0 = cstr, w1 = dstcell) -> x0 = width px (#150)
+// Sums genuine advances (ttf_hor_metrics, no rasterization) plus
+// kern pairs (fb_ttf_kern), mirroring the draw loops' pen model:
+// UTF-8 decode, kern before each glyph after the first, em-px
+// fallback advance for unmappable/failed glyphs. Returns
+// floor(total) px (pen is a double in the draw loops; the integer
+// part is what layout/centering consumes). Preserves x19-x28, d8/d9.
+.type ttf_measure, @function
+ttf_measure:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp d8, d9, [sp, #-16]!
+    mov x19, x0                      // str ptr
+    mov w20, w1                      // dstcell
+    bl fb_ttf_lazy
+    cmn x0, #1
+    b.eq tm_zero
+    mov w0, w20
+    bl ttf_em_px
+    mov w21, w0                      // px (em)
+    scvtf d9, w21
+    adrp x9, g_ttf_upem
+    add x9, x9, :lo12:g_ttf_upem
+    ldr w10, [x9]
+    scvtf d0, w10
+    fdiv d9, d9, d0                  // d9 = sx = px/upem
+    fmov d8, xzr                     // pen (total advance px)
+    mov w22, wzr                     // prev glyph
+tm_loop:
+    ldrb w9, [x19]
+    cbz w9, tm_done
+    mov x0, x19
+    bl ttf_utf8_decode
+    mov x19, x0
+    mov w23, w1                      // cp
+    mov w0, w23
+    bl fb_ttf_lookup
+    cmp x0, #0
+    b.lt tm_advpx
+    mov w24, w0                      // glyph
+    cbz w22, tm_nokern
+    mov w0, w22
+    mov w1, w24
+    mov w2, w21
+    bl fb_ttf_kern                   // d0 = kern px
+    fadd d8, d8, d0
+tm_nokern:
+    mov w0, w24
+    bl ttf_hor_metrics               // x0 = advance units / -1
+    cmn x0, #1
+    b.eq tm_advpx
+    scvtf d0, x0
+    fmul d0, d0, d9                  // advance px
+    fadd d8, d8, d0
+    mov w22, w24
+    b tm_loop
+tm_advpx:
+    scvtf d0, w21
+    fadd d8, d8, d0
+    mov w22, wzr
+    b tm_loop
+tm_done:
+    fcvtzs x0, d8                    // floor (non-negative total)
+    b tm_ret
+tm_zero:
+    mov x0, xzr
+tm_ret:
+    ldp d8, d9, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// fb_text_width_aa(x0 = cstr, w1 = size_px) -> x0 = width px (#150)
+// AA-API sizing: dstcell = max(size/8,2)*8, em = dstcell*44/48.
+.global fb_text_width_aa
+.type fb_text_width_aa, @function
+fb_text_width_aa:
+    lsr w1, w1, #3
+    cmp w1, #2
+    b.hs 1f
+    mov w1, #2
+1:
+    lsl w1, w1, #3
+    b ttf_measure
+
+// fb_text_width(x0 = cstr, w1 = scale) -> x0 = width px (#150)
+// Classic-API sizing: dstcell = 8*scale (scale clamped >= 1).
+.global fb_text_width
+.type fb_text_width, @function
+fb_text_width:
+    cmp w1, #1
+    b.hs 1f
+    mov w1, #1
+1:
+    lsl w1, w1, #3
+    b ttf_measure
+
+// fb_line_height_aa(w0 = size_px) -> x0 = dstcell px (#150)
+// One line step for AA-API text (next line y += dstcell).
+.global fb_line_height_aa
+.type fb_line_height_aa, @function
+fb_line_height_aa:
+    lsr w0, w0, #3
+    cmp w0, #2
+    b.hs 1f
+    mov w0, #2
+1:
+    lsl w0, w0, #3
+    ret
+
+// fb_line_height(w0 = scale) -> x0 = dstcell px (#150)
+.global fb_line_height
+.type fb_line_height, @function
+fb_line_height:
+    cmp w0, #1
+    b.hs 1f
+    mov w0, #1
+1:
+    lsl w0, w0, #3
+    ret
+
 // fb_draw_char(x0 = x, x1 = y, w2 = ch, w3 = fg, w4 = bg, w5 = scale)
 .global fb_draw_char
 .type fb_draw_char, @function

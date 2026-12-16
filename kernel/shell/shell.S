@@ -2238,6 +2238,63 @@ do_fonttest:
     bl uart_putdec
     adr x0, msg_crlf
     bl uart_puts
+    // measure probes (#150): widths for corpus at AA size 48
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    adrp x19, measure_table
+    add x19, x19, :lo12:measure_table
+    mov w20, wzr
+mz_loop:
+    cmp w20, #6
+    b.hs mz_lh
+    ldr x0, [x19], #8
+    mov w1, #48
+    bl fb_text_width_aa
+    mov x21, x0
+    adr x0, msg_mz
+    bl uart_puts
+    mov x0, x20
+    bl uart_putdec
+    adr x0, msg_mz_eq
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    add w20, w20, #1
+    b mz_loop
+mz_lh:
+    mov w0, #48
+    bl fb_line_height_aa
+    mov x21, x0
+    adr x0, msg_mz_lh1
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    mov w0, #3
+    bl fb_line_height
+    mov x21, x0
+    adr x0, msg_mz_lh2
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    adrp x0, measure_str0
+    add x0, x0, :lo12:measure_str0
+    mov w1, #3
+    bl fb_text_width
+    mov x21, x0
+    adr x0, msg_mz_cw
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
     adr x0, msg_fonttest_pass
     bl uart_puts
     b exec_done
@@ -4029,6 +4086,25 @@ msg_ut_pass:  .asciz "utf8test: PASS\r\n"
 msg_ut_fail:  .asciz "utf8test: FAIL case="
 msg_ut_faildraw: .asciz "utf8test: FAIL draw\r\n"
 msg_ut_len:   .asciz " cp="
+msg_mz:       .asciz "measure"
+msg_mz_eq:    .asciz "="
+msg_mz_lh1:   .asciz "lineh aa48="
+msg_mz_lh2:   .asciz "lineh classic3="
+msg_mz_cw:    .asciz "width classic3 Hello="
+measure_str0: .asciz "Hello"
+measure_str1: .asciz "AVATo"
+measure_str2: .byte 0xC3, 0xA9, 0x63, 0x6F, 0x6C, 0x65, 0
+measure_str3: .asciz "mwifi"
+measure_str4: .asciz "0123456789"
+measure_str5: .byte 0
+.balign 8
+measure_table:
+    .quad measure_str0
+    .quad measure_str1
+    .quad measure_str2
+    .quad measure_str3
+    .quad measure_str4
+    .quad measure_str5
 msg_ut_adv:   .asciz " adv="
 utf8_str_a:    .byte 0x41, 0
 utf8_str_e9:   .byte 0xC3, 0xA9, 0

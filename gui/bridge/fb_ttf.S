@@ -54,6 +54,7 @@ g_ttf_loaded:    .skip 8            // 1 after successful fb_ttf_load
 .global g_ttf_mem
 g_ttf_mem:       .skip 8            // font memory base
 g_ttf_size:      .skip 4            // font size (bytes)
+.global g_ttf_upem
 g_ttf_upem:      .skip 4            // unitsPerEm
 g_ttf_locafmt:   .skip 4            // 0 = short loca, else long
 g_ttf_numhmtx:   .skip 4            // numberOfHMetrics
@@ -744,6 +745,7 @@ lk_err:
     b lk_ret
 
 // ttf_hor_metrics(w0 = glyph) -> x0 = advance (u32) / -1, x1 = lsb (sx)
+.global ttf_hor_metrics
 .type ttf_hor_metrics, @function
 ttf_hor_metrics:
     stp x29, x30, [sp, #-16]!
@@ -2307,7 +2309,8 @@ ro_ret:
     ldp x29, x30, [sp], #16
     ret
 
-// fb_ttf_lazy() -> 0 ok / -1 (internal): load embedded font once.
+// fb_ttf_lazy() -> 0 ok / -1: load embedded font once.
+.global fb_ttf_lazy
 .type fb_ttf_lazy, @function
 fb_ttf_lazy:
     stp x29, x30, [sp, #-16]!
