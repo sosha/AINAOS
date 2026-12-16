@@ -897,6 +897,12 @@ shell_execute:
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_fonttest
+    bl str_eq
+    cbnz w0, do_fonttest
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
     adr x1, cmd_touch
     bl str_eq
     cbnz w0, do_touch
@@ -2166,6 +2172,150 @@ captest_fail:
     adr x0, msg_captest_fail
     bl uart_puts
     b exec_done
+
+// fonttest — asm TTF rasterizer probe (#125 font replacement): renders
+// 'A' at 48px and '8' at 176px via fb_ttf_render and prints metrics +
+// alpha CRC32 per case. Expected lines are pinned in
+// tests/unit/test_font_ttf.sh against the libschrift C reference
+// (same subset font, -ffp-contract=off).
+do_fonttest:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov w0, #'A'
+    mov w1, #48
+    bl ft_one
+    cbnz x0, fonttest_fail
+    mov w0, #'8'
+    mov w1, #176
+    bl ft_one
+    cbnz x0, fonttest_fail
+    adr x0, msg_fonttest_pass
+    bl uart_puts
+    b exec_done
+fonttest_fail:
+    adr x0, msg_fonttest_fail
+    bl uart_puts
+    b exec_done
+
+// ft_one(w0 = codepoint, w1 = px) -> x0 = 0 ok / -1 fail (prints line)
+.type ft_one, @function
+ft_one:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    mov w19, w0                      // cp
+    mov w20, w1                      // px
+    adrp x0, fb_ttf_font_start
+    add x0, x0, :lo12:fb_ttf_font_start
+    adrp x1, fb_ttf_font_end
+    add x1, x1, :lo12:fb_ttf_font_end
+    sub x1, x1, x0
+    bl fb_ttf_load
+    cmn x0, #1
+    b.ne ft_load_ok
+    adr x0, msg_ft_fail_load
+    bl uart_puts
+    b ft_fail
+ft_load_ok:
+    adr x0, msg_ft_loadok
+    bl uart_puts
+    mov w0, w19
+    bl fb_ttf_lookup
+    cmn x0, #1
+    b.ne ft_lk_ok
+    adr x0, msg_ft_fail_lk
+    bl uart_puts
+    b ft_fail
+ft_lk_ok:
+    mov w21, w0                      // glyph
+    adrp x2, ttf_img
+    add x2, x2, :lo12:ttf_img
+    mov x3, #(256 * 256)
+    mov w0, w19
+    mov w1, w20
+    bl fb_ttf_render
+    cmn x0, #1
+    b.ne ft_rd_ok
+    adr x0, msg_ft_fail_rd
+    bl uart_puts
+    b ft_fail
+ft_rd_ok:
+    adr x0, msg_ft_cp
+    bl uart_puts
+    mov x0, x19
+    bl uart_putdec
+    adr x0, msg_ft_px
+    bl uart_puts
+    mov x0, x20
+    bl uart_putdec
+    adr x0, msg_ft_glyph
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_ft_advm
+    bl uart_puts
+    adrp x9, g_ttf_advance
+    add x9, x9, :lo12:g_ttf_advance
+    ldr d0, [x9]
+    adrp x9, tf_1000
+    ldr d1, [x9, :lo12:tf_1000]
+    fmul d0, d0, d1
+    fcvtzs x0, d0
+    bl uart_putdec
+    adr x0, msg_ft_w
+    bl uart_puts
+    adrp x9, g_ttf_w
+    add x9, x9, :lo12:g_ttf_w
+    ldr x0, [x9]
+    bl uart_putdec
+    adr x0, msg_ft_h
+    bl uart_puts
+    adrp x9, g_ttf_h
+    add x9, x9, :lo12:g_ttf_h
+    ldr x0, [x9]
+    bl uart_putdec
+    adr x0, msg_ft_b
+    bl uart_puts
+    adrp x9, g_ttf_bearing
+    add x9, x9, :lo12:g_ttf_bearing
+    ldr x0, [x9]
+    bl uart_putdec
+    adr x0, msg_ft_top
+    bl uart_puts
+    adrp x9, g_ttf_top
+    add x9, x9, :lo12:g_ttf_top
+    ldr x0, [x9]
+    bl uart_putdec
+    adr x0, msg_ft_crc
+    bl uart_puts
+    adrp x9, g_ttf_w
+    add x9, x9, :lo12:g_ttf_w
+    ldr w23, [x9]
+    adrp x9, g_ttf_h
+    add x9, x9, :lo12:g_ttf_h
+    ldr w24, [x9]
+    mul x23, x23, x24
+    mov x0, #-1
+    adrp x1, ttf_img
+    add x1, x1, :lo12:ttf_img
+    mov x2, x23
+    bl gpt_crc32
+    mvn w0, w0
+    bl uart_puthex_min
+    adr x0, msg_crlf
+    bl uart_puts
+    mov x0, xzr
+    b ft_ret
+ft_fail:
+    mov x0, #-1
+ft_ret:
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
 
 // clock_check_alarm() — #49 alarm check, called at every
 // shell_execute entry. Fires "ALARM HH:MM" once when the local
@@ -3531,6 +3681,7 @@ cmd_memwipe:  .asciz "memwipe"
 cmd_usbtest:  .asciz "usbtest"
 cmd_ledtest:  .asciz "ledtest"
 cmd_captest:  .asciz "captest"
+cmd_fonttest: .asciz "fonttest"
 captest_id_sys: .asciz "SYS.INFO"
 captest_id_app: .asciz "APP.DEMO"
 str_empty:    .asciz ""
@@ -3608,6 +3759,21 @@ msg_ledtest_fail: .asciz "ledtest: FAIL\r\n"
 msg_ledtest_skip: .asciz "ledtest: needs LED_HAL_TEST build\r\n"
 msg_captest_pass: .asciz "captest: PASS\r\n"
 msg_captest_fail: .asciz "captest: FAIL\r\n"
+msg_fonttest_pass: .asciz "fonttest: PASS\r\n"
+msg_fonttest_fail: .asciz "fonttest: FAIL\r\n"
+msg_ft_cp:    .asciz "fonttest cp="
+msg_ft_px:    .asciz " px="
+msg_ft_glyph: .asciz " glyph="
+msg_ft_advm:  .asciz " advm="
+msg_ft_w:     .asciz " w="
+msg_ft_h:     .asciz " h="
+msg_ft_b:     .asciz " b="
+msg_ft_top:   .asciz " top="
+msg_ft_crc:   .asciz " crc="
+msg_ft_fail_lk: .asciz "fonttest: FAIL_LOOKUP\r\n"
+msg_ft_fail_load: .asciz "fonttest: FAIL_LOAD\r\n"
+msg_ft_loadok: .asciz "fonttest load=OK\r\n"
+msg_ft_fail_rd: .asciz "fonttest: FAIL_RENDER\r\n"
 msg_usbtest_fail: .asciz "usbtest: FAIL\r\n"
 msg_usbtest_skip: .asciz "usbtest: needs USB_EP0_TEST build\r\n"
 msg_poweroff:
