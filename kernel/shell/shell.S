@@ -2191,6 +2191,32 @@ do_fonttest:
     mov w1, #117
     bl ft_one
     cbnz x0, fonttest_fail
+    // kern probe (#151): fb_ttf_kern('A','V',48) milli-px, signed print.
+    mov w0, #'A'
+    bl fb_ttf_lookup
+    str x0, [sp, #-16]!              // left glyph
+    mov w0, #'V'
+    bl fb_ttf_lookup
+    mov w1, w0                      // right glyph
+    ldr x0, [sp], #16               // left glyph
+    mov w2, #48
+    bl fb_ttf_kern                  // d0 = kern px (-140u * 48/2048 = -3.28125)
+    adrp x9, tf_1000
+    ldr d1, [x9, :lo12:tf_1000]
+    fmul d0, d0, d1
+    fcvtzs x19, d0                  // milli-px (-3281 expected)
+    adr x0, msg_ft_kern
+    bl uart_puts
+    cmp x19, #0
+    b.ge 1f
+    mov w1, #45                     // '-'
+    bl uart_putc
+    neg x19, x19
+1:
+    mov x0, x19
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
     adr x0, msg_fonttest_pass
     bl uart_puts
     b exec_done
@@ -3760,6 +3786,7 @@ msg_fonttest_pass: .asciz "fonttest: PASS\r\n"
 msg_fonttest_fail: .asciz "fonttest: FAIL\r\n"
 msg_ft_cp:    .asciz "fonttest cp="
 msg_ft_bad:   .asciz " bad="
+msg_ft_kern:  .asciz "kern AV@48="
 msg_ft_px:    .asciz " px="
 msg_ft_glyph: .asciz " glyph="
 msg_ft_advm:  .asciz " advm="

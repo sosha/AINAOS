@@ -2538,6 +2538,7 @@ fb_ttf_kern:
     add w22, w22, #4
 kern_loop:
     cbz w23, kern_done
+    str w22, [x28, #16]              // subtable start (for kern_next advance)
     mov w0, w22
     mov w1, #6
     bl ttf_safe
@@ -2577,10 +2578,11 @@ kern_loop:
     bl ttf_safe
     cbz w0, kern_done
     // binary search key = (left<<16)|right over u32 BE pair keys
+    mov x13, x27                     // numPairs (saved before x27 becomes the key)
     lsl w27, w19, #16
     orr w27, w27, w20
     mov x9, xzr                      // lo
-    mov x10, x27                     // hi = numPairs (x27 currently numPairs)
+    mov x10, x13                     // hi = numPairs
 kern_search:
     cmp x9, x10
     b.hs kern_next
@@ -2626,7 +2628,8 @@ kern_hi:
     mov x10, x11
     b kern_search
 kern_next:
-    add w22, w22, w24                // offset += length (schrift-compatible)
+    ldr w22, [x28, #16]              // offset = subtable start + length
+    add w22, w22, w24
     sub w23, w23, #1
     b kern_loop
 kern_done:
