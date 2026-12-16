@@ -920,6 +920,12 @@ shell_execute:
     bl str_eq
     cbnz w0, do_wraptest
 
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_truncatetest
+    bl str_eq
+    cbnz w0, do_truncatetest
+
 #if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
@@ -2789,6 +2795,133 @@ wt_pop:
     ldp x29, x30, [sp], #16
     b exec_done
 
+// truncatetest — text truncation + tab stops probe (#155):
+//   trunc0: fb_draw_truncated(pangram, size=48, max_px=200) must
+//           return a width in (0, 200]
+//   trunc1: width("a\tb") - width("b") must be 8*spacew (one tab
+//           stop; pen 0-jump lands on the first multiple), ±8 px
+//           floor slack
+//   trunc2: width("a\t\tb") - width("a\tb") must also be 8*spacew
+//           (second stop), ±8 px
+// Prints measured widths; FAILs if any relation is violated.
+.type do_truncatetest, @function
+do_truncatetest:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+
+    adrp x19, g_fb_base
+    add x19, x19, :lo12:g_fb_base
+    ldr x19, [x19]
+    cbz x19, tt_fail_draw
+
+    mov x0, #80
+    mov x1, #80
+    mov x2, #640
+    mov x3, #400
+    mov w4, #0xFF00
+    movk w4, #0xFF00, lsl #16
+    bl fb_rect
+
+    // trunc0: fb_draw_truncated(pangram) width within (0, 200]
+    mov x0, #100
+    mov x1, #100
+    adrp x2, wrap_str0
+    add x2, x2, :lo12:wrap_str0
+    mov w3, #0xFFFF
+    movk w3, #0xFFFF, lsl #16        // white
+    mov w4, #48
+    mov w5, #200
+    bl fb_draw_truncated
+    mov x20, x0
+    adr x0, msg_tt_case0
+    bl uart_puts
+    mov x0, x20
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    cbz x20, tt_fail                 // no width drawn
+    cmp x20, #200
+    b.gt tt_fail                     // exceeds max_px
+
+    // tabw_approx = 8 * width(" ") at 48
+    adrp x0, tt_sp_str
+    add x0, x0, :lo12:tt_sp_str
+    mov w1, #48
+    bl fb_text_width_aa
+    lsl x25, x0, #3                  // 8 * spacew (floored spacew)
+
+    // w_b = width("b")
+    adrp x0, tt_b_str
+    add x0, x0, :lo12:tt_b_str
+    mov w1, #48
+    bl fb_text_width_aa
+    mov x26, x0
+
+    // trunc1: w1 = width("a\tb"); |(w1 - w_b) - tabw| <= 8
+    adrp x0, tt_tab_str1
+    add x0, x0, :lo12:tt_tab_str1
+    mov w1, #48
+    bl fb_text_width_aa
+    mov x21, x0
+    adr x0, msg_tt_case1
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    sub x23, x21, x26                // w1 - w_b
+    sub x24, x23, x25                // vs tabw
+    cmp x24, #8
+    b.gt tt_fail
+    cmp x24, #-8
+    b.lt tt_fail
+
+    // trunc2: w2 = width("a\t\tb"); |(w2 - w1) - tabw| <= 8
+    adrp x0, tt_tab_str2
+    add x0, x0, :lo12:tt_tab_str2
+    mov w1, #48
+    bl fb_text_width_aa
+    mov x22, x0
+    adr x0, msg_tt_case2
+    bl uart_puts
+    mov x0, x22
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    sub x23, x22, x21                // w2 - w1
+    sub x24, x23, x25
+    cmp x24, #8
+    b.gt tt_fail
+    cmp x24, #-8
+    b.lt tt_fail
+
+    adr x0, msg_tt_case3
+    bl uart_puts
+    adr x0, msg_tt_pass
+    bl uart_puts
+    b tt_pop
+
+tt_fail:
+    adr x0, msg_tt_fail
+    bl uart_puts
+    b tt_pop
+
+tt_fail_draw:
+    adr x0, msg_tt_faildraw
+    bl uart_puts
+
+tt_pop:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    b exec_done
+
 // clock_check_alarm() — #49 alarm check, called at every
 // shell_execute entry. Fires "ALARM HH:MM" once when the local
 // time crosses the armed alarm (midnight-wrap aware). Preserves
@@ -4156,6 +4289,7 @@ cmd_captest:  .asciz "captest"
 cmd_fonttest: .asciz "fonttest"
 cmd_utf8test: .asciz "utf8test"
 cmd_wraptest: .asciz "wraptest"
+cmd_truncatetest: .asciz "truncatetest"
 #if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
 cmd_memcpytest: .asciz "memcpytest"
 #endif
@@ -4251,6 +4385,17 @@ msg_wt_fail:  .asciz "wraptest: FAIL case="
 msg_wt_faildraw: .asciz "wraptest: FAIL draw\r\n"
 msg_wt_lines: .asciz " lines="
 msg_wt_stage: .asciz " stage="
+msg_tt_case0: .asciz "trunc0 w="
+msg_tt_case1: .asciz "trunc1 tabw1 w="
+msg_tt_case2: .asciz "trunc2 tabw2 w="
+msg_tt_case3: .asciz "trunc3 fits\r\n"
+msg_tt_pass:  .asciz "truncatetest: PASS\r\n"
+msg_tt_fail:  .asciz "truncatetest: FAIL\r\n"
+msg_tt_faildraw: .asciz "truncatetest: FAIL draw\r\n"
+tt_sp_str:    .asciz " "
+tt_b_str:     .asciz "b"
+tt_tab_str1:  .byte 0x61, 0x09, 0x62, 0
+tt_tab_str2:  .byte 0x61, 0x09, 0x09, 0x62, 0
 wrap_str0:    .asciz "the quick brown fox jumps over the lazy dog"
 wrap_str1:    .asciz "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 wrap_str2:    .byte 0x6F, 0x6E, 0x65, 0x20, 0x74, 0x77, 0x6F, 0x0A

@@ -1040,7 +1040,9 @@ wm_done:
 // fb_truncate(x0 = str, x1 = end, w2 = max_px, w3 = dstcell) -> x0 = clipped_str_end ptr
 // Returns an end pointer such that str[:end] (exclusive) plus "..." fits within max_px.
 // "..." is 3 periods (ASCII 0x2E), simple fallback when U+2026 glyph unavailable.
-// Uses ttf_measure_n for bounded measurement.
+// Uses ttf_measure_n for bounded measurement (dstcell units, not size_px).
+// If the full string already fits, returns end unchanged; if no prefix
+// leaves room for the ellipsis, returns str (ellipsis alone is drawn).
 // Preserves x19-x28, d8/d9.
 .global fb_truncate
 .type fb_truncate, @function
@@ -1052,70 +1054,61 @@ fb_truncate:
     stp x23, x24, [sp, #-16]!
     stp x25, x26, [sp, #-16]!
     stp x27, x28, [sp, #-16]!
-    stp d8, d9, [sp, #-16]!
 
     mov x19, x0                      // str ptr
-    mov x25, x1                        // end (exclusive)
-    mov w20, w3                      // dstcell
+    mov x20, x1                      // end (exclusive)
     mov w21, w2                      // max_px
-    mov x27, xzr                     // best = str (fallback: no truncation needed)
+    mov w22, w3                      // dstcell
+    mov x25, x19                     // best = str (empty prefix fallback)
 
-    // measure "..." ellipsis width at dstcell (3 dots: 0x2E 0x2E 0x2E)
+    // ellipsis width ("...", 3 bytes) at dstcell
     adrp x9, .LC_ellipsis3
     add x9, x9, :lo12:.LC_ellipsis3
     mov x0, x9
-    mov x1, x9
-    add x1, x1, #3                   // 3 bytes for "..."
-    mov w2, w20
+    add x1, x9, #3
+    mov w2, w22
     bl ttf_measure_n                 // x0 = ellipsis width
-    cbz x0, ft_ret                   // no ellipsis: return end
-    mov x28, x0                      // ellipsis_width
+    mov x23, x0                      // ellw (0 = font not loaded)
 
-    // first check: full string fits?
+    // full width; fits -> return end untouched
     mov x0, x19
-    mov x1, x25
-    mov w2, w20
-    bl ttf_measure_n                 // x0 = full width
+    mov x1, x20
+    mov w2, w22
+    bl ttf_measure_n
     cmp x0, x21
-    b.le ft_ret                    // full fits, return original end
+    b.ls ft_ret_end                  // full fits: return original end
 
-    // need truncation: greedy scan for longest prefix + "..." that fits
-    add x25, x21, x28                // available width for prefix
-    mov x26, x19                   // scan cursor
-    mov x24, xzr                   // prefix width = 0
+    // available prefix budget = max_px - ellw
+    sub x24, x21, x23                // avail (unsigned; wraps if ellw > max_px)
 
+    // greedy scan: longest prefix (in whole codepoints) with
+    // width <= avail
+    mov x26, x19                     // cursor
 ft_scan:
-    cmp x26, x19
-    b.eq ft_scan_first               // first char
-
-    // measure prefix (str to scan cursor)
+    cmp x26, x20
+    b.hs ft_done
     mov x0, x19
     mov x1, x26
-    mov w2, w20
+    mov w2, w22
     bl ttf_measure_n
-    cmp x0, x25                    // prefix + ellipsis <= available?
-    b.le ft_update_best            // update best = cursor
-
-ft_scan_first:
-    // advance scan by next UTF-8 char
+    cmp x0, x24
+    b.hi ft_next                     // prefix no longer fits
+    mov x25, x26                     // best = cursor
+ft_next:
     mov x0, x26
-    bl ttf_utf8_decode
-    cmp x0, x25                    // cursor past end?
+    bl ttf_utf8_decode               // x0 = next ptr (NUL-safe)
+    cmp x0, x20
     b.hs ft_done
     mov x26, x0
     b ft_scan
 
-ft_update_best:
-    mov x27, x26                   // best = cursor position
-    b ft_scan
-
 ft_done:
-    cbz x27, ft_ret                // nothing fit before ellipsis: return str
-    mov x0, x27                    // return prefix end
+    mov x0, x25                      // clipped end (>= str)
     b ft_ret
+ft_ret_end:
+    mov x0, x20
 
 ft_ret:
-    ldp d8, d9, [sp], #16
     ldp x27, x28, [sp], #16
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
@@ -1128,9 +1121,14 @@ ft_ret:
 .LC_ellipsis3:
     .ascii "..."                      // 3 ASCII periods (UTF-8: 2E 2E 2E)
 
+.balign 4
 // fb_draw_truncated(x0 = x, x1 = y, x2 = str, w3 = fg, w4 = size_px, w5 = max_px)
-// Truncates string to fit max_px, drawing "..." at the end if needed.
-// Returns x0 = width drawn (truncated prefix + optional ellipsis).
+// Draws the string clipped to max_px with "..." appended when
+// truncated (ellipsis drawn right after the clipped prefix, not
+// at the origin). Returns x0 = width drawn (prefix + ellipsis, or
+// the full width when nothing was cut). size_px is converted to
+// dstcell internally for all measure calls.
+// Preserves x19-x26.
 .global fb_draw_truncated
 .type fb_draw_truncated, @function
 fb_draw_truncated:
@@ -1140,85 +1138,122 @@ fb_draw_truncated:
     stp x21, x22, [sp, #-16]!
     stp x23, x24, [sp, #-16]!
     stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
 
-    mov x19, x2                      // str ptr
-    cbz x19, fd_ret
-    mov x20, xzr                     // end = NUL-scan
-    mov x21, x19
+    cbz x2, fd_ret_zero
+    mov x23, x0                      // x
+    mov x24, x1                      // y
+    mov x19, x2                      // str
+    mov w20, w3                      // fg
+    mov w21, w4                      // size_px
+    mov w22, w5                      // max_px
+    lsr w25, w21, #3
+    cmp w25, #2
+    b.hs 1f
+    mov w25, #2
+1:
+    lsl w25, w25, #3                 // dstcell
+
+    // end = NUL scan
+    mov x26, x19
 fd_end_scan:
-    ldrb w22, [x21]
-    cbz w22, fd_end_scan_done
-    add x21, x21, #1
+    ldrb w9, [x26]
+    cbz w9, fd_end_done
+    add x26, x26, #1
     b fd_end_scan
-fd_end_scan_done:
-    mov x21, x21                     // end = NUL position
+fd_end_done:
 
-    mov x0, x19
-    mov x1, x21
-    mov w2, w4
-    bl ttf_measure_n                 // x0 = full width
+    // ellipsis width at dstcell
     adrp x9, .LC_ellipsis3
     add x9, x9, :lo12:.LC_ellipsis3
     mov x0, x9
-    mov x1, x9
-    add x1, x1, #3
-    mov w2, w4
-    bl ttf_measure_n                 // x0 = ellipsis width
-    cbz x0, fd_ret_full
-    mov x22, x0                      // ellipsis_width
-
-    cmp x22, x5                      // ellipsis alone exceeds max_px?
-    b.gt fd_truncate                 // yes: must truncate anyway
-    add w5, w5, w22                  // max_px adjusted down for ellipsis
-
-    // measure prefix under adjusted max
-    mov x0, x19
-    mov x1, x21
-    mov w2, w4
-    bl ttf_measure_n                 // x0 = full width
-    cmp x0, x5
-    b.le fd_ret_full                // prefix + ellipsis fits
-
-fd_truncate:
-    // call fb_truncate to get clipped end
-    mov x0, x19
-    mov x1, x21
-    mov w2, w5
-    mov w3, w4
-    bl fb_truncate
-    cbz x0, fd_ret_full               // fallback: nothing fit
-
-    // draw truncated prefix
-    mov x10, x0                        // save clipped end
-    mov x0, x19
-    mov x1, x0
-    mov w2, w4
-    bl ttf_draw_text_aa_n
-
-    // draw ellipsis
-    adrp x9, .LC_ellipsis3
-    add x9, x9, :lo12:.LC_ellipsis3
-    mov x1, x9
-    add x2, x9, #3
-    mov w2, w4
-    bl ttf_draw_text_aa_n
-
-    // compute total width = prefix width + ellipsis width
-    mov x0, x10
-    sub x0, x0, x19                  // prefix len (chars)
-    mov x1, x19
-    mov x2, x10
-    mov w2, w4
+    add x1, x9, #3
+    mov w2, w25
     bl ttf_measure_n
-    add x0, x0, x22                  // + ellipsis
+    cbz x0, fd_full                  // no font: draw full string
+    mov x27, x0                      // ellw
 
+    // full width
+    mov x0, x19
+    mov x1, x26
+    mov w2, w25
+    bl ttf_measure_n                 // fullw
+    cmp x0, x22
+    b.ls fd_full                     // fits: draw everything
+
+    // ellipsis alone exceeds max_px? draw just the ellipsis
+    cmp x27, x22
+    b.hs fd_ell_only
+
+    // truncate to leave room for the ellipsis
+    mov x0, x19
+    mov x1, x26
+    mov w2, w22
+    mov w3, w25
+    bl fb_truncate
+    mov x28, x0                      // clipped end
+
+    // prefix width (for ellipsis x position and return value)
+    mov x0, x19
+    mov x1, x28
+    mov w2, w25
+    bl ttf_measure_n
+    mov x25, x0                      // prefix width px
+
+    // draw prefix
+    mov x0, x23
+    mov x1, x24
+    mov x2, x19
+    mov x3, x28
+    mov w4, w20
+    mov w5, w21
+    bl ttf_draw_text_aa_n
+
+    // draw ellipsis after the prefix
+    add x0, x23, x25
+    mov x1, x24
+    adrp x2, .LC_ellipsis3
+    add x2, x2, :lo12:.LC_ellipsis3
+    mov x3, x2
+    add x3, x3, #3
+    mov w4, w20
+    mov w5, w21
+    bl ttf_draw_text_aa_n
+
+    add x0, x25, x27                 // return prefix + ellw
     b fd_ret
 
-fd_ret_full:
-    mov x0, x21                      // return width = full text
+fd_ell_only:
+    adrp x2, .LC_ellipsis3
+    add x2, x2, :lo12:.LC_ellipsis3
+    mov x0, x23
+    mov x1, x24
+    mov x3, x2
+    add x3, x3, #3
+    mov w4, w20
+    mov w5, w21
+    bl ttf_draw_text_aa_n
+    mov x0, x27                      // return ellw
     b fd_ret
 
+fd_full:
+    mov x0, x23
+    mov x1, x24
+    mov x2, x19
+    mov x3, x26
+    mov w4, w20
+    mov w5, w21
+    bl ttf_draw_text_aa_n
+    mov x0, x19
+    mov x1, x26
+    mov w2, w25
+    bl ttf_measure_n                 // return full width
+    b fd_ret
+
+fd_ret_zero:
+    mov x0, xzr
 fd_ret:
+    ldp x27, x28, [sp], #16
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
