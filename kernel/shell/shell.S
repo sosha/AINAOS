@@ -21,6 +21,13 @@ shell_line:
 .balign 8
 shell_cmd:
     .skip 32
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+.balign 8
+memcpytest_src:                      // memcpy probe buffers (#158)
+    .skip 1040
+memcpytest_dst:
+    .skip 1040
+#endif
 
 // Command history: 8 entries of 128 bytes, stored as a ring.
 .balign 8
@@ -900,6 +907,14 @@ shell_execute:
     adr x1, cmd_fonttest
     bl str_eq
     cbnz w0, do_fonttest
+
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_memcpytest
+    bl str_eq
+    cbnz w0, do_memcpytest
+#endif
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
@@ -2340,6 +2355,130 @@ ft_ret:
     ldp x29, x30, [sp], #16
     ret
 
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+// memcpytest — memcpy size/alignment probe (#158): for each
+// (len, soff, doff) case: poison dst with 0xA5, copy src[soff..] to
+// dst[doff..], verify bytes, return==dst, and poison head/tail
+// untouched. Prints "memcpytest: PASS" or a FAIL detail line.
+.type do_memcpytest, @function
+do_memcpytest:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    adrp x19, memcpytest_src
+    add x19, x19, :lo12:memcpytest_src
+    adrp x20, memcpytest_dst
+    add x20, x20, :lo12:memcpytest_dst
+    mov x9, xzr                      // fill src: byte[i] = i*37+11
+mt_fill:
+    cmp x9, #1040
+    b.hs mt_filled
+    mov x10, x9
+    mov x11, #37
+    mul x10, x10, x11
+    add x10, x10, #11
+    strb w10, [x19, x9]
+    add x9, x9, #1
+    b mt_fill
+mt_filled:
+    adrp x21, memcpytest_cases
+    add x21, x21, :lo12:memcpytest_cases
+    mov w22, wzr                     // case idx
+mt_case:
+    cmp w22, #24
+    b.hs mt_pass
+    ldr w23, [x21, #0]               // len
+    ldr w24, [x21, #4]               // soff
+    ldr w25, [x21, #8]               // doff
+    add x21, x21, #12
+    add w22, w22, #1
+    mov x9, xzr                      // poison dst 0xA5
+mt_poison:
+    cmp x9, #1040
+    b.hs mt_poisoned
+    mov w10, #0xA5
+    strb w10, [x20, x9]
+    add x9, x9, #1
+    b mt_poison
+mt_poisoned:
+    add x0, x20, x25                 // dst
+    add x1, x19, x24                 // src
+    mov x2, x23                      // len
+    mov x26, x0                      // expected return
+    bl memcpy
+    cmp x0, x26
+    b.ne mt_fail_ret
+    mov x9, xzr                      // verify copied bytes
+mt_verify:
+    cmp x9, x23
+    b.hs mt_vdone
+    add x10, x24, x9
+    ldrb w11, [x19, x10]
+    add x10, x25, x9
+    ldrb w12, [x20, x10]
+    cmp w11, w12
+    b.ne mt_fail_data
+    add x9, x9, #1
+    b mt_verify
+mt_vdone:
+    add x9, x25, x23                 // tail byte must stay poisoned
+    cmp x9, #1040
+    b.hs mt_headchk
+    ldrb w11, [x20, x9]
+    cmp w11, #0xA5
+    b.ne mt_fail_tail
+mt_headchk:
+    cbz w25, mt_case                 // head byte (doff-1) if doff>0
+    sub x9, x25, #1
+    ldrb w11, [x20, x9]
+    cmp w11, #0xA5
+    b.ne mt_fail_tail
+    b mt_case
+mt_fail_ret:
+    mov w27, #1
+    b mt_fail_print
+mt_fail_data:
+    mov w27, #2
+    b mt_fail_print
+mt_fail_tail:
+    mov w27, #3
+mt_fail_print:
+    adr x0, msg_mt_fail
+    bl uart_puts
+    mov x0, x27
+    bl uart_putdec
+    adr x0, msg_mt_len
+    bl uart_puts
+    mov x0, x23
+    bl uart_putdec
+    adr x0, msg_mt_soff
+    bl uart_puts
+    mov x0, x24
+    bl uart_putdec
+    adr x0, msg_mt_doff
+    bl uart_puts
+    mov x0, x25
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b mt_pop
+mt_pass:
+    adr x0, msg_mt_pass
+    bl uart_puts
+mt_pop:
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    b exec_done
+#endif
+
 // clock_check_alarm() — #49 alarm check, called at every
 // shell_execute entry. Fires "ALARM HH:MM" once when the local
 // time crosses the armed alarm (midnight-wrap aware). Preserves
@@ -3705,6 +3844,9 @@ cmd_usbtest:  .asciz "usbtest"
 cmd_ledtest:  .asciz "ledtest"
 cmd_captest:  .asciz "captest"
 cmd_fonttest: .asciz "fonttest"
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+cmd_memcpytest: .asciz "memcpytest"
+#endif
 captest_id_sys: .asciz "SYS.INFO"
 captest_id_app: .asciz "APP.DEMO"
 str_empty:    .asciz ""
@@ -3797,6 +3939,39 @@ msg_ft_top:   .asciz " top="
 msg_ft_crc:   .asciz " crc="
 msg_ft_fail_lk: .asciz "fonttest: FAIL_LOOKUP\r\n"
 msg_ft_fail_rd: .asciz "fonttest: FAIL_RENDER\r\n"
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+msg_mt_pass:  .asciz "memcpytest: PASS\r\n"
+msg_mt_fail:  .asciz "memcpytest: FAIL stage="
+msg_mt_len:   .asciz " len="
+msg_mt_soff:  .asciz " soff="
+msg_mt_doff:  .asciz " doff="
+.balign 4
+memcpytest_cases:                    // (len, soff, doff) x24 (#158)
+    .word 0, 0, 0
+    .word 1, 0, 0
+    .word 1, 1, 3
+    .word 2, 0, 1
+    .word 3, 3, 0
+    .word 4, 0, 4
+    .word 7, 5, 2
+    .word 8, 0, 0
+    .word 15, 1, 1
+    .word 16, 0, 0
+    .word 17, 2, 6
+    .word 31, 0, 3
+    .word 32, 4, 4
+    .word 33, 7, 1
+    .word 63, 0, 0
+    .word 64, 1, 5
+    .word 65, 3, 3
+    .word 100, 0, 7
+    .word 255, 5, 0
+    .word 256, 0, 0
+    .word 511, 2, 2
+    .word 512, 0, 1
+    .word 1000, 7, 0
+    .word 1024, 0, 0
+#endif
 msg_usbtest_fail: .asciz "usbtest: FAIL\r\n"
 msg_usbtest_skip: .asciz "usbtest: needs USB_EP0_TEST build\r\n"
 msg_poweroff:

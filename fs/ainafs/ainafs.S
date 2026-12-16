@@ -1852,18 +1852,48 @@ get_block_done:
 .size afs_get_block_lba, . - afs_get_block_lba
 
 // ------------------------------------------------------------
-// memcpy(dst, src, len) -> x0 = dst
+// memcpy(dst, src, len) -> x0 = dst   (#158: 32B ldp/stp main loop
+// + 16/8/4/2/1 tails; was a byte-at-a-time loop on the 4KiB block
+// hot path. Non-overlapping buffers assumed, dst==src is a no-op.
+// Leaf; clobbers x1-x8 only.)
 // ------------------------------------------------------------
 .global memcpy
 .type memcpy, @function
 memcpy:
-    cbz x2, 2f
-1:
-    ldrb w3, [x1], #1
-    strb w3, [x0], #1
-    subs x2, x2, #1
-    b.ne 1b
-2:
+    mov x8, x0                       // saved dst (return value)
+    cbz x2, 9f
+    cmp x0, x1
+    b.eq 9f
+    mov x3, x0                       // dst cursor
+1:  cmp x2, #32
+    b.lo 2f
+    ldp x4, x5, [x1], #16
+    ldp x6, x7, [x1], #16
+    stp x4, x5, [x3], #16
+    stp x6, x7, [x3], #16
+    sub x2, x2, #32
+    b 1b
+2:  cmp x2, #16
+    b.lo 3f
+    ldp x4, x5, [x1], #16
+    stp x4, x5, [x3], #16
+    sub x2, x2, #16
+3:  tbz x2, #3, 4f                   // 8-byte tail?
+    ldr x4, [x1], #8
+    str x4, [x3], #8
+    sub x2, x2, #8
+4:  tbz x2, #2, 5f                   // 4-byte tail?
+    ldr w4, [x1], #4
+    str w4, [x3], #4
+    sub x2, x2, #4
+5:  tbz x2, #1, 6f                   // 2-byte tail?
+    ldrh w4, [x1], #2
+    strh w4, [x3], #2
+    sub x2, x2, #2
+6:  tbz x2, #0, 9f                   // 1-byte tail?
+    ldrb w4, [x1], #1
+    strb w4, [x3], #1
+9:  mov x0, x8
     ret
 .size memcpy, . - memcpy
 
