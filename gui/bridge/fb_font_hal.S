@@ -53,7 +53,7 @@ ttf_put_glyph:
     cbz w9, tpg_ok                   // empty glyph (space): advance only
     adrp x10, g_ttf_bearing
     add x10, x10, :lo12:g_ttf_bearing
-    ldr w10, [x10]
+    ldrsw x10, [x10]                 // signed bearing (e.g. 'j' is negative)
     add x0, x19, x10                 // draw x = pen + bearing
     adrp x11, g_ttf_top
     add x11, x11, :lo12:g_ttf_top
@@ -200,22 +200,36 @@ ttf_baseline:
     ret
 
 // ttf_measure(x0 = cstr, w1 = dstcell) -> x0 = width px (#150)
+// NUL-terminated wrapper over ttf_measure_n (scan for end first).
+.type ttf_measure, @function
+ttf_measure:
+    mov w2, w1                       // dstcell -> arg2 (x1 scan clobbers w1)
+    mov x1, x0
+1:  ldrb w9, [x1]
+    cbz w9, 2f
+    add x1, x1, #1
+    b 1b
+2:  b ttf_measure_n
+
+// ttf_measure_n(x0 = str, x1 = end, w2 = dstcell) -> x0 = width px
 // Sums genuine advances (ttf_hor_metrics, no rasterization) plus
 // kern pairs (fb_ttf_kern), mirroring the draw loops' pen model:
 // UTF-8 decode, kern before each glyph after the first, em-px
 // fallback advance for unmappable/failed glyphs. Returns
 // floor(total) px (pen is a double in the draw loops; the integer
 // part is what layout/centering consumes). Preserves x19-x28, d8/d9.
-.type ttf_measure, @function
-ttf_measure:
+.type ttf_measure_n, @function
+ttf_measure_n:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
     stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
     stp d8, d9, [sp, #-16]!
     mov x19, x0                      // str ptr
-    mov w20, w1                      // dstcell
+    mov x25, x1                      // end (exclusive)
+    mov w20, w2                      // dstcell
     bl fb_ttf_lazy
     cmn x0, #1
     b.eq tm_zero
@@ -231,8 +245,8 @@ ttf_measure:
     fmov d8, xzr                     // pen (total advance px)
     mov w22, wzr                     // prev glyph
 tm_loop:
-    ldrb w9, [x19]
-    cbz w9, tm_done
+    cmp x19, x25
+    b.hs tm_done
     mov x0, x19
     bl ttf_utf8_decode
     mov x19, x0
@@ -270,6 +284,7 @@ tm_zero:
     mov x0, xzr
 tm_ret:
     ldp d8, d9, [sp], #16
+    ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
@@ -502,9 +517,23 @@ fb_draw_char_aa:
 
 // fb_draw_text_aa(x0 = x, x1 = y, x2 = cstr, w3 = fg, w4 = size_px)
 // Transparent background; pen/advance model matches fb_draw_text.
+// NUL-terminated wrapper over ttf_draw_text_aa_n.
 .global fb_draw_text_aa
 .type fb_draw_text_aa, @function
 fb_draw_text_aa:
+    mov w5, w4                       // size -> arg5
+    mov w4, w3                       // fg -> arg4
+    mov x3, x2                       // scan for NUL end
+1:  ldrb w9, [x3]
+    cbz w9, 2f
+    add x3, x3, #1
+    b 1b
+2:  b ttf_draw_text_aa_n
+
+// ttf_draw_text_aa_n(x0 = x, x1 = y, x2 = str, x3 = end, w4 = fg, w5 = size_px)
+// Bounded draw loop (end exclusive); used by the wrapped painter (#152).
+.type ttf_draw_text_aa_n, @function
+ttf_draw_text_aa_n:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
@@ -514,10 +543,11 @@ fb_draw_text_aa:
     stp x27, x28, [sp, #-16]!
     stp d8, d9, [sp, #-16]!
     mov x19, x2
-    mov w21, w3
+    mov x22, x3                      // end (exclusive)
+    mov w21, w4
     mov x28, x0                      // entry pen x
     mov x27, x1                      // entry y
-    lsr w23, w4, #3
+    lsr w23, w5, #3
     cmp w23, #2
     b.hs 1f
     mov w23, #2
@@ -536,8 +566,8 @@ fb_draw_text_aa:
     mov w26, wzr
     scvtf d8, x28
 fdaa_loop:
-    ldrb w9, [x19]                   // end-of-string peek (decoder consumes)
-    cbz w9, fdaa_done
+    cmp x19, x22                     // bounded by end (decoder consumes)
+    b.hs fdaa_done
     mov x0, x19
     bl ttf_utf8_decode               // w1 = cp, x0 = next ptr (#154)
     mov x19, x0
@@ -588,6 +618,182 @@ fdaa_done:
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
+
+// fb_draw_text_wrapped_aa(x0 = x, x1 = y, x2 = cstr, w3 = fg,
+//                         w4 = size_px, w5 = max_px) -> x0 = lines drawn (#152)
+// Greedy break-on-whitespace wrapping using measured advances
+// (ttf_measure_n): a word that does not fit moves to the next line
+// (leading spaces skipped; '\n' forces a break and counts as a
+// line), and a single word wider than max_px is broken mid-word
+// (always consuming >= 1 codepoint so progress is guaranteed).
+// Line step = dstcell (fb_line_height_aa). Preserves x19-x28.
+.global fb_draw_text_wrapped_aa
+.type fb_draw_text_wrapped_aa, @function
+fb_draw_text_wrapped_aa:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    sub sp, sp, #48
+    // locals: [sp]=penw, [sp,#8]=spacew, [sp,#16]=wordw,
+    //         [sp,#24]=space byte, [sp,#32]=draw_end, [sp,#40]=word_end
+    mov x19, x2                      // cursor
+    mov x20, x0                      // origin x
+    mov w21, w3                      // fg
+    mov w22, w4                      // size_px
+    mov w23, w5                      // max_px
+    mov x25, xzr                     // lines drawn
+    mov x27, x1                      // cur y
+    lsr w24, w22, #3
+    cmp w24, #2
+    b.hs 1f
+    mov w24, #2
+1:
+    lsl w24, w24, #3                 // dstcell = line height
+    cbz w23, wr_done                 // max_px==0: draw nothing
+    mov w9, #0x20
+    strb w9, [sp, #24]
+    add x0, sp, #24
+    add x1, sp, #25
+    mov w2, w24
+    bl ttf_measure_n
+    str x0, [sp, #8]                 // spacew
+wr_line:
+    ldrb w9, [x19]
+    cbz w9, wr_done
+    cmp w9, #0x20
+    b.ne wr_chk_nl
+    add x19, x19, #1
+    b wr_line
+wr_chk_nl:
+    cmp w9, #0x0A
+    b.ne wr_linestart
+    add x19, x19, #1
+    add x25, x25, #1
+    add x27, x27, x24
+    b wr_line
+wr_linestart:
+    mov x26, x19                     // line_start
+    str xzr, [sp]                    // penw = 0
+wr_word:
+    mov x28, x19                     // word_start
+    mov x9, x19
+wr_scan:
+    ldrb w10, [x9]
+    cbz w10, wr_scanned
+    cmp w10, #0x20
+    b.eq wr_scanned
+    cmp w10, #0x0A
+    b.eq wr_scanned
+    add x9, x9, #1
+    b wr_scan
+wr_scanned:
+    str x9, [sp, #40]                // word_end
+    mov x0, x28
+    mov x1, x9
+    mov w2, w24
+    bl ttf_measure_n
+    str x0, [sp, #16]                // wordw
+    ldr x9, [sp, #40]                // word_end (x9 clobbered by measure)
+    ldr x10, [sp]
+    cbnz x10, wr_notfirst
+    cmp x0, x23
+    b.hi wr_midword                  // wordw > max_px (unsigned)
+    str x0, [sp]                     // penw = wordw
+    mov x19, x9
+    str x9, [sp, #32]                // draw_end = word_end
+    b wr_after
+wr_notfirst:
+    ldr x11, [sp, #8]                // spacew
+    add x11, x10, x11
+    add x11, x11, x0                 // penw + spacew + wordw
+    cmp x11, x23
+    b.hi wr_breakline
+    str x11, [sp]
+    mov x19, x9
+    str x9, [sp, #32]
+    b wr_after
+wr_after:
+    ldrb w9, [x19]
+    cbz w9, wr_drawlast
+    cmp w9, #0x0A
+    b.eq wr_breaknl
+    add x19, x19, #1                 // skip one separator space
+    b wr_word
+wr_drawlast:
+    bl wr_drawline
+    add x25, x25, #1
+    b wr_done
+wr_breaknl:
+    bl wr_drawline
+    add x25, x25, #1
+    add x27, x27, x24
+    add x19, x19, #1                 // skip '\n'
+    b wr_line
+wr_breakline:
+    bl wr_drawline
+    add x25, x25, #1
+    add x27, x27, x24
+    mov x19, x28                     // word_start -> next line
+    b wr_line
+wr_midword:
+    str x28, [sp, #24]               // p (stack: decode/measure clobber x9-x12)
+    str x28, [sp, #16]               // best (exclusive end)
+wr_mw_loop:
+    ldr x9, [sp, #24]
+    ldr x11, [sp, #40]
+    cmp x9, x11
+    b.hs wr_mw_done
+    mov x0, x9
+    bl ttf_utf8_decode
+    str x0, [sp, #24]                // next (also next p)
+    mov x1, x0
+    mov x0, x28
+    mov w2, w24
+    bl ttf_measure_n
+    cmp x0, x23
+    b.hi wr_mw_done
+    ldr x10, [sp, #24]
+    str x10, [sp, #16]               // best = next
+    b wr_mw_loop
+wr_mw_done:
+    ldr x10, [sp, #16]
+    cmp x10, x28
+    b.ne wr_mw_draw
+    mov x0, x28                      // force >=1 codepoint progress
+    bl ttf_utf8_decode
+    mov x10, x0
+wr_mw_draw:
+    str x10, [sp, #32]               // draw_end = best
+    bl wr_drawline
+    add x25, x25, #1
+    add x27, x27, x24
+    ldr x19, [sp, #16]               // best (x10 clobbered by the draw)
+    b wr_line
+wr_done:
+    mov x0, x25
+    add sp, sp, #48
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// wr_drawline: draw [x26, [sp,#32]) at (x20, x27), fg x21, size x22.
+// Tail-jumps into the bounded draw loop (sp locals still live).
+wr_drawline:
+    mov x0, x20
+    mov x1, x27
+    mov x2, x26
+    ldr x3, [sp, #32]
+    mov w4, w21
+    mov w5, w22
+    b ttf_draw_text_aa_n
 
 // fb_draw_hex(x0 = x, x1 = y, x2 = value, w3 = fg, w4 = bg, w5 = scale, w6 = digits)
 .global fb_draw_hex

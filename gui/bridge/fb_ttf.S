@@ -1934,6 +1934,10 @@ ttf_draw_line:
     stp x23, x24, [sp, #-16]!
     stp x25, x26, [sp, #-16]!
     stp x27, x28, [sp, #-16]!
+    stp d8, d9, [sp, #-16]!          // FP callee-saved (draw-loop pen is d8)
+    stp d10, d11, [sp, #-16]!
+    stp d12, d13, [sp, #-16]!
+    stp d14, d15, [sp, #-16]!
     adrp x19, ttf_cells
     add x19, x19, :lo12:ttf_cells
     mov x20, x2                      // width (zero-extended w2)
@@ -2141,6 +2145,10 @@ dl_oob:
     str w10, [x9]
     b dl_ret
 dl_ret:
+    ldp d14, d15, [sp], #16
+    ldp d12, d13, [sp], #16
+    ldp d10, d11, [sp], #16
+    ldp d8, d9, [sp], #16
     ldp x27, x28, [sp], #16
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
@@ -2209,6 +2217,7 @@ ttf_post_process:
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     stp x21, xzr, [sp, #-16]!
+    stp d8, d9, [sp, #-16]!          // FP callee-saved (accum in d8)
     mov x19, x0
     mov x20, x1
     mul x20, x20, x2                 // numPixels (x1/x2 zero-extended)
@@ -2240,6 +2249,7 @@ pp_loop:
     add x21, x21, #1
     b pp_loop
 pp_done:
+    ldp d8, d9, [sp], #16
     ldp x21, xzr, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16

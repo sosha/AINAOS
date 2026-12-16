@@ -914,6 +914,12 @@ shell_execute:
     bl str_eq
     cbnz w0, do_utf8test
 
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_wraptest
+    bl str_eq
+    cbnz w0, do_wraptest
+
 #if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
@@ -2238,6 +2244,16 @@ do_fonttest:
     bl uart_putdec
     adr x0, msg_crlf
     bl uart_puts
+    cmp x19, #0
+    b.ge 1f
+    mov w1, #45
+    bl uart_putc
+    neg x19, x19
+1:
+    mov x0, x19
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
     // measure probes (#150): widths for corpus at AA size 48
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
@@ -2624,6 +2640,148 @@ ut_fail_draw:
     adr x0, msg_ut_faildraw
     bl uart_puts
 ut_pop:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    b exec_done
+
+// wraptest — wrapped-text probe (#152): clears a black region,
+// draws 3 corpus strings via fb_draw_text_wrapped_aa (x=100,
+// size=48, max_px=200), prints per-case line counts, and scans
+// each line band: no white pixel at/after x=304 (overflow), at
+// least one white pixel inside (drawn). fb must be set (`ui`).
+.type do_wraptest, @function
+do_wraptest:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    adrp x19, g_fb_base
+    add x19, x19, :lo12:g_fb_base
+    ldr x19, [x19]
+    cbz x19, wt_fail_draw
+    adrp x20, g_fb_stride
+    add x20, x20, :lo12:g_fb_stride
+    ldr w20, [x20]                   // 32-bit stride global
+    mov x0, #80
+    mov x1, #80
+    mov x2, #640
+    mov x3, #900
+    mov w4, #0xFF00
+    movk w4, #0xFF00, lsl #16        // 0xFF000000 black
+    bl fb_rect
+    adrp x21, wraptest_table
+    add x21, x21, :lo12:wraptest_table
+    mov w22, wzr                     // case idx
+wt_case:
+    cmp w22, #3
+    b.hs wt_pass
+    ldr x23, [x21, #0]               // str
+    ldr w24, [x21, #8]               // y
+    ldr w25, [x21, #12]              // expected lines
+    add x21, x21, #20
+    mov x0, #100
+    mov x1, x24
+    mov x2, x23
+    mov w3, #0xFFFF
+    movk w3, #0xFFFF, lsl #16        // fg white
+    mov w4, #48
+    mov w5, #200                     // max_px
+    bl fb_draw_text_wrapped_aa
+    mov x26, x0                      // lines drawn
+    adr x0, msg_wt_case
+    bl uart_puts
+    mov x0, x22
+    bl uart_putdec
+    adr x0, msg_wt_lines             // " lines="
+    bl uart_puts
+    mov x0, x26
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    cmp x26, x25
+    b.ne wt_lines_fail
+    mov w14, #0xFFFF
+    movk w14, #0xFFFF, lsl #16       // white
+    mov x27, xzr                     // line idx
+wt_line:
+    cmp x27, x26
+    b.hs wt_nextcase
+    mov x13, #48
+    mul x13, x27, x13
+    add x13, x24, x13                // band top y
+    mov x28, xzr                     // found-in flag
+    mov x15, xzr                     // row rel
+wt_row:
+    cmp x15, #48
+    b.hs wt_rowdone
+    add x9, x13, x15
+    mul x9, x9, x20
+    add x9, x9, x19                  // row ptr
+    mov x10, #100
+wt_col:
+    cmp x10, #364
+    b.hs wt_nextrow
+    ldr w11, [x9, x10, lsl #2]
+    cmp w11, w14
+    b.ne wt_colnext
+    cmp x10, #304
+    b.hs wt_overflow
+    mov x28, #1
+wt_colnext:
+    add x10, x10, #1
+    b wt_col
+wt_nextrow:
+    add x15, x15, #1
+    b wt_row
+wt_rowdone:
+    cbnz x28, wt_lineok
+    b wt_empty_fail
+wt_lineok:
+    add x27, x27, #1
+    b wt_line
+wt_nextcase:
+    add w22, w22, #1
+    b wt_case
+wt_pass:
+    adr x0, msg_wt_pass
+    bl uart_puts
+    b wt_pop
+wt_lines_fail:
+    mov w15, #1
+    b wt_failprint
+wt_overflow:
+    mov w15, #2
+    b wt_failprint
+wt_empty_fail:
+    mov w15, #3
+    b wt_failprint
+wt_failprint:
+    adr x0, msg_wt_fail
+    bl uart_puts
+    mov x0, x22
+    bl uart_putdec
+    adr x0, msg_wt_stage             // " stage="
+    bl uart_puts
+    mov x0, x15
+    bl uart_putdec
+    adr x0, msg_ut_len
+    bl uart_puts
+    mov x0, x27
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b wt_pop
+wt_fail_draw:
+    adr x0, msg_wt_faildraw
+    bl uart_puts
+wt_pop:
+    ldp x27, x28, [sp], #16
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
@@ -3997,6 +4155,7 @@ cmd_ledtest:  .asciz "ledtest"
 cmd_captest:  .asciz "captest"
 cmd_fonttest: .asciz "fonttest"
 cmd_utf8test: .asciz "utf8test"
+cmd_wraptest: .asciz "wraptest"
 #if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
 cmd_memcpytest: .asciz "memcpytest"
 #endif
@@ -4086,6 +4245,26 @@ msg_ut_pass:  .asciz "utf8test: PASS\r\n"
 msg_ut_fail:  .asciz "utf8test: FAIL case="
 msg_ut_faildraw: .asciz "utf8test: FAIL draw\r\n"
 msg_ut_len:   .asciz " cp="
+msg_wt_case:  .asciz "wrap"
+msg_wt_pass:  .asciz "wraptest: PASS\r\n"
+msg_wt_fail:  .asciz "wraptest: FAIL case="
+msg_wt_faildraw: .asciz "wraptest: FAIL draw\r\n"
+msg_wt_lines: .asciz " lines="
+msg_wt_stage: .asciz " stage="
+wrap_str0:    .asciz "the quick brown fox jumps over the lazy dog"
+wrap_str1:    .asciz "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+wrap_str2:    .byte 0x6F, 0x6E, 0x65, 0x20, 0x74, 0x77, 0x6F, 0x0A
+    .byte 0x74, 0x68, 0x72, 0x65, 0x65, 0x20, 0x66, 0x6F
+    .byte 0x75, 0x72, 0x20, 0x66, 0x69, 0x76, 0x65, 0x20
+    .byte 0x73, 0x69, 0x78, 0
+.balign 8
+wraptest_table:                      // {ptr, y, exp_lines, pad} (#152)
+    .quad wrap_str0
+    .word 100, 5, 0
+    .quad wrap_str1
+    .word 400, 5, 0
+    .quad wrap_str2
+    .word 700, 3, 0
 msg_mz:       .asciz "measure"
 msg_mz_eq:    .asciz "="
 msg_mz_lh1:   .asciz "lineh aa48="
