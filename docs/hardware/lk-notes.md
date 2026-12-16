@@ -81,6 +81,20 @@ Tool: radare2 6.2.7 + r2ghidra (SLEIGH 6.1.4), raw ARM32 load (`r2 -a arm -b 32 
 
 Open-item progress (see list below): the "blocked without AArch64 disassembler" note is now moot — r2+ r2ghidra handles it.
 
+## ATF / TEE images (`mt6795_{atf,tee}_release_pad.img`) — 2026-12-16 disassembly
+
+Tool: same r2 + r2ghidra setup, raw ARM32 load. Both images are **not ELF** (no header; they're padded raw ARM32 images whose code starts at file offset 0x200, preceded by a vector/jump pad). Disassembly of `mt6795_tee_release_pad.img` (359 872 B, sha256 `d41aeecd…`, `boot-chain-hashes.txt:12`):
+
+- **Entry code at 0x200 is EL3 context-save/restore** — `mrc p15,0,rX,c13,c0,{1..4}` (contextidr/tpidr banked regs), `mrs spsr`, save/restore of `d0-d31` + `fpscr/fpexc/cpacr` (FPU), then per-CPU indexing via `mrc p15,0,r0,c0,c0,5` (MPIDR → Aff0+Aff1*4) into a per-CPU state array. `cps 0x11` (FIQ mode) + `blx 0xbcee`.
+- **Link base ≈ `0x07F00000`** — the literal pool at `0x720-0x77c` is dense with `0x07F1xxxx` (`0x07f12ef0` stack pointers, `0x07f122d8`, `0x07f123e4` …), i.e. TEE RAM is linked at DRAM offset ~0x3F00000. This is **direct** evidence of where the secure monitor lives — AINAOS must not treat `0x07F00000..0x07F58000` (≈352 KB) as free RAM if the stock ATF/TEE stays resident.
+- File layout: first 0x200 bytes are a pad/vector area, code begins at 0x200; the image is **Thumb-2/ARM32 mixed** (vstmia/vldmia NEON sequences).
+- `mt6795_atf_release_pad.img` has the **identical** 0x200 entry code — both are the same ATF build (TEE release includes the ATF monitor).
+
+Open items for the boot chain (now tractable with r2ghidra):
+1. Confirm whether stock hands off with TEE resident (SMC conduit from EL1) or ATF exits after boot — affects whether AINAOS must reserve `0x07F00000`.
+2. Locate the ATF↔LK jump and the PSCI conduit (`smp.md` already notes "whether LK/ATF leaves a PSCI monitor callable from non-secure EL1 is unknown").
+3. Extract the TEE filesystem boundary — `trustzone.bin` (408 064 B, `ff62cdde…`) wraps these pad images; its container format is still unexamined.
+
 ## Open Items Requiring Disassembly (blocked without AArch64 disassembler on x86 host)
 
 - Exact jump target verification: locate the instruction that branches to `0x40080000`.
