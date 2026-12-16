@@ -18,8 +18,12 @@
 
 `hal_pub_kpd.h`: `KPD_NUM_MEMS 5`, `KPD_MEM5_BITS 8`, `KPD_NUM_KEYS 72` (4×16 + 8). `KPD_DEBOUNCE_MASK = (1<<14)-1`.
 
-### Controller base — **discrepancy to reconcile**
-`include/mach/mt_reg_base.h:59` defines `#define KP_BASE (0xF0010000)` — this is the **MISC-region** address the BSP register-offset macros use. `PLAN.md` §2.5 lists `KEYPAD 0x10010000` (the **AROMM** region). These are two different windows into the same block; the stock iotree/`/proc/iomem` value must be checked to confirm which base the stock driver actually maps. **Flag: verify against stock DTB/iomem before writing the AINAOS MMIO constant.**
+### Controller base — **RESOLVED: stock DTB confirms `0x10010000`** (2026-12-16)
+The stock `boot.img` DTB (extracted to `rea-work/boot_dtb.dtb`, decompiled `rea-work/boot_dtb.dts` — see below) has the keypad node:
+```
+KP@0x10010000 { compatible = "mediatek,KP"; reg = <0x10010000 0x1000>; interrupts = <0x00 0xa2 0x02>; };
+```
+(`boot_dtb.dts:449-453`). So `PLAN.md` §2.5's `KEYPAD 0x10010000` is correct for this unit; `mt_reg_base.h`'s `KP_BASE 0xF0010000` is the BSP's virtual/remapped window, not the physical MMIO. AINAOS should use **`0x10010000`**, IRQ 162 (0xa2), trigger 0x02 (edge).
 
 ### Key source + reboot (cust `mtk_kpd.h`)
 - `:34` `KPD_PWRKEY_MAP KEY_POWER`
@@ -47,10 +51,17 @@ EINT debounce is read from a device-tree `debounce` property — the value lives
 
 ## What is still hardware-gated
 
-1. **Row/column pinmux** — physical KPD row/col GPIOs and reset pin are in DCT `cust_gpio_usage.h`/`cust_kpd.h` (undecodable `codegen.dws`) or live `/sys/kernel/debug/gpio` + pinctrl.
-2. **Numeric debounce** — DT `debounce` property value (`board.c:192`), from `cust_eint.dtsi`.
+1. **Row/column pinmux** — physical KPD row/col GPIOs and reset pin are in DCT `cust_gpio_usage.h`/`cust_kpd.h` (undecodable `codegen.dws`) or live `/sys/kernel/debug/gpio` + pinctrl. **Note:** the stock DTB has no pinctrl/GPIO-number overlay for KP either (only `KP@0x10010000` with reg+IRQ — `boot_dtb.dts:449`), so pinmux truly lives in the DCT-generated headers or live debugfs.
+2. **Numeric debounce** — DT `debounce` property value (`board.c:192`), from `cust_eint.dtsi`. The stock DTB's EINTC node shows debounce per-EINT (e.g. ACCDET `0x3e800`) but has no KP EINT entry (power key is PMIC-sourced per `mtk_kpd.h:36`).
 3. **Keymap table** — the actual `cust_kpd.h` keymap array; `hal_pub_kpd.h` exposes the init API but the table is generated.
-4. **KP base confirmation** — `0xF0010000` (MISC, source) vs `0x10010000` (AROMM, `PLAN`): verify which the stock maps.
+
+## Stock DTB cross-check (2026-12-16) — `rea-work/boot_dtb.dts`
+
+Extracted from `reference/firmware/boot.img` offset `0x62517f` (27 929 bytes, FDT v17; scripts `rea-work/scan_gz.py` + `fdt_probe.py` + `dtb_extract.py`). Key nodes relevant to keypad:
+
+- `KP@0x10010000` (above) — confirms base + IRQ 162.
+- EINTC `@0x1000B000`, `max_eint_num 0xc0` (192), `deint_possible_irq <0xbd 0xbe 0xbf 0xc0>` (189-192) — matches `input.md` EINTC table.
+- No KP pinctrl/pinmux node in the DTB — the DCT gap stands.
 
 ## Prior gap inventory (pre-BSP, retained)
 

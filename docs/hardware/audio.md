@@ -14,19 +14,19 @@ All cust paths relative to `reference/lineage-kernel/drivers/misc/mediatek/mach/
 ### BSP build disables external codec + no in-tree AK4375 driver
 `arch/arm64/configs/x2xtreme_defconfig:1184` — `# CONFIG_MTK_AUDIO_EXTCODEC_SUPPORT is not set`. No `ak4375`/`AK4375` source or config token exists anywhere in the tree (grep of the whole `reference/lineage-kernel` returned none). Conclusion: **AK4375 on the stock BLU is driven by Gionee's own stock kernel/vendor audio HAL, which is closed — not by anything in this BSP.** The BSP is a reference for the *bus*, not for the *codec*.
 
-### I2C4 bus definition (the AK4375 bus)
-`arch/arm64/boot/dts/mt6795.dtsi:730-738` — the `I2C4@0x11011000` node is **commented out** in the Lineage base DTSI:
+### I2C4 bus definition + AK4375 node — **stock DTB resolves the contradiction** (2026-12-16)
+The stock `boot.img` DTB (`rea-work/boot_dtb.dts`, extracted from `reference/firmware/boot.img` offset `0x62517f` — 27 929 bytes, FDT v17; scripts `rea-work/scan_gz.py`/`dtb_extract.py`) has I2C4 **enabled** with the codec attached:
 ```
-/*	
-	I2C4@0x11011000 {
-		compatible = "mediatek,I2C4";
-		...
-		interrupts = <0 88 0x8>;
-		def_speed = <140>;
-	};
-*/
+I2C4@0x11011000 { compatible = "mediatek,I2C4"; cell-index = <0x04>;
+    reg = <0x11011000 0x1000>; interrupts = <0x00 0x58 0x08>; def_speed = <0x8c>;
+    ak4375-codec@0x10 { status = "ok"; reg = <0x10>; compatible = "dac,ak4375"; label = "ak4375"; }; };
 ```
-So in the BSP build I2C4 is absent (matching the extcodec-off config). The *stock* BLU kernel, by contrast, has I2C4 enabled at `0x11011000` with slave `0x10` (`4-0010`) — `stock-runtime.md` I2C map, `input.md` DTB comparison (def_speed `0x8C`=140 kHz on BLU vs `0x82` on the Allview reference). **The dtsi comment is a direct contradiction worth recording: same SoC, I2C4 off in Lineage BSP / on in stock BLU — the Lineage build simply doesn't ship the external codec.**
+(`boot_dtb.dts:801-813`). So on the **stock BLU unit**: I2C4 @ `0x11011000`, **def_speed `0x8c` = 140 kHz** (matching `stock-runtime.md`), AK4375 at slave **`0x10`**, driver compatible string **`dac,ak4375`**. This resolves the BSP-vs-stock contradiction: the Lineage BSP DTSI comments I2C4 out and disables extcodec (a BSP build choice), while stock ships the codec — AINAOS should follow stock.
+
+Also in the stock DTB audio cluster (`boot_dtb.dts:876-1005`):
+- `AUDIO@0x11220000 { reg = <0x11220000 0x10000>; interrupts = <0x00 0x8e 0x08>; }` — audio subsystem base + IRQ 142 confirmed.
+- `MT_SOC_ROUTING_PCM` carries the I2S1 pin assignment: `i2s1ws-gpio = <0x93 0x5>`, `i2s1clk-gpio = <0x94 0x5>`, `i2s1mclk-gpio = <0x95 0x5>`, `i2s1dat-gpio = <0x96 0x5>` (`:986-989`) — phandles **0x93-0x96 are external refs** (the pinctrl/GPIO-number provider node is not in this DTB; verified by binary struct parse, `rea-work/i2s_phandle_binary.py`), so the physical GPIO numbers stay DCT-gated.
+- `mt_soc_codec_63xx` (PMIC internal codec) + `mt_soc_codec_dummy` coexist with the external AK4375 node.
 
 ### I2C def_speed table (DTSI)
 `mt6795.dtsi:698-738`: I2C0=`100` kHz @`0x11007000` (irq 84), I2C1=`110` @`0x11008000` (85), I2C2=`120` @`0x11009000` (86), I2C3=`130` @`0x11010000` (87, the sensor bus), I2C4=`140` @`0x11011000` (88, commented out).
@@ -36,10 +36,10 @@ So in the BSP build I2C4 is absent (matching the extcodec-off config). The *stoc
 
 ## What #119 must still produce (stock-kernel path, not in this tree)
 
-1. **AK4375 register map** (power, format, volume, mute) — from Gionee stock audio HAL / `mt6577`-style extcodec probe, or vendor datasheet. Not in BSP.
-2. **MT6795 audio programming at `0x11220000`** — I2S clock, DAC enable, speaker/headphone routing (stock disassembly).
+1. **AK4375 register map** (power, format, volume, mute) — the DTB gives compatible `dac,ak4375` @ I2C4 slave `0x10` but the probe/reset/register programming is in Gionee's closed stock kernel driver; needs stock disassembly or vendor datasheet.
+2. **MT6795 audio programming at `0x11220000`** — I2S clock, DAC enable, speaker/headphone routing (stock disassembly). IRQ 142 confirmed from DTB.
 3. **PMIC audio LDOs** (VGPx) — from `lineage-kernel.md` LDO table.
-4. **Reconcile I2C4 on/off** between stock BLU DTB and this Lineage DTSI (the commented-out node).
+4. **I2S1 GPIO numbers** — DTB references phandles 0x93-0x96 externally; DCT-gated.
 
 ## Prior gap inventory (pre-BSP, retained)
 
