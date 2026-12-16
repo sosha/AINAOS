@@ -1329,8 +1329,13 @@ pio_read_word:
     b pio_read_loop
 
 pio_read_poll:
-    mov x0, #1000                    // 1 ms
+#ifdef PLATFORM_MT6795
+    mov x0, #1                     // 1 ms cooperative sleep
+    bl task_sleep
+#else
+    mov x0, #1000                  // 1 ms busy spin (QEMU fast path)
     bl udelay
+#endif
     subs x21, x21, #1
     b.ne pio_read_loop
     mov x0, #ETIMEDOUT
@@ -2429,8 +2434,13 @@ pio_write_word:
     b pio_write_loop
 
 pio_write_poll:
-    mov x0, #1000                    // 1 ms
+#ifdef PLATFORM_MT6795
+    mov x0, #1                     // 1 ms cooperative sleep
+    bl task_sleep
+#else
+    mov x0, #1000                  // 1 ms busy spin (QEMU fast path)
     bl udelay
+#endif
     subs x21, x21, #1
     b.ne pio_write_loop
     mov x0, #ETIMEDOUT
