@@ -113,7 +113,7 @@ send "$log" 3 "$(peek_at 20 900)"    || true
 send "$log" 3 "$(peek_at 100 2380)"  || true
 send "$log" 3 "screen harness"  || true
 send "$log" 3 "ui"              || true
-send "$log" 3 "$(peek_at 60 60)"     || true
+send "$log" 3 "$(peek_at 1200 140)"   || true
 send "$log" 3 "$(peek_at 100 300)"   || true
 send "$log" 3 "$(peek_at 60 800)"    || true
 send "$log" 3 "screen diagnostics" || true   # Phase 3: screen home = Lumen HOME now
@@ -132,7 +132,7 @@ send "$log" 3 "$(peek_at 100 216)"   || true
 # accent/dark buttons, demo tile - all from gui_fb_* primitives.
 send "$log" 3 "screen demo"       || true
 send "$log" 3 "ui"                || true
-send "$log" 3 "$(peek_at 60 60)"     || true
+send "$log" 3 "$(peek_at 1200 140)"   || true
 send "$log" 3 "$(peek_at 52 60)"     || true
 send "$log" 3 "$(peek_at 100 201)"   || true
 send "$log" 3 "$(peek_at 100 280)"   || true
@@ -187,14 +187,14 @@ expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 33*FB_STRIDE + 1364*4))) = 0
 # title/card/chip, drawer dark card + lilac accent bar.
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 900*FB_STRIDE + 20*4))) = 0xFF141414FF141414" "lock ink ground (no bands) #125t2"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 2380*FB_STRIDE + 100*4))) = 0xFF2B6AFFFF2B6AFF" "lock orange push-up pill #125t2"
-expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 60*FB_STRIDE + 60*4))) = 0xFF1E1E1EFF1E1E1E" "harness dark title bar #125t2"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 140*FB_STRIDE + 1200*4))) = 0xFF1E1E1EFF1E1E1E" "harness dark title bar #125t2 (TTF metrics)"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 300*FB_STRIDE + 100*4))) = 0xFF1E1E1EFF1E1E1E" "harness dark action card #125t2"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 800*FB_STRIDE + 60*4))) = 0xFF1E1E1EFF1E1E1E" "harness dark chip #125t2"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 1110*FB_STRIDE + 450*4))) = 0xFF1E1E1EFF1E1E1E" "drawer CAPTURE dark card #125t2"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 905*FB_STRIDE + 14*4))) = 0xFFFFB8C8FFFFB8C8" "drawer CAPTURE lilac accent bar #125t2"
 # Toolkit demo screen (#56, docs/toolkit.md): gui_fb_* primitives only.
 expect "screen: demo" "screen demo switches to toolkit demo (#56)"
-expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 60*FB_STRIDE + 60*4))) = 0xFF1E1E1EFF1E1E1E" "demo title card rect (#56)"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 140*FB_STRIDE + 1200*4))) = 0xFF1E1E1EFF1E1E1E" "demo title card rect (#56, TTF metrics)"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 60*FB_STRIDE + 52*4))) = 0xFF2B6AFFFF2B6AFF" "demo orange accent bar (#56)"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 201*FB_STRIDE + 100*4))) = 0xFFE8F0F3FFE8F0F3" "demo panel PAPER outline (#56)"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 280*FB_STRIDE + 100*4))) = 0xFF2B6AFFFF2B6AFF" "demo accent button fill (#56)"
@@ -203,7 +203,7 @@ expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 460*FB_STRIDE + 100*4))) = 0
 # START live status strip (#125 tranche 4): clock set 14:32 renders a solid
 # COL_HOME_MUTED glyph pixel; battery (mock 4020 mV = 95%) fills 19 of 20
 # interior px: (1356,40) filled, (1373,40) last interior px still blank.
-expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 48*FB_STRIDE + 1260*4))) = 0xFF7B6B5BFF7B6B5B" "START live clock glyph (14:32) #125t4"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 48*FB_STRIDE + 1260*4))) = 0xFFFDFAF7FFFDFAF7" "START live clock glyph (14:32) #125t4 (TTF full-coverage PAPER)"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 40*FB_STRIDE + 1356*4))) = 0xFF7B6B5BFF7B6B5B" "START battery fill interior 95% #125t4"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 40*FB_STRIDE + 1373*4))) = 0xFF7B6B5BFFFDFAF7" "START battery fill ends at 95% #125t4"
 

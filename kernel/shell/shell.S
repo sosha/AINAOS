@@ -2179,8 +2179,6 @@ captest_fail:
 // tests/unit/test_font_ttf.sh against the libschrift C reference
 // (same subset font, -ffp-contract=off).
 do_fonttest:
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
     mov w0, #'A'
     mov w1, #48
     bl ft_one
@@ -2207,65 +2205,9 @@ ft_one:
     stp x23, x24, [sp, #-16]!
     mov w19, w0                      // cp
     mov w20, w1                      // px
-    adrp x0, fb_ttf_font_start
-    add x0, x0, :lo12:fb_ttf_font_start
-    adrp x1, fb_ttf_font_end
-    add x1, x1, :lo12:fb_ttf_font_end
-    sub x1, x1, x0
-    bl fb_ttf_load
-    add x0, x0, #1
-    adr x1, msg_ft_loadrc
-    stp x19, x20, [sp, #-16]!
-    str x0, [sp, #-16]!
-    mov x0, x1
-    bl uart_puts
-    ldr x0, [sp], #16
-    bl uart_putdec
-    adr x0, msg_ft_sp
-    bl uart_puts
-    ldp x19, x20, [sp], #16
-    adr x0, msg_ft_tabs
-    bl uart_puts
-    adrp x9, g_ttf_tab_glyf
-    add x9, x9, :lo12:g_ttf_tab_glyf
-    ldr w0, [x9]
-    bl uart_putdec
-    adr x0, msg_ft_sp
-    bl uart_puts
-    adrp x9, g_ttf_tab_loca
-    add x9, x9, :lo12:g_ttf_tab_loca
-    ldr w0, [x9]
-    bl uart_putdec
-    adr x0, msg_ft_sp
-    bl uart_puts
-    adrp x9, g_ttf_tab_hmtx
-    add x9, x9, :lo12:g_ttf_tab_hmtx
-    ldr w0, [x9]
-    bl uart_putdec
-    adr x0, msg_crlf
-    bl uart_puts
-    adr x0, msg_ft_cmapoff
-    bl uart_puts
-    adrp x9, g_ttf_tab_cmap
-    add x9, x9, :lo12:g_ttf_tab_cmap
-    ldr w0, [x9]
-    bl uart_putdec
-    adr x0, msg_ft_sp
-    bl uart_puts
-    adrp x9, g_ttf_mem
-    add x9, x9, :lo12:g_ttf_mem
-    ldr x0, [x9]
-    bl uart_putdec
-    adr x0, msg_crlf
-    bl uart_puts
-    adr x0, msg_ft_glyftab
-    bl uart_puts
-    movz w0, #0x6c67
-    movk w0, #0x6679, lsl #16
-    bl ttf_table
-    bl uart_putdec
-    adr x0, msg_crlf
-    bl uart_puts
+    adrp x9, g_ttf_badlines
+    add x9, x9, :lo12:g_ttf_badlines
+    str wzr, [x9]                    // bad-line counter = 0
     mov w0, w19
     bl fb_ttf_lookup
     cmn x0, #1
@@ -2349,6 +2291,12 @@ ft_rd_ok:
     bl gpt_crc32
     mvn w0, w0
     bl uart_puthex_min
+    adr x0, msg_ft_bad
+    bl uart_puts
+    adrp x9, g_ttf_badlines
+    add x9, x9, :lo12:g_ttf_badlines
+    ldr w0, [x9]
+    bl uart_putdec
     adr x0, msg_crlf
     bl uart_puts
     mov x0, xzr
@@ -3807,11 +3755,7 @@ msg_captest_fail: .asciz "captest: FAIL\r\n"
 msg_fonttest_pass: .asciz "fonttest: PASS\r\n"
 msg_fonttest_fail: .asciz "fonttest: FAIL\r\n"
 msg_ft_cp:    .asciz "fonttest cp="
-msg_ft_loadrc: .asciz "fonttest loadrc="
-msg_ft_tabs:  .asciz " glyf/loca/hmtx="
-msg_ft_cmapoff: .asciz " cmapoff/mem="
-msg_ft_glyftab: .asciz " glyftab="
-msg_ft_sp:    .asciz " "
+msg_ft_bad:   .asciz " bad="
 msg_ft_px:    .asciz " px="
 msg_ft_glyph: .asciz " glyph="
 msg_ft_advm:  .asciz " advm="
