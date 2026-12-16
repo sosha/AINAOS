@@ -71,6 +71,7 @@ msg_Ldc:     .asciz "Ldc "
 msg_Lend0:   .asciz "Lend0="
 msg_Lcnt:    .asciz "Lcnt="
 msg_Lclipmax: .asciz "Lclipmax="
+msg_Lbig:    .asciz "Lbig i/y="
 msg_Lso:     .asciz "Lso "
 msg_Lsafe:   .asciz "Lsafe "
 msg_Lnc:     .asciz "Lnc="
@@ -2597,6 +2598,32 @@ clips_scan:
     fcvtzs w15, d0
     cmp w15, w13
     b.le 2f
+    movz w14, #0x86a0
+    movk w14, #0x1, lsl #16
+    cmp w15, w14
+    b.le 3f
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    str w11, [sp, #-16]!
+    str w15, [sp, #-16]!
+    str x9, [sp, #-16]!
+    adr x0, msg_Lbig
+    bl uart_puts
+    ldr x0, [sp, #24]
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    ldr x0, [sp, #16]
+    bl uart_putdec
+    adr x0, msg_Lnl
+    bl uart_puts
+    ldr x9, [sp, #0]
+    ldr w15, [sp, #8]
+    ldr w11, [sp, #16]
+    add sp, sp, #24
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+3:
     mov w13, w15
 2:
     add w11, w11, #1
@@ -2849,7 +2876,7 @@ fb_ttf_render:
     bl uart_puts
     mov w12, wzr
 ldp_loop:
-    cmp w12, #3
+    cmp w12, #16
     b.hs ldp_done
     adrp x11, ttf_points
     add x11, x11, :lo12:ttf_points
@@ -2863,8 +2890,9 @@ ldp_loop:
     mov x13, x12
     lsl x13, x13, #4
     add x13, x11, x13
-    ldr x0, [x13, #0]
-    bl uart_puthex_min
+    ldr d0, [x13, #0]
+    fcvtzs x0, d0
+    bl uart_putdec
     adr x0, msg_Lsp
     bl uart_puts
     adrp x11, ttf_points
@@ -2872,8 +2900,9 @@ ldp_loop:
     mov x13, x12
     lsl x13, x13, #4
     add x13, x11, x13
-    ldr x0, [x13, #8]
-    bl uart_puthex_min
+    ldr d0, [x13, #8]
+    fcvtzs x0, d0
+    bl uart_putdec
     adr x0, msg_Lnl
     bl uart_puts
     add w12, w12, #1
