@@ -54,6 +54,12 @@ SECTIONS
         __bss_end = .;
     }
 
+    /* TTF rasterizer scratch arenas (fb_ttf.S): mirror of linker.ld —
+       after .bss so ~1.2 MB cannot push .bss out of ADR range. */
+    .ttfscratch (NOLOAD) : {
+        *(.ttfscratch)
+    }
+
     .fontdata : AT(__bss_start) {
         __fontdata_start = .;
         *(.fontdata)
