@@ -170,16 +170,36 @@ fb_rect:
     mul x14, x1, x13
     add x10, x10, x14
     add x10, x10, x0, lsl #2         // x10 = top-left pixel ptr
-    lsl x14, x2, #2                  // row byte span (not used if walking x15)
 
+    // #160: fill 16 px/iter (4x stp pairs of the duplicated colour,
+    // 4px per stp) + 4px pair loop + scalar tail; was 1 px/iter.
+    mov w16, w4
+    orr x16, x16, x16, lsl #32       // x16 = {color, color} (2 px per store)
 rect_row:
-    mov x15, #0
-rect_col:
-    cmp x15, x2
-    b.hs rect_next_row
-    str w4, [x10, x15, lsl #2]
-    add x15, x15, #1
-    b rect_col
+    mov x15, xzr                     // col
+    mov x9, x10                      // row cursor
+rect_quad:                           // 16 px/iter (4x stp of 4px each)
+    sub x14, x2, x15                 // remaining px in row
+    cmp x14, #16
+    b.lo rect_pair
+    stp x16, x16, [x9], #16
+    stp x16, x16, [x9], #16
+    stp x16, x16, [x9], #16
+    stp x16, x16, [x9], #16
+    add x15, x15, #16
+    b rect_quad
+rect_pair:                           // 4 px/iter
+    sub x14, x2, x15
+    cmp x14, #4
+    b.lo rect_tail
+    stp x16, x16, [x9], #16
+    add x15, x15, #4
+    b rect_pair
+rect_tail:                           // 0..3 px scalar tail (x14 = remaining)
+    cbz x14, rect_next_row
+    str w4, [x9], #4
+    sub x14, x14, #1
+    b rect_tail
 rect_next_row:
     add x10, x10, x13
     subs x3, x3, #1
