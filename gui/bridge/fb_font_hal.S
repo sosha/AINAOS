@@ -39,6 +39,8 @@ ttf_put_glyph:
     mov x20, x1                      // baseline y
     mov w21, w3                      // fg
     mov w22, w4                      // bg
+    mov w0, w2                       // codepoint (fb_ttf_render arg0)
+    mov w1, w5                       // pixel size em px (arg1)
     adrp x2, ttf_img
     add x2, x2, :lo12:ttf_img
     mov x3, #(256 * 256)

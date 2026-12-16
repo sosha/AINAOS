@@ -2682,7 +2682,7 @@ ttf_blit_alpha:
     ldr w28, [x9]                    // fb_h
     adrp x9, g_fb_stride
     add x9, x9, :lo12:g_fb_stride
-    ldr x9, [x9]
+    ldr w9, [x9]                     // 32-bit global! x-load would merge g_fb_ovl_en (next word) into stride high half
     str x9, [sp, #8]                 // stride saved on stack
     mov w9, wzr                      // dy
 tba_row:

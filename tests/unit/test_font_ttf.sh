@@ -78,6 +78,8 @@ expect "fonttest cp=65 px=48 glyph=34 advm=30960 w=32 h=35 b=0 top=34 crc=2A9BBA
     "'A'@48 metrics + alpha CRC match libschrift reference"
 expect "fonttest cp=56 px=176 glyph=25 advm=94875 w=82 h=129 b=7 top=126 crc=4ECF62CE bad=0" \
     "'8'@176 metrics + alpha CRC match libschrift reference"
+expect "fonttest cp=50 px=117 glyph=19 advm=63070 w=52 h=85 b=6 top=84 crc=1B5564EB bad=0" \
+    "'2'@117 metrics + alpha CRC match libschrift reference"
 expect "fonttest: PASS" "fonttest probe passed"
 
 exec 3>&- 2>/dev/null || true

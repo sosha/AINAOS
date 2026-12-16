@@ -2187,6 +2187,10 @@ do_fonttest:
     mov w1, #176
     bl ft_one
     cbnz x0, fonttest_fail
+    mov w0, #'2'
+    mov w1, #117
+    bl ft_one
+    cbnz x0, fonttest_fail
     adr x0, msg_fonttest_pass
     bl uart_puts
     b exec_done
