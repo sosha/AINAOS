@@ -908,6 +908,12 @@ shell_execute:
     bl str_eq
     cbnz w0, do_fonttest
 
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_utf8test
+    bl str_eq
+    cbnz w0, do_utf8test
+
 #if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
@@ -2479,6 +2485,95 @@ mt_pop:
     b exec_done
 #endif
 
+// utf8test — UTF-8 decoder + draw probe (#154): decode table
+// (valid/invalid/overlong/truncated) then draw "é" via the UTF-8
+// text path and read back a known solid core pixel (fb must be set
+// by a prior `ui <addr>`). Prints PASS or FAIL detail.
+.type do_utf8test, @function
+do_utf8test:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    adrp x19, utf8test_table
+    add x19, x19, :lo12:utf8test_table
+    mov w20, wzr                     // case idx
+ut_case:
+    cmp w20, #8
+    b.hs ut_draw
+    ldr x21, [x19, #0]               // str ptr
+    ldr w22, [x19, #8]               // expected cp
+    ldr w23, [x19, #12]              // expected advance
+    add x19, x19, #16
+    add w20, w20, #1
+    mov x0, x21
+    bl ttf_utf8_decode
+    mov w25, w1                      // got cp (w1; w0 holds next-ptr low)
+    mov x24, x0
+    sub x24, x24, x21                // got advance
+    cmp w25, w22
+    b.ne ut_fail
+    cmp x24, x23
+    b.ne ut_fail
+    b ut_case
+ut_draw:
+    mov x0, #100
+    mov x1, #100
+    adrp x2, utf8_str_e9
+    add x2, x2, :lo12:utf8_str_e9
+    mov w3, #0xFFFF
+    movk w3, #0xFFFF, lsl #16        // fg white
+    mov w4, #48                      // size px (em 44)
+    bl fb_draw_text_aa
+    adrp x9, g_fb_base
+    add x9, x9, :lo12:g_fb_base
+    ldr x9, [x9]
+    cbz x9, ut_fail_draw
+    adrp x10, g_fb_stride
+    add x10, x10, :lo12:g_fb_stride
+    ldr w10, [x10]                   // 32-bit stride global
+    mov x11, #123
+    mul x11, x11, x10
+    add x11, x11, x9
+    mov x12, #104
+    add x11, x11, x12, lsl #2        // &fb[123][104] (é core, see test)
+    ldr w11, [x11]
+    mov w12, #0xFFFF
+    movk w12, #0xFFFF, lsl #16
+    cmp w11, w12
+    b.ne ut_fail_draw
+    adr x0, msg_ut_pass
+    bl uart_puts
+    b ut_pop
+ut_fail:
+    adr x0, msg_ut_fail
+    bl uart_puts
+    sub w0, w20, #1
+    bl uart_putdec
+    adr x0, msg_ut_len               // " cp="
+    bl uart_puts
+    mov x0, x25
+    bl uart_putdec
+    adr x0, msg_ut_adv
+    bl uart_puts
+    mov x0, x24
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b ut_pop
+ut_fail_draw:
+    adr x0, msg_ut_faildraw
+    bl uart_puts
+ut_pop:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    b exec_done
+
 // clock_check_alarm() — #49 alarm check, called at every
 // shell_execute entry. Fires "ALARM HH:MM" once when the local
 // time crosses the armed alarm (midnight-wrap aware). Preserves
@@ -3844,6 +3939,7 @@ cmd_usbtest:  .asciz "usbtest"
 cmd_ledtest:  .asciz "ledtest"
 cmd_captest:  .asciz "captest"
 cmd_fonttest: .asciz "fonttest"
+cmd_utf8test: .asciz "utf8test"
 #if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
 cmd_memcpytest: .asciz "memcpytest"
 #endif
@@ -3929,6 +4025,37 @@ msg_fonttest_fail: .asciz "fonttest: FAIL\r\n"
 msg_ft_cp:    .asciz "fonttest cp="
 msg_ft_bad:   .asciz " bad="
 msg_ft_kern:  .asciz "kern AV@48="
+msg_ut_pass:  .asciz "utf8test: PASS\r\n"
+msg_ut_fail:  .asciz "utf8test: FAIL case="
+msg_ut_faildraw: .asciz "utf8test: FAIL draw\r\n"
+msg_ut_len:   .asciz " cp="
+msg_ut_adv:   .asciz " adv="
+utf8_str_a:    .byte 0x41, 0
+utf8_str_e9:   .byte 0xC3, 0xA9, 0
+utf8_str_e8:   .byte 0xC3, 0xA8, 0
+utf8_str_euro: .byte 0xE2, 0x82, 0xAC, 0
+utf8_str_emoji:.byte 0xF0, 0x9F, 0x98, 0x80, 0
+utf8_str_stray:.byte 0x80, 0
+utf8_str_trunc:.byte 0xC3, 0
+utf8_str_over: .byte 0xC0, 0xAF, 0
+.balign 8
+utf8test_table:                      // {ptr, exp_cp, exp_adv} x8 (#154)
+    .quad utf8_str_a
+    .word 65, 1
+    .quad utf8_str_e9
+    .word 233, 2
+    .quad utf8_str_e8
+    .word 232, 2
+    .quad utf8_str_euro
+    .word 32, 3
+    .quad utf8_str_emoji
+    .word 32, 4
+    .quad utf8_str_stray
+    .word 32, 1
+    .quad utf8_str_trunc
+    .word 32, 1
+    .quad utf8_str_over
+    .word 32, 1
 msg_ft_px:    .asciz " px="
 msg_ft_glyph: .asciz " glyph="
 msg_ft_advm:  .asciz " advm="

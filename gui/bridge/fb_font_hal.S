@@ -83,18 +83,94 @@ tpg_ret:
     ldp x29, x30, [sp], #16
     ret
 
-// ttf_clamp_cp(w0 = byte) -> w0 = clamped codepoint (0x20..0x7e, else space)
-// Leaf; clobbers w9.
+// ttf_clamp_cp(w0 = codepoint) -> w0 = cp if 0x20..0xFF (except 0x7F), else space
+// Leaf; clobbers flags only. (Subset font covers U+0020..U+00FF, #154.)
 .type ttf_clamp_cp, @function
 ttf_clamp_cp:
-    and w0, w0, #0x7f
     cmp w0, #0x20
     b.lo 1f
-    cmp w0, #0x7e
-    b.ls 2f
+    cmp w0, #0xFF
+    b.hi 1f
+    cmp w0, #0x7F
+    b.eq 1f
+    ret
 1:
     mov w0, #0x20
-2:
+    ret
+
+// ttf_utf8_decode(x0 = ptr) -> w1 = codepoint, x0 = next ptr (#154)
+// (cp in w1, not w0: w0 would zero-extend over the x0 pointer!)
+// Decodes one UTF-8 sequence (ASCII fast path). Valid 2-byte seqs
+// (C2..DF + continuation) yield their codepoint; 3/4-byte seqs are
+// consumed whole (valid continuations) but yield the space fallback
+// (outside the subset font); stray continuations, overlong leads
+// (C0/C1), invalid leads (F5..FF) and truncated sequences yield
+// space after consuming the lead byte only. Final cp is clamped
+// like ttf_clamp_cp (<0x20, ==0x7F, >0xFF -> space). Caller must
+// guarantee a NUL-terminated string (peek for NUL before calling).
+// Leaf; clobbers x9-x12.
+.global ttf_utf8_decode
+.type ttf_utf8_decode, @function
+ttf_utf8_decode:
+    ldrb w9, [x0]                    // b0
+    cmp w9, #0x80
+    b.lo u8_one                      // ASCII (incl. NUL/control)
+    cmp w9, #0xC2
+    b.lo u8_bad                      // 80..BF stray continuation, C0/C1 overlong
+    cmp w9, #0xE0
+    b.lo u8_two                      // C2..DF: 2-byte
+    cmp w9, #0xF0
+    b.lo u8_skip                     // E0..EF: 3-byte (fallback cp)
+    cmp w9, #0xF5
+    b.hs u8_bad                      // F5..FF invalid lead
+    // F0..F4: 4-byte (fallback cp)
+u8_skip:
+    mov w12, #2                      // expected continuations (3 for 4-byte)
+    cmp w9, #0xF0
+    b.lo u8_sk_loop
+    mov w12, #3
+u8_sk_loop:
+    add x0, x0, #1                   // consume lead / continuation
+    cbz w12, u8_fallback
+    ldrb w10, [x0]
+    cmp w10, #0x80
+    b.lo u8_fallback                 // truncated: stop consuming
+    cmp w10, #0xC0
+    b.hs u8_fallback                 // not a continuation: stop
+    sub w12, w12, #1
+    b u8_sk_loop
+u8_two:
+    ldrb w10, [x0, #1]               // b1 (NUL-safe: strings are terminated)
+    cmp w10, #0x80
+    b.lo u8_bad
+    cmp w10, #0xC0
+    b.hs u8_bad
+    and w11, w9, #0x1F
+    and w10, w10, #0x3F
+    lsl w11, w11, #6
+    orr w10, w11, w10                // cp = ((b0&1F)<<6)|(b1&3F)
+    add x0, x0, #2
+    b u8_clamp
+u8_one:
+    mov w10, w9
+    add x0, x0, #1
+    b u8_clamp
+u8_bad:
+    add x0, x0, #1                   // consume lead byte only
+u8_fallback:
+    mov w1, #0x20
+    ret
+u8_clamp:
+    cmp w10, #0x20
+    b.lo u8_fb2
+    cmp w10, #0xFF
+    b.hi u8_fb2
+    cmp w10, #0x7F
+    b.eq u8_fb2
+    mov w1, w10
+    ret
+u8_fb2:
+    mov w1, #0x20
     ret
 
 // ttf_em_px(w0 = dstcell) -> w0 = em px = max(dstcell*44/48, 6). Leaf.
@@ -201,11 +277,12 @@ fb_draw_text:
     mov w26, wzr                     // prev glyph
     scvtf d8, x28                    // pen double = (double)entry x
 fdt_loop:
-    ldrb w9, [x19], #1
+    ldrb w9, [x19]                   // end-of-string peek (decoder consumes)
     cbz w9, fdt_done
-    mov w0, w9
-    bl ttf_clamp_cp
-    mov w27, w0                      // cp
+    mov x0, x19
+    bl ttf_utf8_decode               // w1 = cp, x0 = next ptr (#154)
+    mov x19, x0
+    mov w27, w1                      // cp
     mov w0, w27
     bl fb_ttf_lookup
     cmp x0, #0
@@ -333,11 +410,12 @@ fb_draw_text_aa:
     mov w26, wzr
     scvtf d8, x28
 fdaa_loop:
-    ldrb w9, [x19], #1
+    ldrb w9, [x19]                   // end-of-string peek (decoder consumes)
     cbz w9, fdaa_done
-    mov w0, w9
-    bl ttf_clamp_cp
-    mov w27, w0
+    mov x0, x19
+    bl ttf_utf8_decode               // w1 = cp, x0 = next ptr (#154)
+    mov x19, x0
+    mov w27, w1
     mov w0, w27
     bl fb_ttf_lookup
     cmp x0, #0
