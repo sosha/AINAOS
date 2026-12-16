@@ -47,6 +47,11 @@ tf_100:      .double 100.0
 .global tf_1000
 tf_1000:     .double 1000.0
 msg_Lmagic:  .asciz "Lmagic "
+msg_Ls1:     .asciz "Ls1 "
+msg_Lu16:    .asciz "Lu16 "
+msg_Ls2:     .asciz "Ls2 "
+msg_Li16:    .asciz "Li16 "
+msg_Li16call: .asciz "Li16call "
 msg_Lenter:  .asciz "Lenter "
 msg_Lheadtab: .asciz "Lheadtab "
 msg_Lhead:   .asciz "Lhead "
@@ -297,21 +302,46 @@ ttld_magic_ok:
     mov w1, #2
     bl ttf_safe
     cbz w0, ttld_fail
+    adrp x0, msg_Ls1
+    add x0, x0, :lo12:msg_Ls1
+    stp x29, x30, [sp, #-16]!
+    bl uart_puts
+    ldp x29, x30, [sp], #16
     add w0, w21, #18
     bl ttf_u16
     adrp x9, g_ttf_upem
     add x9, x9, :lo12:g_ttf_upem
     str w0, [x9]
     cbz w0, ttld_fail
+    adrp x0, msg_Lu16
+    add x0, x0, :lo12:msg_Lu16
+    stp x29, x30, [sp, #-16]!
+    bl uart_puts
+    ldp x29, x30, [sp], #16
     add w0, w21, #50
     mov w1, #2
     bl ttf_safe
     cbz w0, ttld_fail
+    adrp x0, msg_Ls2
+    add x0, x0, :lo12:msg_Ls2
+    stp x29, x30, [sp, #-16]!
+    bl uart_puts
+    ldp x29, x30, [sp], #16
+    adrp x0, msg_Li16call
+    add x0, x0, :lo12:msg_Li16call
+    stp x29, x30, [sp, #-16]!
+    bl uart_puts
+    ldp x29, x30, [sp], #16
     add w0, w21, #50
     bl ttf_i16
     adrp x9, g_ttf_locafmt
     add x9, x9, :lo12:g_ttf_locafmt
     str w0, [x9]
+    adrp x0, msg_Li16
+    add x0, x0, :lo12:msg_Li16
+    stp x29, x30, [sp, #-16]!
+    bl uart_puts
+    ldp x29, x30, [sp], #16
     adrp x0, msg_Lhead
     add x0, x0, :lo12:msg_Lhead
     bl uart_puts
