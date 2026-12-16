@@ -1,6 +1,6 @@
 # LK Disassembly Notes — Issue #7
 
-Source: `reference/firmware/lk.bin` from `STUFF/ROMS/Gionee_E8_0301_T5391.zip`
+Source: `reference/firmware/lk.bin` from `STUFF/ROMS/Gionee_E8_0301_T5807.zip` (sha256 `acce7dee…faa0d`, see `boot-chain-hashes.txt`)
 Extraction tool: `tools/extract_rom.py` — see `docs/hardware/boot-chain-hashes.txt`
 
 Confidence levels:
@@ -70,6 +70,16 @@ Confidence levels:
 - `fastboot_init()` — direct.
 
 ---
+
+## r2ghidra disassembly (2026-12-16) — first direct findings
+
+Tool: radare2 6.2.7 + r2ghidra (SLEIGH 6.1.4), raw ARM32 load (`r2 -a arm -b 32 reference/firmware/lk.bin`). **Correction to the source line above: `lk.bin` is 32-bit ARM (AArch32/Thumb-2), not AArch64** — 0x200 is an ARM32 branch vector table (`ea000007`, `ea0084d6`…), 0x400+ is Thumb-2 (`f7xx`/`f8xx` halfwords).
+
+- **Self-relocation stage at file offset 0x224**: decompiled function copies itself from `0x200` to literals `0x41E00000` (dest, `:274`) with end `0x41E42118` (`:278`), then writes `0x41E00020` (`:270`) — i.e. **an early LK stage runs/relocates at RAM `0x41E00000`, ~30 MB above the kernel load addr**. Sizes: end−dest = 0x42118 (≈266 KB) vs file 271128 B — the whole binary. This is a *direct* observation of an LK working window at `0x41E00000..0x41E42118`; it does **not** change the payload contract (LK still hands off at `0x40080000`), but it is a RAM region AINAOS must not clobber before LK finishes (or must treat as scratch *after* handoff).
+- **SVC/CP15 init at 0x224-0x270**: `mrc/mcr p15,0,rX,c1,c0,0` (SCTLR: clear `0xb000|5`, set bit1 = disable alignment/high-vecs, enable A bit), then the copy loop. Consistent with first-stage LK entry code.
+- Vector table at file offset 0x200: 8 ARM32 branches to `0x224` and `0x21564..0x215d4` (exception handlers at the tail of the image).
+
+Open-item progress (see list below): the "blocked without AArch64 disassembler" note is now moot — r2+ r2ghidra handles it.
 
 ## Open Items Requiring Disassembly (blocked without AArch64 disassembler on x86 host)
 
