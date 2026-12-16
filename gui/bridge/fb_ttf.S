@@ -53,6 +53,19 @@ msg_Lmem:    .asciz "Lmem="
 msg_Ltabarg: .asciz "Ltabarg="
 msg_Lsrch:   .asciz "Lsrch="
 msg_Lmid:    .asciz "Lmid="
+msg_Ldl:     .asciz "Ldl="
+msg_Loob:    .asciz "Loob px/py/ox/oy/gx/gy/ns/step="
+msg_Ldec:    .asciz "Ldec="
+msg_Lbadline: .asciz "Lbadline="
+msg_Loff:    .asciz "Loff="
+msg_Lnp:     .asciz "Lnp="
+msg_Lfl:     .asciz "Lfl "
+msg_Lpts:    .asciz "Lpts "
+msg_Ldc:     .asciz "Ldc "
+msg_Lso:     .asciz "Lso "
+msg_Lsafe:   .asciz "Lsafe "
+msg_Lnc:     .asciz "Lnc="
+msg_Lnl:     .asciz "\r\n"
 msg_Lsp:     .asciz " "
 msg_Lcmap:   .asciz "Lcmap "
 
@@ -1382,6 +1395,16 @@ ttf_simple_outline:
     mov x28, sp                      // endPts base
     mov w19, w0                      // offset
     mov w20, w1                      // numContours
+    adr x0, msg_Lso
+    bl uart_puts
+    mov x0, x19
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    mov x0, x20
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
     cmp w20, #256
     b.hi so_err
     cbz w20, so_err
@@ -1390,6 +1413,8 @@ ttf_simple_outline:
     add w1, w1, #2
     bl ttf_safe
     cbz w0, so_err
+    adr x0, msg_Lsafe
+    bl uart_puts
     mov w0, w19
     mov x10, x20
     sub x10, x10, #1
@@ -1405,6 +1430,12 @@ ttf_simple_outline:
     add w9, w22, w21
     cmp w9, #TTF_MAX_POINTS
     b.hi so_err
+    adr x0, msg_Lnp
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
     mov w24, wzr                     // i
 so_load_end:
     cmp w24, w20
@@ -1443,6 +1474,8 @@ so_decoded:
     cmn x0, #1
     b.eq so_err
     mov w19, w1                      // new offset
+    adr x0, msg_Lfl
+    bl uart_puts
     adrp x3, ttf_points
     add x3, x3, :lo12:ttf_points
     mov x10, x22
@@ -1455,6 +1488,8 @@ so_decoded:
     bl ttf_simple_points
     cmn x0, #1
     b.eq so_err
+    adr x0, msg_Lpts
+    bl uart_puts
     adrp x9, ttf_num_points
     add x9, x9, :lo12:ttf_num_points
     add w9, w22, w21
@@ -1474,6 +1509,8 @@ so_contours:
     bl ttf_decode_contour
     cmn x0, #1
     b.eq so_err
+    adr x0, msg_Ldc
+    bl uart_puts
     ldrh w23, [x28, x24, lsl #1]
     add w23, w23, #1                 // beg = endPts[i]+1
     add w24, w24, #1
@@ -1721,13 +1758,20 @@ ttf_decode_outline:
     cbz w0, do_err
     mov w0, w19
     bl ttf_i16
-    cmp w0, #0
+    mov w21, w0
+    adr x0, msg_Lnc
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    cmp w21, #0
     b.gt do_simple
     b.lt do_compound
     mov x0, xzr
     b do_ret
 do_simple:
-    mov w1, w0                       // numContours
+    mov w1, w21                      // numContours
     add w0, w19, #10
     bl ttf_simple_outline
     b do_ret
@@ -1980,9 +2024,11 @@ ttf_draw_line:
     stp x21, x22, [sp, #-16]!
     stp x23, x24, [sp, #-16]!
     stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
     adrp x19, ttf_cells
     add x19, x19, :lo12:ttf_cells
     mov x20, x2                      // width (zero-extended w2)
+    mov w27, w3                      // height
     adrp x9, ttf_points
     add x9, x9, :lo12:ttf_points
     mov x10, x0
@@ -2103,6 +2149,46 @@ dl_pyneg:
     sub w9, w10, w9
     sub w9, w9, #1
     add w25, w25, w9
+    cmp w25, #1000
+    b.ls dl_go
+    adr x0, msg_Ldl
+    bl uart_puts
+    fmov d0, d8
+    adrp x9, tf_1000
+    ldr d1, [x9, :lo12:tf_1000]
+    fmul d0, d0, d1
+    fcvtzs x0, d0
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    fmov d0, d9
+    adrp x9, tf_1000
+    ldr d1, [x9, :lo12:tf_1000]
+    fmul d0, d0, d1
+    fcvtzs x0, d0
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    fmov d0, d10
+    adrp x9, tf_1000
+    ldr d1, [x9, :lo12:tf_1000]
+    fmul d0, d0, d1
+    fcvtzs x0, d0
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    fmov d0, d11
+    adrp x9, tf_1000
+    ldr d1, [x9, :lo12:tf_1000]
+    fmul d0, d0, d1
+    fcvtzs x0, d0
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    mov x0, x25
+    bl uart_putdec
+    adr x0, msg_Lnl
+    bl uart_puts
 dl_go:
     fcmp d4, d5
     fcsel d13, d4, d5, le            // nextDistance = min(ncx, ncy); d13 free now
@@ -2114,6 +2200,10 @@ dl_go:
 dl_loop:
     cmp w26, w25
     b.hs dl_tail
+    cmp w21, w20
+    b.hs dl_oob
+    cmp w22, w27
+    b.hs dl_oob
     fadd d0, d12, d13                // prev+next
     fmul d0, d0, d14
     fadd d0, d8, d0                  // xAverage
@@ -2173,7 +2263,60 @@ dl_tail:
     ldr d2, [x10, #0]
     fadd d2, d2, d3
     str d2, [x10, #0]
+dl_oob:
+    adr x0, msg_Loob
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    mov x0, x22
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    fmov d0, d8
+    adrp x9, tf_1000
+    ldr d1, [x9, :lo12:tf_1000]
+    fmul d0, d0, d1
+    fcvtzs x0, d0
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    fmov d0, d9
+    adrp x9, tf_1000
+    ldr d1, [x9, :lo12:tf_1000]
+    fmul d0, d0, d1
+    fcvtzs x0, d0
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    fmov d0, d10
+    adrp x9, tf_1000
+    ldr d1, [x9, :lo12:tf_1000]
+    fmul d0, d0, d1
+    fcvtzs x0, d0
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    fmov d0, d11
+    adrp x9, tf_1000
+    ldr d1, [x9, :lo12:tf_1000]
+    fmul d0, d0, d1
+    fcvtzs x0, d0
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    mov x0, x25
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    mov x0, x26
+    bl uart_putdec
+    adr x0, msg_Lnl
+    bl uart_puts
+    b dl_ret
 dl_ret:
+    ldp x27, x28, [sp], #16
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
@@ -2187,7 +2330,9 @@ ttf_draw_lines:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
+    stp x21, xzr, [sp, #-16]!
     mov w20, w0
+    mov w21, w1
     mov w19, wzr
 dls_loop:
     adrp x9, ttf_num_lines
@@ -2202,13 +2347,45 @@ dls_loop:
     add x10, x10, x11
     ldrh w0, [x10, #0]
     ldrh w1, [x10, #2]
+    adrp x9, ttf_num_points
+    add x9, x9, :lo12:ttf_num_points
+    ldr w9, [x9]
+    cmp w0, w9
+    b.hs dls_bad
+    cmp w1, w9
+    b.hs dls_bad
     mov w2, w20
+    mov w3, w21
     stp x19, x20, [sp, #-16]!
+    stp x21, xzr, [sp, #-16]!
     bl ttf_draw_line
+    ldp x21, xzr, [sp], #16
     ldp x19, x20, [sp], #16
     add w19, w19, #1
     b dls_loop
+dls_bad:
+    str w0, [sp, #-16]!
+    str w1, [sp, #-16]!
+    str w9, [sp, #-16]!
+    adr x0, msg_Lbadline
+    bl uart_puts
+    ldr x0, [sp, #16]
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    ldr x0, [sp, #8]
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    ldr x0, [sp, #0]
+    bl uart_putdec
+    adr x0, msg_Lnl
+    bl uart_puts
+    add sp, sp, #24
+    add w19, w19, #1
+    b dls_loop
 dl_done:
+    ldp x21, xzr, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
@@ -2304,6 +2481,7 @@ ro_cleared:
     cmn x0, #1
     b.eq ro_err
     mov w0, w21
+    mov w1, w22
     bl ttf_draw_lines
     mov x0, x20
     mov w1, w21
@@ -2410,6 +2588,12 @@ fb_ttf_render:
     b.eq fr_err
     cbz x0, fr_empty
     mov x27, x0                      // outline offset
+    adr x0, msg_Loff
+    bl uart_puts
+    mov x0, x27
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
     ldr d0, [x28, #0]
     ldr d1, [x28, #8]
     mov w0, w27
@@ -2464,6 +2648,20 @@ fb_ttf_render:
     bl ttf_decode_outline
     cmn x0, #1
     b.eq fr_err
+    adr x0, msg_Ldec
+    bl uart_puts
+    adrp x9, ttf_num_points
+    add x9, x9, :lo12:ttf_num_points
+    ldr w0, [x9]
+    bl uart_putdec
+    adr x0, msg_Lsp
+    bl uart_puts
+    adrp x9, ttf_num_curves
+    add x9, x9, :lo12:ttf_num_curves
+    ldr w0, [x9]
+    bl uart_putdec
+    adr x0, msg_Lnl
+    bl uart_puts
     // trf: [sx, 0, 0, -sx, -bbox0, bbox3] (downward Y, offsets 0)
     ldr d0, [x28, #0]
     str d0, [x28, #32]

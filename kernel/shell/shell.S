@@ -2244,6 +2244,20 @@ ft_one:
     bl uart_putdec
     adr x0, msg_crlf
     bl uart_puts
+    adr x0, msg_ft_cmapoff
+    bl uart_puts
+    adrp x9, g_ttf_tab_cmap
+    add x9, x9, :lo12:g_ttf_tab_cmap
+    ldr w0, [x9]
+    bl uart_putdec
+    adr x0, msg_ft_sp
+    bl uart_puts
+    adrp x9, g_ttf_mem
+    add x9, x9, :lo12:g_ttf_mem
+    ldr x0, [x9]
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
     adr x0, msg_ft_glyftab
     bl uart_puts
     movz w0, #0x6c67
@@ -2299,25 +2313,25 @@ ft_rd_ok:
     bl uart_puts
     adrp x9, g_ttf_w
     add x9, x9, :lo12:g_ttf_w
-    ldr x0, [x9]
+    ldr w0, [x9]
     bl uart_putdec
     adr x0, msg_ft_h
     bl uart_puts
     adrp x9, g_ttf_h
     add x9, x9, :lo12:g_ttf_h
-    ldr x0, [x9]
+    ldr w0, [x9]
     bl uart_putdec
     adr x0, msg_ft_b
     bl uart_puts
     adrp x9, g_ttf_bearing
     add x9, x9, :lo12:g_ttf_bearing
-    ldr x0, [x9]
+    ldr w0, [x9]
     bl uart_putdec
     adr x0, msg_ft_top
     bl uart_puts
     adrp x9, g_ttf_top
     add x9, x9, :lo12:g_ttf_top
-    ldr x0, [x9]
+    ldr w0, [x9]
     bl uart_putdec
     adr x0, msg_ft_crc
     bl uart_puts
@@ -3795,6 +3809,7 @@ msg_fonttest_fail: .asciz "fonttest: FAIL\r\n"
 msg_ft_cp:    .asciz "fonttest cp="
 msg_ft_loadrc: .asciz "fonttest loadrc="
 msg_ft_tabs:  .asciz " glyf/loca/hmtx="
+msg_ft_cmapoff: .asciz " cmapoff/mem="
 msg_ft_glyftab: .asciz " glyftab="
 msg_ft_sp:    .asciz " "
 msg_ft_px:    .asciz " px="
