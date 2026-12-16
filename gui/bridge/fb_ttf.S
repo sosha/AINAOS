@@ -46,21 +46,8 @@ tf_255:      .double 255.0
 tf_100:      .double 100.0
 .global tf_1000
 tf_1000:     .double 1000.0
-msg_Lmagic:  .asciz "Lmagic "
-msg_Ls1:     .asciz "Ls1 "
-msg_Lu16:    .asciz "Lu16 "
-msg_Ls2:     .asciz "Ls2 "
-msg_Li16:    .asciz "Li16 "
-msg_Li16call: .asciz "Li16call "
-msg_Lenter:  .asciz "Lenter "
-msg_Lheadtab: .asciz "Lheadtab "
-msg_Lhead:   .asciz "Lhead "
 msg_Lhhea:   .asciz "Lhhea "
 msg_Lcmap:   .asciz "Lcmap "
-msg_Lglyf:   .asciz "Lglyf "
-msg_Lloca:   .asciz "Lloca "
-msg_Lhmtx:   .asciz "Lhmtx "
-msg_Lkern:   .asciz "Lkern "
 
 .section .bss
 .balign 8
@@ -71,10 +58,15 @@ g_ttf_size:      .skip 4            // font size (bytes)
 g_ttf_upem:      .skip 4            // unitsPerEm
 g_ttf_locafmt:   .skip 4            // 0 = short loca, else long
 g_ttf_numhmtx:   .skip 4            // numberOfHMetrics
+.global g_ttf_tab_cmap
 g_ttf_tab_cmap:  .skip 4
+.global g_ttf_tab_glyf
 g_ttf_tab_glyf:  .skip 4
+.global g_ttf_tab_loca
 g_ttf_tab_loca:  .skip 4
+.global g_ttf_tab_hmtx
 g_ttf_tab_hmtx:  .skip 4
+.global g_ttf_tab_kern
 g_ttf_tab_kern:  .skip 4            // 0xFFFFFFFF when absent
 // outline scratch (fixed arenas; counts double as capacities)
 ttf_num_points:  .skip 4
@@ -156,8 +148,10 @@ ttf_u16:
 // ttf_i16(w0 = off) -> x0 = sign-extended i16
 .type ttf_i16, @function
 ttf_i16:
+    str x30, [sp, #-16]!
     bl ttf_u16
     sxth x0, w0
+    ldr x30, [sp], #16
     ret
 
 // ttf_u32(w0 = off) -> w0 = big-endian u32
@@ -184,6 +178,7 @@ ttf_u32:
 
 // ttf_table(w0 = tag word as loaded LE from file bytes) -> x0 = offset / -1
 // Linear directory scan (schrift uses bsearch; directory is small).
+.global ttf_table
 .type ttf_table, @function
 ttf_table:
     stp x29, x30, [sp, #-16]!
@@ -252,9 +247,6 @@ fb_ttf_load:
     stp x21, x22, [sp, #-16]!
     mov x19, x0                     // mem
     mov x20, x1                     // size
-    adrp x0, msg_Lenter
-    add x0, x0, :lo12:msg_Lenter
-    bl uart_puts
     cbz x19, ttld_fail
     cmp x20, #12
     b.lo ttld_fail
@@ -272,8 +264,6 @@ fb_ttf_load:
     mov w0, wzr
     bl ttf_u32
     mov w21, w0
-    mov x0, x21
-    bl uart_puthex_min
     mov w9, #0x7565
     movk w9, #0x7472, lsl #16       // 'true' BE value 0x74727565
     cmp w21, w9
@@ -282,19 +272,11 @@ fb_ttf_load:
     b.eq ttld_magic_ok
     b ttld_fail
 ttld_magic_ok:
-    adrp x0, msg_Lmagic
-    add x0, x0, :lo12:msg_Lmagic
-    bl uart_puts
     // head: unitsPerEm @+18, indexToLocFormat(i16) @+50
     movz w0, #0x6568
     movk w0, #0x6461, lsl #16       // 'head' as LE-loaded word 0x64616568
     bl ttf_table
     mov x21, x0
-    adrp x0, msg_Lheadtab
-    add x0, x0, :lo12:msg_Lheadtab
-    stp x29, x30, [sp, #-16]!
-    bl uart_puts
-    ldp x29, x30, [sp], #16
     cmn x21, #1
     b.eq ttld_fail
     mov x21, x21
@@ -302,49 +284,21 @@ ttld_magic_ok:
     mov w1, #2
     bl ttf_safe
     cbz w0, ttld_fail
-    adrp x0, msg_Ls1
-    add x0, x0, :lo12:msg_Ls1
-    stp x29, x30, [sp, #-16]!
-    bl uart_puts
-    ldp x29, x30, [sp], #16
     add w0, w21, #18
     bl ttf_u16
     adrp x9, g_ttf_upem
     add x9, x9, :lo12:g_ttf_upem
     str w0, [x9]
     cbz w0, ttld_fail
-    adrp x0, msg_Lu16
-    add x0, x0, :lo12:msg_Lu16
-    stp x29, x30, [sp, #-16]!
-    bl uart_puts
-    ldp x29, x30, [sp], #16
     add w0, w21, #50
     mov w1, #2
     bl ttf_safe
     cbz w0, ttld_fail
-    adrp x0, msg_Ls2
-    add x0, x0, :lo12:msg_Ls2
-    stp x29, x30, [sp, #-16]!
-    bl uart_puts
-    ldp x29, x30, [sp], #16
-    adrp x0, msg_Li16call
-    add x0, x0, :lo12:msg_Li16call
-    stp x29, x30, [sp, #-16]!
-    bl uart_puts
-    ldp x29, x30, [sp], #16
     add w0, w21, #50
     bl ttf_i16
     adrp x9, g_ttf_locafmt
     add x9, x9, :lo12:g_ttf_locafmt
     str w0, [x9]
-    adrp x0, msg_Li16
-    add x0, x0, :lo12:msg_Li16
-    stp x29, x30, [sp, #-16]!
-    bl uart_puts
-    ldp x29, x30, [sp], #16
-    adrp x0, msg_Lhead
-    add x0, x0, :lo12:msg_Lhead
-    bl uart_puts
     // hhea: numberOfHMetrics @+34
     movz w0, #0x6868
     movk w0, #0x6165, lsl #16       // 'hhea' 0x61656868
@@ -363,7 +317,9 @@ ttld_magic_ok:
     str w0, [x9]
     adrp x0, msg_Lhhea
     add x0, x0, :lo12:msg_Lhhea
+    stp x29, x30, [sp, #-16]!
     bl uart_puts
+    ldp x29, x30, [sp], #16
     // cache cmap/glyf/loca/hmtx offsets (required), kern (optional)
     movz w0, #0x6d63
     movk w0, #0x7061, lsl #16       // 'cmap'
@@ -375,18 +331,17 @@ ttld_magic_ok:
     str w0, [x9]
     adrp x0, msg_Lcmap
     add x0, x0, :lo12:msg_Lcmap
+    stp x29, x30, [sp, #-16]!
     bl uart_puts
-    movz w0, #0x7967
-    movk w0, #0x666c, lsl #16       // 'glyf' 0x666c7967
+    ldp x29, x30, [sp], #16
+    movz w0, #0x6c67
+    movk w0, #0x6679, lsl #16       // 'glyf' 0x66796c67
     bl ttf_table
     cmn x0, #1
     b.eq ttld_fail
     adrp x9, g_ttf_tab_glyf
     add x9, x9, :lo12:g_ttf_tab_glyf
     str w0, [x9]
-    adrp x0, msg_Lglyf
-    add x0, x0, :lo12:msg_Lglyf
-    bl uart_puts
     movz w0, #0x6f6c
     movk w0, #0x6163, lsl #16       // 'loca' 0x61636f6c
     bl ttf_table
@@ -395,9 +350,6 @@ ttld_magic_ok:
     adrp x9, g_ttf_tab_loca
     add x9, x9, :lo12:g_ttf_tab_loca
     str w0, [x9]
-    adrp x0, msg_Lloca
-    add x0, x0, :lo12:msg_Lloca
-    bl uart_puts
     movz w0, #0x6d68
     movk w0, #0x7874, lsl #16       // 'hmtx' 0x78746d68
     bl ttf_table
@@ -406,18 +358,12 @@ ttld_magic_ok:
     adrp x9, g_ttf_tab_hmtx
     add x9, x9, :lo12:g_ttf_tab_hmtx
     str w0, [x9]
-    adrp x0, msg_Lhmtx
-    add x0, x0, :lo12:msg_Lhmtx
-    bl uart_puts
     movz w0, #0x656b
     movk w0, #0x6e72, lsl #16       // 'kern' 0x6e72656b
     bl ttf_table
     adrp x9, g_ttf_tab_kern
     add x9, x9, :lo12:g_ttf_tab_kern
     str w0, [x9]                    // -1 when absent
-    adrp x0, msg_Lkern
-    add x0, x0, :lo12:msg_Lkern
-    bl uart_puts
     adrp x9, g_ttf_loaded
     add x9, x9, :lo12:g_ttf_loaded
     mov x10, #1

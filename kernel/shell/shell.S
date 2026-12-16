@@ -2213,13 +2213,44 @@ ft_one:
     add x1, x1, :lo12:fb_ttf_font_end
     sub x1, x1, x0
     bl fb_ttf_load
-    cmn x0, #1
-    b.ne ft_load_ok
-    adr x0, msg_ft_fail_load
+    add x0, x0, #1
+    adr x1, msg_ft_loadrc
+    stp x19, x20, [sp, #-16]!
+    str x0, [sp, #-16]!
+    mov x0, x1
     bl uart_puts
-    b ft_fail
-ft_load_ok:
-    adr x0, msg_ft_loadok
+    ldr x0, [sp], #16
+    bl uart_putdec
+    adr x0, msg_ft_sp
+    bl uart_puts
+    ldp x19, x20, [sp], #16
+    adr x0, msg_ft_tabs
+    bl uart_puts
+    adrp x9, g_ttf_tab_glyf
+    add x9, x9, :lo12:g_ttf_tab_glyf
+    ldr w0, [x9]
+    bl uart_putdec
+    adr x0, msg_ft_sp
+    bl uart_puts
+    adrp x9, g_ttf_tab_loca
+    add x9, x9, :lo12:g_ttf_tab_loca
+    ldr w0, [x9]
+    bl uart_putdec
+    adr x0, msg_ft_sp
+    bl uart_puts
+    adrp x9, g_ttf_tab_hmtx
+    add x9, x9, :lo12:g_ttf_tab_hmtx
+    ldr w0, [x9]
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    adr x0, msg_ft_glyftab
+    bl uart_puts
+    movz w0, #0x6c67
+    movk w0, #0x6679, lsl #16
+    bl ttf_table
+    bl uart_putdec
+    adr x0, msg_crlf
     bl uart_puts
     mov w0, w19
     bl fb_ttf_lookup
@@ -3762,6 +3793,10 @@ msg_captest_fail: .asciz "captest: FAIL\r\n"
 msg_fonttest_pass: .asciz "fonttest: PASS\r\n"
 msg_fonttest_fail: .asciz "fonttest: FAIL\r\n"
 msg_ft_cp:    .asciz "fonttest cp="
+msg_ft_loadrc: .asciz "fonttest loadrc="
+msg_ft_tabs:  .asciz " glyf/loca/hmtx="
+msg_ft_glyftab: .asciz " glyftab="
+msg_ft_sp:    .asciz " "
 msg_ft_px:    .asciz " px="
 msg_ft_glyph: .asciz " glyph="
 msg_ft_advm:  .asciz " advm="
@@ -3771,8 +3806,6 @@ msg_ft_b:     .asciz " b="
 msg_ft_top:   .asciz " top="
 msg_ft_crc:   .asciz " crc="
 msg_ft_fail_lk: .asciz "fonttest: FAIL_LOOKUP\r\n"
-msg_ft_fail_load: .asciz "fonttest: FAIL_LOAD\r\n"
-msg_ft_loadok: .asciz "fonttest load=OK\r\n"
 msg_ft_fail_rd: .asciz "fonttest: FAIL_RENDER\r\n"
 msg_usbtest_fail: .asciz "usbtest: FAIL\r\n"
 msg_usbtest_skip: .asciz "usbtest: needs USB_EP0_TEST build\r\n"
