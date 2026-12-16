@@ -93,9 +93,24 @@ Tool: same r2 + r2ghidra setup, raw ARM32 load. Both images are **not ELF** (no 
 Open items for the boot chain (now tractable with r2ghidra):
 1. Confirm whether stock hands off with TEE resident (SMC conduit from EL1) or ATF exits after boot — affects whether AINAOS must reserve `0x07F00000`.
 2. Locate the ATF↔LK jump and the PSCI conduit (`smp.md` already notes "whether LK/ATF leaves a PSCI monitor callable from non-secure EL1 is unknown").
-3. Extract the TEE filesystem boundary — `trustzone.bin` (408 064 B, `ff62cdde…`) wraps these pad images; its container format is still unexamined.
+3. ~~Extract the TEE filesystem boundary — `trustzone.bin` container format~~ **SOLVED (2026-12-16, see below).**
 
 ## Open Items Requiring Disassembly (blocked without AArch64 disassembler on x86 host)
+
+### trustzone.bin container — SOLVED (2026-12-16, r2 + python)
+
+`trustzone.bin` (408 064 B, sha256 `ff62cdde…`) is a 2-record MTK container:
+
+| Offset | Record | Payload | Sub-hdr | Image | == scatter file |
+|---|---|---|---|---|---|
+| `0x00000` | `88 16 88 58` hdr, name **`ATF`**, size `0xb600` | `0x200` | `EET KTM ` (0x240 B) | `0x440..0xb800` (0xb3c0 B) | `mt6795_atf_release_pad.img` ✓ byte-identical |
+| `0x0B800` | `88 16 88 58` hdr, name **`TEE`**, size `0x58000` | `0xba00` | `EET KTM ` (0x240 B) | `0xbc40..0x63a00` (0x57dc0 B) | `mt6795_tee_release_pad.img` ✓ byte-identical |
+
+Each record: 0x200-byte `88 16 88 58` MTK record header (same framing as `lk.bin`/`logo.bin`), then a 0x240-byte `EET KTM ` sub-header (fields: `0x240`=hdr size, `0x30010001`=version, `0x1`, image size), then the raw ARM32 image whose first 0x200 bytes are the vector table. **The scatter-file "pad" images are the record payloads with headers stripped** — they carry no extra data. Extraction scripts: `rea-work/trustzone_{split,summary,verify}.py`.
+
+The TEE image is BL32 (secure OS); ATF is BL31 (monitor, per the EL3 disassembly above). `BL33_START_ADDRESS` string (0x7e86) confirms BL31 loads the normal-world payload — the "Kernel is 64Bit" (0x7ebd) / "LK is AArch32" (0x7fd0) strings show BL31 supports both. **Still open: whether TEE stays resident in the AINAOS boot path and which SMC range it claims.**
+
+### Remaining open items
 
 - Exact jump target verification: locate the instruction that branches to `0x40080000`.
 - Exact `fb_base` runtime value (only the format string is known; value is determined at boot).
