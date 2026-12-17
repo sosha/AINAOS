@@ -700,6 +700,17 @@ task_set_tick:
 // at or after the deadline flips it READY, so the overshoot is at most one
 // 100 Hz tick (10 ms). If nothing else is runnable, task_yield falls back to
 // the idle task, which parks in wfi.
+//
+// Early-boot / IRQ-masked guard (2026-12-17 hardware no-boot): before
+// sched_init has created task 0 and unmasked the timer PPI, a sleeper can
+// never be woken — sched_wake only runs from the timer IRQ, and task_yield
+// would park in the idle wfi forever. That hung the 2026-12-17 flash: #165's
+// MMC PIO poll called task_sleep(1) from mmc_init, which runs BEFORE
+// sched_init in start.S, at the very first eMMC data stall. So when the
+// scheduler is not live yet (g_task_count == 0) or IRQs (the timer's) are
+// masked, fall back to the busy udelay(ms*1000) spin: same wall time, no
+// scheduler dependency. This keeps the #165 PIO yield safe in the pre-boot
+// MMC/GPT/expdb phase while still yielding once the scheduler runs.
 // ------------------------------------------------------------
 .global task_sleep
 .type task_sleep, @function
@@ -708,6 +719,16 @@ task_sleep:
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     mov x19, x0                      // ms
+
+    // Fallback when sleeping could never wake: no scheduler (sched_init not
+    // run => g_task_count == 0) or IRQs masked (timer PPI can't fire
+    // sched_wake). Busy-wait the same duration instead of parking.
+    adrp x9, g_task_count
+    add x9, x9, :lo12:g_task_count
+    ldr x9, [x9]
+    cbz x9, task_sleep_spin
+    mrs x10, daif
+    tbnz x10, #7, task_sleep_spin    // I bit set => no timer ticks
 
     // Locate the current TCB in a callee-saved register (x20): the call to
     // timer_uptime_ns below clobbers the caller-saved scratch registers.
@@ -732,6 +753,17 @@ task_sleep:
 
     bl task_yield
 
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+task_sleep_spin:
+    // Pre-scheduler / IRQ-masked fallback: udelay takes microseconds.
+    // Reuses x19 (ms) — no TCB has been touched on this path.
+    mov x0, x19
+    movz x9, #0x3E8                  // 1000 us per ms
+    mul x0, x0, x9
+    bl udelay
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret

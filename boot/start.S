@@ -773,6 +773,17 @@ bl expdb_log_str
     add x1, x1, #8, lsl #12            // task 1 kernel stack (32768)
     bl task_create
 
+    // Early-boot sleep regression (2026-12-17 hardware no-boot): call
+    // task_sleep while IRQs are STILL masked. Without task_sleep's
+    // fallback this parks the only runnable path in the idle wfi (no
+    // timer tick => no sched_wake), the T1/T2 lines never print, and
+    // test_sched part 1 times out. With the udelay fallback it prints
+    // SLPGUARD and boot continues.
+    adr x0, msg_sleepguard
+    bl uart_puts
+    mov x0, #2
+    bl task_sleep
+
     adr x0, task2_entry
     adrp x1, task_stacks
     add x1, x1, :lo12:task_stacks
@@ -787,6 +798,27 @@ bl expdb_log_str
     // Yield to task 1 so tasks 1 and 2 alternate.
     bl task_yield
     b park_main
+#elif defined(SYNC_SELFTEST)
+    // Sync primitive self-test (issue #171): atomic ops, spinlocks, mutex, sem.
+    // Create a dummy task 1 so the scheduler has someone to run while task 0
+    // sleeps in sem_wait. Without it, task_sleep parks the only task and the
+    // timer ISR's sched_wake can't get the CPU back from the idle WFI.
+    adr x0, dummy_task1
+    adrp x1, task_stacks
+    add x1, x1, :lo12:task_stacks
+    add x1, x1, #16, lsl #12
+    bl task_create
+    msr daifclr, #2                      // unmask IRQs (I bit) for the test
+    bl sync_selftest
+    b park_main
+
+// Dummy task 1: just spins and yields so the scheduler never idles.
+dummy_task1:
+1:
+    adr x0, msg_dummy1
+    bl uart_puts
+    bl task_yield
+    b 1b
 #else
     // Default: interactive shell (issue #26). Enable the UART RX interrupt and
     // route it, then run the shell as task 1; task 0 becomes the idle task.
@@ -988,6 +1020,10 @@ g_dtb_addr:
 .zero 8
 
 .section .text
+msg_sleepguard:
+.asciz "SLPGUARD "
+.align 2                           // keep branch targets word-aligned after the string
+
 msg_t1:
 .asciz "T1 "
 
@@ -1007,6 +1043,243 @@ adr x0, msg_t2
 bl uart_puts
 bl task_yield
 b 1b
+
+// --------------------------------------------------------------------------
+// Sync primitive self-test (issue #171): atomic ops, spinlocks, mutex, sem.
+// --------------------------------------------------------------------------
+// Lock-state constants (mirror kernel/sync.S). Defined here before use:
+// gas forward-references to .equ symbols are fragile, so keep these local.
+.equ SPINLOCK_UNLOCKED, 0
+.equ SPINLOCK_LOCKED,   1
+.equ MUTEX_UNLOCKED,    0
+.equ MUTEX_LOCKED,      1
+
+.section .text
+.align 4
+.type sync_selftest, @function
+sync_selftest:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+
+    adr x0, msg_sync
+    bl uart_puts
+
+    // Test 1: atomic_store / atomic_load. Convention: x0 = ptr.
+    adrp x0, g_sync_test_val
+    add x0, x0, :lo12:g_sync_test_val
+    mov x1, #42
+    bl atomic_store                   // atomic_store(ptr, 42)
+    adrp x0, g_sync_test_val
+    add x0, x0, :lo12:g_sync_test_val
+    bl atomic_load                    // atomic_load(ptr) -> x0
+    cmp x0, #42
+    b.ne sync_fail
+    adr x0, msg_sync_ok1
+    bl uart_puts
+
+    // Test 2: atomic_fetch_add(ptr, 1) -> old value.
+    adrp x0, g_sync_test_val
+    add x0, x0, :lo12:g_sync_test_val
+    mov x1, #1
+    bl atomic_fetch_add               // returns old value in x0
+    cmp x0, #42                       // should return 42 (old value)
+    b.ne sync_fail
+    adrp x0, g_sync_test_val
+    add x0, x0, :lo12:g_sync_test_val
+    bl atomic_load                    // atomic_load(ptr)
+    cmp x0, #43                       // should now be 43
+    b.ne sync_fail
+    adr x0, msg_sync_ok2
+    bl uart_puts
+
+    // Test 3: test-and-set spinlock on a fresh lock. x0 = lock ptr.
+    adrp x0, g_sync_spinlock
+    add x0, x0, :lo12:g_sync_spinlock
+    bl spin_lock                      // spin_lock(&g_sync_spinlock)
+    // Check if lock was actually acquired by reading it
+    ldr w1, [x0]
+    cmp w1, #SPINLOCK_LOCKED
+    b.ne sync_fail
+    bl spin_unlock                    // spin_unlock(&g_sync_spinlock)
+    ldr w1, [x0]
+    cbnz w1, sync_fail                // must be unlocked again
+    adr x0, msg_sync_ok3
+    bl uart_puts
+
+    // Test 4: mutex lock/unlock on a fresh (zeroed) mutex. x0 = mutex ptr.
+    adrp x0, g_sync_mutex
+    add x0, x0, :lo12:g_sync_mutex
+    bl mutex_lock
+    ldr w1, [x0]
+    cmp w1, #MUTEX_LOCKED
+    b.ne sync_fail
+    bl mutex_unlock
+    ldr w1, [x0]
+    cbnz w1, sync_fail
+    adr x0, msg_sync_ok4
+    bl uart_puts
+
+    // Test 5: semaphore. init(2) -> wait x2 -> count 0 -> post -> wait succeeds.
+    adr x0, msg_sync_test5
+    bl uart_puts
+    adrp x19, g_sync_sem
+    add x19, x19, :lo12:g_sync_sem
+    // Check raw value BEFORE init
+    ldr x20, [x19]                       // save sem value in callee-saved x20
+    adr x0, msg_sync_raw
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_nl
+    bl uart_puts
+    // Print semaphore pointer
+    adr x0, msg_sync_ptr
+    bl uart_puts
+    mov x0, x19
+    bl uart_puthex
+    adr x0, msg_nl
+    bl uart_puts
+    mov x0, x19           // x0 = semaphore pointer
+    mov x1, #2            // x1 = initial count
+    bl sem_init
+    // Check initial value
+    ldr x20, [x19]                       // reload sem value into x20
+    adr x0, msg_sync_init
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_nl
+    bl uart_puts
+    cmp x20, #2                       // must be 2 (was set by sem_init)
+    b.ne sync_fail                // exact value check
+    // sem value should be 2
+    mov x0, x19
+    bl sem_wait                       // 2 -> 1
+    adr x0, msg_sync_wait1
+    bl uart_puts
+    ldr x20, [x19]                     // save sem value in callee-saved x20
+    adr x0, msg_sync_after1
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_nl
+    bl uart_puts
+    cbz x20, sync_fail                // must be 1, not 0
+    // sem value should be 1
+    mov x0, x19
+    bl sem_wait                       // 1 -> 0
+    adr x0, msg_sync_wait2
+    bl uart_puts
+    ldr x20, [x19]                     // save sem value in callee-saved x20
+    adr x0, msg_sync_after2
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_nl
+    bl uart_puts
+    cbnz x20, sync_fail               // must be 0 now (fail if nonzero)
+    // sem value should be 0
+    mov x0, x19
+    bl sem_post                       // 0 -> 1
+    adr x0, msg_sync_post
+    bl uart_puts
+    ldr x20, [x19]                     // save sem value in callee-saved x20
+    adr x0, msg_sync_after_post
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_nl
+    bl uart_puts
+    cmp x20, #1                       // must be 1
+    b.ne sync_fail
+    mov x0, x19
+    bl sem_wait                       // 1 -> 0 (succeeds)
+    adr x0, msg_sync_wait3
+    bl uart_puts
+    ldr x20, [x19]                     // save sem value in callee-saved x20
+    adr x0, msg_sync_after3
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_nl
+    bl uart_puts
+    cbnz x20, sync_fail               // must be 0 (fail if nonzero)
+    adr x0, msg_sync_ok5
+    bl uart_puts
+
+    adr x0, msg_sync_pass
+    bl uart_puts
+    b sync_exit
+sync_fail:
+    adr x0, msg_sync_fail
+    bl uart_puts
+sync_exit:
+    ldp x29, x30, [sp], #16
+    ret
+
+.section .rodata
+msg_sync:
+.asciz "SYNC-TEST "
+msg_sync_ok1:
+.asciz "atomic ok "
+msg_sync_ok2:
+.asciz "fetch_add ok "
+msg_sync_ok3:
+.asciz "spinlock ok "
+msg_sync_ok4:
+.asciz "mutex ok "
+msg_sync_ok5:
+.asciz "sem ok "
+msg_sync_test5:
+.asciz "sem_test "
+msg_sync_wait1:
+.asciz "wait1 "
+msg_sync_wait2:
+.asciz "wait2 "
+msg_sync_post:
+.asciz "post "
+msg_sync_wait3:
+.asciz "wait3 "
+msg_sync_init:
+.asciz "init "
+msg_sync_after1:
+.asciz "aft1 "
+msg_sync_after2:
+.asciz "aft2 "
+msg_sync_after_post:
+.asciz "aftP "
+msg_sync_after3:
+.asciz "aft3 "
+msg_sync_raw:
+.asciz "raw "
+msg_sync_ptr:
+.asciz "ptr "
+msg_nl:
+.asciz "\r\n"
+msg_sync_pass:
+.asciz "PASS\r\n"
+msg_sync_fail:
+.asciz "FAIL\r\n"
+msg_dummy1:
+.asciz "D1 "
+
+.section .bss
+.align 4
+.global g_sync_test_val
+g_sync_test_val:
+    .zero 8
+.align 4
+.global g_sync_spinlock
+g_sync_spinlock:
+    .zero 4
+.align 4
+.global g_sync_mutex
+g_sync_mutex:
+    .zero 4
+.align 4
+.global g_sync_sem
+g_sync_sem:
+    .zero 8
 
 .section .bss
 .align 12

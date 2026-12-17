@@ -37,6 +37,9 @@ SOAK_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).soak.S
 SCHED_ELF    := $(BUILD)/ainaos.$(PLATFORM).scheddemo.elf
 SCHED_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).scheddemo.nosym.elf
 SCHED_SYMTAB := $(BUILD)/symtab.$(PLATFORM).scheddemo.S
+SYNC_ELF     := $(BUILD)/ainaos.$(PLATFORM).sync.elf
+SYNC_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).sync.nosym.elf
+SYNC_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).sync.S
 POLL_ELF     := $(BUILD)/ainaos.$(PLATFORM).polled.elf
 POLL_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).polled.nosym.elf
 POLL_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).polled.S
@@ -184,7 +187,7 @@ ifeq ($(START_MARKERS),1)
     AARCH64_FLAGS += -DSTART_MARKERS
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf coreelf buddyelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf ledelf
+.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf coreelf buddyelf soakelf syncelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf ledelf
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -268,6 +271,19 @@ $(SOAK_ELF): $(PAYLOAD_SRCS) $(LDS) $(SOAK_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DCORE_SELFTEST -DTIMER_SOAK -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SOAK_SYMTAB)
 
 soakelf: $(SOAK_ELF)
+
+# Sync primitive self-test (issue #171): atomic ops, spinlocks, mutex, sem.
+$(SYNC_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DSYNC_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(SYNC_SYMTAB): $(SYNC_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(SYNC_NOSYM) --out $@
+
+$(SYNC_ELF): $(PAYLOAD_SRCS) $(LDS) $(SYNC_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DSYNC_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SYNC_SYMTAB)
+
+syncelf: $(SYNC_ELF)
 
 # T1/T2 scheduler demo image (issue #24 acceptance: visible alternation).
 $(SCHED_NOSYM): $(PAYLOAD_SRCS) $(LDS)
@@ -815,6 +831,7 @@ help:
 	@echo "  make faultelf   build the fault self-test image (issue #21)"
 	@echo "  make coreelf    build the timer/scheduler self-test image (#23/#24)"
 	@echo "  make buddyelf   build the buddy allocator self-test image (#168)"
+	@echo "  make syncelf    build the sync primitive self-test image (#171)"
 	@echo "  make scheddemo  build the T1/T2 scheduler demo image (#24)"
 	@echo "  make shellpoll  build the polled-RX shell image (MT6795 fallback)"
 	@echo "  make kernshell  build the EL1 kernel-shell ELF (#53 pre-switch default)"
