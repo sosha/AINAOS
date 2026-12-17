@@ -112,10 +112,73 @@ The TEE image is BL32 (secure OS); ATF is BL31 (monitor, per the EL3 disassembly
 
 ### Remaining open items
 
-- Exact jump target verification: locate the instruction that branches to `0x40080000`.
 - Exact `fb_base` runtime value (only the format string is known; value is determined at boot).
 - Exact fastboot key-combo sequence.
 - Panel init call sequence and `lcm=1-gn_smd_s6e3ha0_wqhd` construction (strings confirm `gn_smd_s6e3ha0_wqhd` exists and `disp_lcm_probe` is called, but the exact LVDS/DSI sequence is not verified).
+
+---
+
+## Kernel Jump Mechanism — SOLVED (2026-12-17)
+
+**Answer: There is no direct jump instruction in lk.bin to `0x40080000`.** The kernel is handed off via SMC to ATF (Trusted Firmware).
+
+### Boot Sequence (File offsets → Virtual Addresses, Base = `0x41E00000`)
+
+| Offset | VA | Disassembly | Description |
+|--------|-----|-------------|-------------|
+| `0x21184` | `0x41E21184` | `push {r3, lr}` | LK entry point |
+| `0x21188` | | `mov r0, #3` | Arg to SMP init |
+| `0x2118c` | | `bl 0x21244` | SMP initialization |
+| `0x21190` | | `mov r3, #0` / `movt r3, #0x41e0` | r3 = VBAR = 0x41E00000 |
+| `0x21198` | | `mcr p15, 0, r3, c12, c0, 0` | Write VBAR |
+| `0x2119c` | | `bl 0x2190c` | TrustZone init |
+| `0x211a0` | | `bl 0x26b4` | Secondary CPU wake setup |
+| `0x211a4` | | `mov r0, #3` / `bl 0x212a0` | Cache/FPU setup |
+| `0x211c4` | | `pop {r3, pc}` → `bx lr` | Return to boot ROM |
+
+### SMC Wrapper (File offset `0x21640`)
+
+| Offset | VA | Instruction | Purpose |
+|--------|-----|-------------|---------|
+| `0x21640` | | ARM entry wrapper | Prepares SMC call |
+| `0x21658` | | `mov r0, #0x40000000` | Primary CPU entry (writes to MCUCFG 0x10200038) |
+| `0x216a0` | | `smc #0` | Transfer control to ATF |
+| `0x216b4` | | `b .` | Infinite loop after SMC |
+
+### SMC Function Call Details
+
+- **Function ID**: `r0 = 0x82000200` (SMC 0x82000200 = TEESMC_SBOOT_DJ or similar)
+- **Arguments**: `r1=0`, `r2=1`, `r3=2`, `r4/r5/r6` = trust zone context
+- **Return**: Not applicable — SMC transfers to EL3 (ATF) which never returns
+
+### Kernel Entry Resolution
+
+The kernel entry point `0x40080000` is **not loaded by LK code**. It is determined by:
+
+1. **Boot image header**: `kernel_addr` field (per `tools/mkbootimg.py`, typically `0x40080000` for ARM32)
+2. **MCUCFG register**: `0x10200038` (secondary CPU entry set to `0x40000000` by LK for symmetric startup)
+3. **ATF**: Trusted Firmware reads boot header, loads kernel to `0x40080000`, and jumps
+
+### Literal Pools (Relocation entries at `0x270-0x27c`)
+
+| File Offset | Value | VA | Purpose |
+|-------------|-------|-----|---------|
+| `0x270` | `0x41E00020` | `0x41E00020` | Exception vector offset |
+| `0x274` | `0x41E00000` | `0x41E00000` | LK link base (self-relocation target) |
+| `0x278` | `0x41E42118` | `0x41E42118` | LK image end address |
+| `0x27c` | `0x41E00080` | `0x41E00080` | Secondary CPU entry base |
+
+**No LDR instruction references these literal pools in the main code region.** They are used by the self-relocation routine.
+
+### Conclusion
+
+The **jump to 0x40080000 occurs in ATF**, not in LK. LK's responsibility is:
+1. Set up VBAR and TrustZone
+2. Write MCUCFG registers
+3. Invoke SMC `0x82000200` to hand off to ATF
+4. ATF then loads and jumps to the kernel at `0x40080000`
+
+The string `'jump to linux kernel %s\\n\\n'` at file offset `0x3b2dc` is logged by ATF after reading the kernel entry from the boot header/MCUCFG.
 
 ---
 
