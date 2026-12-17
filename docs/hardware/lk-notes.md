@@ -120,36 +120,44 @@ The TEE image is BL32 (secure OS); ATF is BL31 (monitor, per the EL3 disassembly
 
 ## Kernel Jump Mechanism — SOLVED (2026-12-17)
 
-**Answer: There is no direct jump instruction in lk.bin to `0x40080000`.** The kernel is handed off via SMC to ATF (Trusted Firmware).
+**Answer: There is no direct jump instruction in lk.bin to `0x40080000`.** The kernel is handed off to ATF (Trusted Firmware) via SMC.
 
 ### Boot Sequence (File offsets → Virtual Addresses, Base = `0x41E00000`)
 
 | Offset | VA | Disassembly | Description |
 |--------|-----|-------------|-------------|
-| `0x21184` | `0x41E21184` | `push {r3, lr}` | LK entry point |
+| `0x21184` | `0x41E21184` | `push {r3, lr}` | LK entry point (ARM) |
 | `0x21188` | | `mov r0, #3` | Arg to SMP init |
 | `0x2118c` | | `bl 0x21244` | SMP initialization |
 | `0x21190` | | `mov r3, #0` / `movt r3, #0x41e0` | r3 = VBAR = 0x41E00000 |
 | `0x21198` | | `mcr p15, 0, r3, c12, c0, 0` | Write VBAR |
-| `0x2119c` | | `bl 0x2190c` | TrustZone init |
-| `0x211a0` | | `bl 0x26b4` | Secondary CPU wake setup |
-| `0x211a4` | | `mov r0, #3` / `bl 0x212a0` | Cache/FPU setup |
+| `0x2119c` | | `blx 0x2190c` | TrustZone init (ARM→Thumb interworking) |
+| `0x211a0` | | `blx 0x26b4` | Secondary CPU wake setup (ARM→Thumb interworking) |
+| `0x211a4` | | `mov r0, #3` | Cache/FPU init arg |
+| `0x211a8` | | `bl 0x212a0` | Cache/FPU setup |
 | `0x211c4` | | `pop {r3, pc}` → `bx lr` | Return to boot ROM |
 
-### SMC Wrapper (File offset `0x21640`)
+### SMC Wrapper (File offset `0x21648`)
 
 | Offset | VA | Instruction | Purpose |
 |--------|-----|-------------|---------|
-| `0x21640` | | ARM entry wrapper | Prepares SMC call |
-| `0x21658` | | `mov r0, #0x40000000` | Primary CPU entry (writes to MCUCFG 0x10200038) |
-| `0x216a0` | | `smc #0` | Transfer control to ATF |
-| `0x216b4` | | `b .` | Infinite loop after SMC |
+| `0x21648-0x21654` | | `mvn r0, ip, asr 22` / `mov r4,r1` / `mov r5,r2` / `mov r6,r0` | Save caller registers |
+| `0x21658` | | `mov r0, #0x40000000` | Primary CPU entry value |
+| `0x2165c` | | `ldr r1, [0x000216b8]` → `0x10200038` | MCUCFG secondary boot addr |
+| `0x21660` | | `str r0, [r1]` | Write 0x40000000 to secondary CPU entry |
+| `0x216a0-0x2168c` | | `dsb; isb; mov r3, r2; orr r0, r0, #2; mcr ... dsb; wfi` | Wait for secondary |
+| `0x216b0` | | `orr r3, r0, #0x40000000` | r3 = 0x82000200 (SMC function ID) |
+| `0x216b4` | | `smc #0` | Invoke Trusted Firmware |
+| `0x216b8` | | Literal pool: `0x82000200` | SMC function ID |
 
 ### SMC Function Call Details
 
-- **Function ID**: `r0 = 0x82000200` (SMC 0x82000200 = TEESMC_SBOOT_DJ or similar)
-- **Arguments**: `r1=0`, `r2=1`, `r3=2`, `r4/r5/r6` = trust zone context
-- **Return**: Not applicable — SMC transfers to EL3 (ATF) which never returns
+- **Function ID**: `r0 = 0x82000200` (SMC 0x82000200 = TEESMC_SBOOT_DJ or similar kernel boot SMC)
+- **Arguments**: 
+  - `r1 = 0` (saved r4)
+  - `r2 = 1` (saved r5)  
+  - `r3 = 2` (saved r6)
+- **Return**: Not applicable — SMC transfers to EL3 (ATF) which never returns to LK
 
 ### Kernel Entry Resolution
 
