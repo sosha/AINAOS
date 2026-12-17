@@ -18,7 +18,6 @@
 | 30308540069d3d02e6c60e0e04ae7a0807c3a73a3ca5e3b0d2e57c78ac849971 | 49844 | data-nvram.tar.gz | `/data/nvram` incl. `md/NVRAM/NVD_IMEI/MP0B_001` (IMEI) and CALIBRAT |
 | 64387547180dce694850e527c25ad1bcf10cecc0c7a5cbaf7a960c47166400c8 | 10485760 | expdb.img | exception/boot log area |
 | 9b9477c846a9e36cec0c110198133b932f47b34688261906712d91853b7a2064 | 16777216 | flashinfo.img | flash info |
-| ba05940669a37332ac6a826ec41ede495183ac3e8f5c22e912f32e4976b9d689 | 1048576 | frp.img | factory reset protection |
 | 1e336dcbdf2a9f9bd15c3766e8d7d4d0f9f95fd9813b2b19d83036ef7a580cc6 | 393216 | lk.img | Little Kernel bootloader |
 | dbef688215262b8448376b75e92bff59d62f5a22712cb4f96b5a9d1401d9e03f | 8388608 | logo.img | boot logo |
 | 458decd56bb91835b4802b4fa01b8486853758e264ffffc7fc227fd86c2d8e24 | 5242880 | nvram.img | NVRAM partition (IMEI / radio calibration) |
@@ -117,8 +116,7 @@ sha256 and byte sizes for each file are in the table above.
 | secro | p9 | 0x3D20000 | 0x600000 |
 | para | p10 | 0x4320000 | 0x80000 |
 | logo | p11 | 0x43A0000 | 0x800000 |
-| frp | p12 | 0x4BA0000 | 0x100000 |
-| expdb | p13 | 0x4CA0000 | 0xA00000 |
+| expdb | p12 | 0x4CA0000 | 0xA00000 |
 | tee1 | p14 | 0x56A0000 | 0x500000 |
 | tee2 | p15 | 0x5BA0000 | 0xC60000 |
 

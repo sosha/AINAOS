@@ -118,7 +118,7 @@ quality / adaptive ALS backlight), `/dev/mt_otg_test` (USB OTG test node).
 `bootlogoupdater`, `/dev/rtc0`, `/dev/md32`, `/dev/fm` (FM radio), `/dev/radio`.
 
 ### Partitions named by full path
-`mtk-msdc.0/11230000.MSDC0/by-name/{boot,recovery,system,userdata,cache?,frp,
+`mtk-msdc.0/11230000.MSDC0/by-name/{boot,recovery,system,userdata,cache?,
 nvram,para,proinfo,seccfg,secro}` — matches `emmc-layout.md`; `protect_f/
 protect_s` appear in fstab (see `lineage-kernel.md` §7).
 

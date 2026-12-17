@@ -1,54 +1,29 @@
-major minor  #blocks  name
+Disk /dev/block/mmcblk0: 122142720 sectors, 2296M
+Logical sector size: 512
+Disk identifier (GUID): 00000000-0000-0000-0000-000000000000
+Partition table holds up to 18 entries
+First usable sector is 1024, last usable sector is 122141695
 
+Number  Start (sector)    End (sector)  Sectors Name
+1            1024            7167  6144 mmcblk0p1   proinfo
+2            7168           17407  10240 mmcblk0p2   nvram
+3           17408           37887  20480 mmcblk0p3   protect1
+4           37888           58367  20480 mmcblk0p4   protect2
+5           58368           58879   512 mmcblk0p5   seccfg
+6           58880           59647   768 mmcblk0p6   lk
+7           59648           92415  32768 mmcblk0p7   boot
+8           92416          125183  32768 mmcblk0p8   recovery
+9          125184          137471  12288 mmcblk0p9   secro
+10          137472          138495   1024 mmcblk0p10   para
+11          138496          154879  16384 mmcblk0p11   logo
+12          156928          177407  20480 mmcblk0p12   expdb
+13          177408          187647  10240 mmcblk0p13   tee1
+14          187648          212991  25344 mmcblk0p14   tee2
+15         212992         6094847 5881856 mmcblk0p15   system
+16         6094848         6963199   868352 mmcblk0p16   cache
+17         6963200       122108927 115145728 mmcblk0p17   userdata
+18       122108928       122141695   32768 mmcblk0p18   flashinfo
 
-
- 254        0     524288 zram0
-
-   7        0      26678 loop0
-
- 179        0   61071360 mmcblk0
-
- 179        1       3072 mmcblk0p1
-
- 179        2       5120 mmcblk0p2
-
- 179        3      10240 mmcblk0p3
-
- 179        4      10240 mmcblk0p4
-
- 179        5        256 mmcblk0p5
-
- 179        6        384 mmcblk0p6
-
- 179        7      16384 mmcblk0p7
-
- 179        8      16384 mmcblk0p8
-
- 179        9       6144 mmcblk0p9
-
- 179       10        512 mmcblk0p10
-
- 179       11       8192 mmcblk0p11
-
- 179       12       1024 mmcblk0p12
-
- 179       13      10240 mmcblk0p13
-
- 179       14       5120 mmcblk0p14
-
- 179       15      12672 mmcblk0p15
-
- 179       16    2940928 mmcblk0p16
-
- 179       17     434176 mmcblk0p17
-
- 179       18   57572864 mmcblk0p18
-
- 179       19      16384 mmcblk0p19
-
- 179       96       4096 mmcblk0rpmb
-
- 179       64       4096 mmcblk0boot1
-
- 179       32       4096 mmcblk0boot0
-
+Disk identifier (GUID): 00000000-0000-0000-0000-000000000000
+Protective MBR signature 0xAA55 at 0x1FE; protective type 0xEE at 0x1C2.
+Partition table holds up to 18 entries. First usable sector 1024, last usable 122141695.
