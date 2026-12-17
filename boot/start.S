@@ -228,6 +228,12 @@ bl uart_puts
 bl mmu_init
 bl mmu_dump
 
+#ifdef BUDDY_SELFTEST
+    // Buddy allocator self-test (#168): initialize heap and test alloc/free.
+    bl buddy_init
+    bl buddy_selftest
+#endif
+
 #ifdef FAULT_SELFTEST
 bl fault_selftest
 #endif
