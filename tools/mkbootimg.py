@@ -158,6 +158,7 @@ def pack(
     kernel: bytes,
     ramdisk: bytes = b"",
     second: bytes = b"",
+    dtb: bytes = b"",
     page_size: int = PAGE_SIZE,
     kernel_addr: int = KERNEL_ADDR,
     ramdisk_addr: int = RAMDISK_ADDR,
@@ -181,6 +182,10 @@ def pack(
 
     header = bytearray(page_size)
     header[OFF_MAGIC:OFF_MAGIC + 8] = MAGIC
+    # kernel_size counts the gzip-compressed kernel ONLY (stock format).
+    # The DTB, if present, is appended as a separate page-aligned section
+    # after the kernel and is NOT counted in kernel_size — matching the
+    # stock BLU Pure XL boot image layout.
     struct.pack_into("<I", header, OFF_KERNEL_SIZE, len(kernel))
     struct.pack_into("<I", header, OFF_KERNEL_ADDR, kernel_addr)
     struct.pack_into("<I", header, OFF_RAMDISK_SIZE, len(ramdisk))
@@ -199,7 +204,7 @@ def pack(
     def page_pad(blob: bytes) -> bytes:
         return blob + b"\x00" * (align_up(len(blob), page_size) - len(blob))
 
-    return bytes(header) + page_pad(kernel) + page_pad(ramdisk) + page_pad(second)
+    return bytes(header) + page_pad(kernel) + page_pad(dtb) + page_pad(ramdisk) + page_pad(second)
 
 
 def parse(img: bytes) -> dict:
@@ -282,8 +287,11 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+    dtb = b""
     if args.mtk_gz_dtb:
-        kernel = gzip.compress(kernel, mtime=0) + build_minimal_mt6795_dtb()
+        gz = gzip.compress(kernel, mtime=0)
+        dtb = build_minimal_mt6795_dtb()
+        kernel = gz  # kernel_size = gzip size only (stock format); DTB is separate section
     ramdisk = b""
     if args.ramdisk:
         with open(args.ramdisk, "rb") as f:
@@ -297,6 +305,7 @@ def main() -> int:
         kernel,
         ramdisk,
         second,
+        dtb=dtb if args.mtk_gz_dtb else b"",
         page_size=args.page_size,
         kernel_addr=args.kernel_addr,
         ramdisk_addr=args.ramdisk_addr,
@@ -344,6 +353,8 @@ def main() -> int:
     print("boot.img generated")
     print(f"  total size   : {len(img)} bytes (limit {BOOT_PARTITION_LIMIT})")
     print(f"  kernel       : {hdr['kernel_size']} bytes @ 0x{hdr['kernel_addr']:08X}")
+    if args.mtk_gz_dtb:
+        print(f"  dtb          : {len(dtb)} bytes (appended after kernel, not in kernel_size)")
     print(f"  ramdisk      : {hdr['ramdisk_size']} bytes @ 0x{hdr['ramdisk_addr']:08X}")
     print(f"  second       : {hdr['second_size']} bytes @ 0x{hdr['second_addr']:08X}")
     print(f"  tags         : 0x{hdr['tags_addr']:08X}")

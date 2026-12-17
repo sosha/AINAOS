@@ -62,9 +62,9 @@ check_ok() {
 }
 
 # Check all atomic and sync primitive tests passed
+# 124 = timeout: expected, the payload parks after the self-test.
 if [ "$exit_code" -eq 124 ]; then
-    echo "  TIMEOUT: sync self-test took too long (>10s)"
-    fail=1
+    : # expected: sync self-test parked after reporting
 elif [ "$exit_code" -ne 0 ]; then
     echo "  QEMU exited with code $exit_code (expected 0 or 124)"
     fail=1

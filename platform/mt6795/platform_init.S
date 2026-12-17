@@ -34,6 +34,79 @@ g_board_backbuffer_size:
 .section .text
 .align 4
 
+.equ FB_DEF_STRIDE,   5760          // 1440 * 4 bytes
+.equ FB_HARDCODED_BASE, 0xF1FC0000  // LK framebuffer PA (confirmed: TWRP dmesg fb_pa=0xf1fc0000)
+
+// ---- Early boot visual diagnostics (no UART on hardware) ----
+// fb_stripe_early(x0 = Y row start, x1 = color) draws a 32-row stripe
+// at the hardcoded LK framebuffer base so a photo of the panel shows
+// exactly how far platform_init got. No dependence on OVL0 registers
+// (LK may not program them before kernel entry). Clobbers x20-x30.
+.global fb_stripe_early
+.type fb_stripe_early, @function
+fb_stripe_early:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    mov x19, x0                      // x19 = Y start
+    mov x20, x1                      // x20 = color
+
+    // Use hardcoded LK framebuffer base
+    mov x21, #FB_HARDCODED_BASE      // x21 = fb base
+    mov x22, #FB_DEF_STRIDE          // x22 = stride (bytes)
+    mov x25, #1440                   // width (pixels)
+    mov x26, #32                     // rows remaining
+
+    mov x27, x19                     // y = Y start
+fb_stripe_row:
+    subs x26, x26, #1                // rows--
+    b.lt fb_stripe_done              // if counter < 0, done
+    // row pointer = fb_base + y * stride
+    mov x0, x27
+    mul x0, x0, x22                  // y * stride
+    add x0, x21, x0                  // + fb base
+    mov x28, #0                      // x = 0
+fb_stripe_col:
+    cmp x28, x25
+    b.hs fb_stripe_next_row
+    str w20, [x0, x28, lsl #2]
+    add x28, x28, #1
+    b fb_stripe_col
+fb_stripe_next_row:
+    add x27, x27, #1                 // next row
+    cbz x26, fb_stripe_flush         // if rows remaining == 0, flush
+    b fb_stripe_row
+
+    // Clean D-cache lines to PoC so the framebuffer scanout sees the
+    // stripe immediately (same as fb_lk_draw_pattern).
+fb_stripe_flush:
+    mov x9, #32
+    mul x9, x9, x22                  // total bytes = 32 * stride
+    add x9, x21, x9                  // end address
+    mov x10, x21
+    bic x10, x10, #63                // 64-byte cache line aligned
+1:
+    cmp x10, x9
+    b.hs 2f
+    dc cvac, x10
+    add x10, x10, #64
+    b 1b
+2:
+    dsb sy
+
+fb_stripe_done:
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
 // board_mm_init() — publish the MT6795 memory map and guard the
 // SHM/backbuffer adjacency: SHM is 0x58000000 + 16 MiB = 0x59000000,
 // exactly the historic backbuffer base, so the guard is end <= start.
@@ -87,6 +160,12 @@ platform_init:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
 
+    // ---- Diagnostic: platform_init entered — purple stripe at Y=20 ----
+    mov x0, #20
+    movz w1, #0x00FF
+    movk w1, #0xFF00, lsl #16        // 0xFF0000FF purple
+    bl fb_stripe_early
+
     bl board_mm_init
     bl board_irq_init                // x0 = 123 (ignored; start.S re-reads it)
 
@@ -97,9 +176,28 @@ platform_init:
     // PLATFORM_MT6795-guarded in hal/usb_phy.S.
     bl usb_boot_init
 
+    // ---- Diagnostic: after usb_boot_init — green stripe at Y=40 ----
+    mov x0, #40
+    movz w1, #0xFF00
+    movk w1, #0x00FF, lsl #16        // 0xFF00FF00 green
+    bl fb_stripe_early
+
     // Probe LK DTB & active DISP_OVL0 framebuffer and render initial Slab-Metro UI.
     bl fb_lk_probe
+
+    // ---- Diagnostic: after fb_lk_probe — blue stripe at Y=60 ----
+    mov x0, #60
+    movz w1, #0x0000
+    movk w1, #0xFF00, lsl #16        // 0xFF0000FF blue
+    bl fb_stripe_early
+
     bl fb_ui_render
+
+    // ---- Diagnostic: after fb_ui_render — cyan stripe at Y=80 ----
+    mov x0, #80
+    movz w1, #0xFFFF
+    movk w1, #0x0000, lsl #16        // 0xFF00FFFF cyan
+    bl fb_stripe_early
 
     ldp x29, x30, [sp], #16
     ret

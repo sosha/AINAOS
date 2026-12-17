@@ -178,6 +178,14 @@ msr vbar_el2, x1
 // Mask all exceptions while we bring up the basics.
 msr daifset, #0xf
 
+// ---- Very early diagnostic: VBAR + exceptions up — red stripe at Y=5 ----
+#ifdef PLATFORM_MT6795
+    mov x0, #5
+    movz w1, #0x00FF
+    movk w1, #0xFF00, lsl #16       // 0xFF0000FF red
+    bl fb_stripe_early
+#endif
+
 // Enable FP/SIMD (NEON) at EL1 and EL0 (CPACR_EL1.FPEN = 0b11, bits [21:20]).
 mrs x0, cpacr_el1
 orr x0, x0, #(3 << 20)
@@ -197,6 +205,14 @@ bl uart_calc_divisor        // x0 = CNTFRQ / (16 * 921600), not a hardcoded gues
 mov x1, x0                  // x1 = divisor
 mov x0, x2                  // restore base for uart_init (issue #91)
 bl uart_init
+
+// ---- Diagnostic: after uart_init — green stripe at Y=15 ----
+#ifdef PLATFORM_MT6795
+    mov x0, #15
+    movz w1, #0xFF00
+    movk w1, #0x00FF, lsl #16       // 0xFF00FF00 green
+    bl fb_stripe_early
+#endif
 
 // Announce ourselves immediately so we see output even if later init hangs.
 adr x0, msg_boot
@@ -227,6 +243,36 @@ bl uart_puts
 // map marks the first 1 GB Device-nGnRnE (issue #20).
 bl mmu_init
 bl mmu_dump
+
+#ifdef PLATFORM_MT6795
+    // ---- Safe earliest diagnostic: MMU + VBAR are up — green stripe at Y=10 ----
+    movz x24, #0x1400, lsl #16       // OVL0_BASE = 0x1400C000
+    movk x24, #0xC000
+    ldr w21, [x24, #0xF40]           // OVL0_L0_ADDR = fb base
+    cbz x21, 999f                    // no fb, skip
+    ldr w22, [x24, #0x44]            // OVL0_L0_PITCH = stride
+    cbz w22, 999f
+    mov x25, #1440                   // width (pixels)
+    mov x26, #32                     // rows
+    mov x27, #10                     // y start
+    movz w20, #0xFF00
+    movk w20, #0xFF00, lsl #16       // 0xFF00FF00 green
+    mov x0, x27
+    mul x0, x0, x22                  // y * stride
+    add x0, x21, x0                  // + fb base
+    mov x28, #0                      // x = 0
+1:
+    cmp x28, x25
+    b.hs 2f
+    str w20, [x0, x28, lsl #2]
+    add x28, x28, #1
+    b 1b
+2:
+    add x27, x27, #1
+    subs x26, x26, #1
+    b.gt 1b
+999:
+#endif
 
 #ifdef BUDDY_SELFTEST
     // Buddy allocator self-test (#168): initialize heap and test alloc/free.
@@ -345,6 +391,30 @@ bl timer_init
 // read back 0x10) was removed once PMD proved the PMU counter ticks.
 bl platform_init
 
+// ---- Early boot visual diagnostic (no UART on hardware) ----
+// Draws a colored stripe at each major boot stage so a photo of the
+// panel shows exactly how far the kernel got. Red=platform_init,
+// Green=load_stage2_from_cache, Blue=expdb_init. Each marker is
+// independent: if a stripe is missing, the kernel hung before it.
+#ifdef PLATFORM_MT6795
+    mov x0, #0
+    bl gui_fb_init                  // x0 = fb_base
+    mov x24, x0                     // x24 = fb base (preserved across markers)
+    cbz x24, 999f                   // no fb, skip all diagnostics
+    // Marker 1: after platform_init — red stripe at Y=100
+    mov x0, x24
+    bl gui_fb_set_base
+    mov x0, #0
+    mov x1, #100
+    mov x2, #1440
+    mov x3, #32
+    movz w4, #0x00FF
+    movk w4, #0xFF00, lsl #16       // 0xFF0000FF
+    bl gui_fb_draw_rect
+    bl gui_fb_flush
+999:
+#endif
+
 #if defined(PLATFORM_MT6795) && defined(MMC_STAGE_NOTES)
     // TMODE diag (#105/#137): prove timer source selection + PMU
     // liveness in situ before the loader runs. PMD = PMCCNTR delta
@@ -429,6 +499,14 @@ tmode_spin:
 #endif                               // loader call itself hung (mmc_init)
 bl load_stage2_from_cache
 mov x19, x0                        // result: entry PC or -1 (x19 free here)
+
+// ---- Marker 2: after load_stage2_from_cache — green stripe at Y=140 ----
+#ifdef PLATFORM_MT6795
+    mov x0, #140
+    movz w1, #0xFF00
+    movk w1, #0x00FF, lsl #16       // 0xFF00FF00 green
+    bl fb_stripe_early
+#endif
 #if defined(PLATFORM_MT6795) && defined(S2_MARKERS)
     S2_MARK msg_m2, 2040             // strip: loader returned; if this
 #endif                               // shows but M3 never does, fb_ui_render hung
@@ -641,6 +719,15 @@ bl uart_puts
 // stage. Best-effort on every platform: without a GPT/expdb partition
 // (plain QEMU boots) expdb_init fails fast and expdb_log_str just
 // bumps the dropped counter — UART remains the log channel.
+
+// ---- Marker 3: before expdb_init — blue stripe at Y=180 ----
+#ifdef PLATFORM_MT6795
+    mov x0, #180
+    movz w1, #0x0000
+    movk w1, #0xFF00, lsl #16       // 0xFF0000FF blue
+    bl fb_stripe_early
+#endif
+
 bl expdb_init
 mov x0, #3                         // EXPDB_LVL_INFO
 adr x1, msg_expdb_boot_comp
@@ -797,6 +884,12 @@ bl expdb_log_str
 
     // Yield to task 1 so tasks 1 and 2 alternate.
     bl task_yield
+
+    // Expdb log: entering idle loop
+    mov x0, #3
+    adr x1, msg_expdb_park_comp
+    adr x2, msg_expdb_park
+    bl expdb_log_str
     b park_main
 #elif defined(SYNC_SELFTEST)
     // Sync primitive self-test (issue #171): atomic ops, spinlocks, mutex, sem.
@@ -810,13 +903,20 @@ bl expdb_log_str
     bl task_create
     msr daifclr, #2                      // unmask IRQs (I bit) for the test
     bl sync_selftest
+    // Expdb log: entering idle loop
+    mov x0, #3
+    adr x1, msg_expdb_park_comp
+    adr x2, msg_expdb_park
+    bl expdb_log_str
     b park_main
 
 // Dummy task 1: just spins and yields so the scheduler never idles.
 dummy_task1:
 1:
+#ifndef SYNC_SELFTEST
     adr x0, msg_dummy1
     bl uart_puts
+#endif
     bl task_yield
     b 1b
 #else
@@ -870,9 +970,19 @@ dummy_task1:
     add x1, x1, :lo12:task_stacks
     add x1, x1, #16, lsl #12           // task 2 kernel stack (32768)
     bl task_create
+    mov x0, #3
+    adr x1, msg_expdb_shell_comp
+    adr x2, msg_expdb_shell
+    bl expdb_log_str
 
     msr daifclr, #2
     bl task_yield
+
+    // Expdb log: entering idle loop
+    mov x0, #3
+    adr x1, msg_expdb_park_comp
+    adr x2, msg_expdb_park
+    bl expdb_log_str
     b park_main
 #endif
 
@@ -928,6 +1038,14 @@ msg_expdb_sched_comp:
 .asciz "sched"
 msg_expdb_sched:
 .asciz "AINAOS boot: scheduler initialised"
+msg_expdb_shell_comp:
+.asciz "shell"
+msg_expdb_shell:
+.asciz "AINAOS boot: shell task created"
+msg_expdb_park_comp:
+.asciz "park"
+msg_expdb_park:
+.asciz "AINAOS boot: entering idle loop"
 msg_mk_comp:
 .asciz "boot"
 msg_mk_preuart:
