@@ -696,6 +696,36 @@ reboot
   2026-12-14 image (SMP reset park `270d3b8`, buddy/slab `6a57ffe`, sync
   guard `ac6b8dd`, early-stripe path).
 
+### 2026-12-19 — USB bring-up skip test: still BLU splash
+
+- **Image**: commit `1f76ebd` (`bl usb_boot_init` commented out in
+  `platform/mt6795/platform_init.S`), `build/boot-kshell.img` sha256
+  `c00f45962298c10a97e00a4cae4e62bd7dad0841cbf2c75cd35e44f873543bda`,
+  65,536 B.
+- **Flash**: pushed to `/sdcard/ainaos-stock/boot-nousb.img` (device sha256
+  matched); prior p7 backed up to
+  `/sdcard/ainaos-stock/p7-before-nousb.img`; `dd bs=4096` to
+  `/dev/block/mmcblk0p7`, `sync`; 16-block readback sha256 `c00f4596...`
+  identical.
+- **Observed**: rebooted → **still on BLU splash** (user-confirmed). USB
+  bring-up was not the boot regression.
+- **Restore**: stock `cf2b71c1...` written to p7 via recovery `dd bs=4096`,
+  `sync`; full 16 MiB readback sha256 `cf2b71c1...` identical.
+
+### 2026-12-19 — Return to known-booting 2026-12-14 image
+
+- **Restored working image**: `/sdcard/ainaos-stock/boot-kshell.img`
+  sha256 `7eaead33431163362bb5ba9e023c7b448a669979be3fbfc4c7c10850d9651c1e`
+  (53,248 B) written to p7 via recovery `dd bs=4096`, `sync`; 13-block
+  (53,248 B) readback sha256 identical.
+- **Observed**: **booted AINAOS** (user-confirmed); long-press Vol- opens
+  the console, long-press Vol- again opens the log.
+- **Baseline direction**: stop chasing HEAD regressions; build forward from
+  the 2026-12-14 base. Latest hanging tree archived on branch
+  `wip/dec19-boot-hang` (`1f76ebd`); new work continues on
+  `bringup/dec14` based on commit `67e88de` (its built image
+  `c55c999c...` was also hardware-verified booting with working touch).
+
 ---
 
 ## 2026-12-14 — Root cause of the kernshell no-boot: ELF packed as kernel
