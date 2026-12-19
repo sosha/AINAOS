@@ -111,7 +111,9 @@ programming + PIO data plane + SPI 73 IRQ handler
 (`hal/usb_endpoints.S`), PERICFG/PHY unlock + HS slew calibration
 (`hal/usb_phy.S`), BC1.2 detection (`hal/usb_bc12.S`), Mentor
 HSDMA DMA (`hal/usb_dma.S`), and MT6795 boot-time bring-up
-(`usb_boot_init` from `platform_init`) are implemented and
+(`usb_boot_init`, currently disconnected from `platform_init` until
+the INFRA clock bits are recovered and silicon access is confirmed)
+are implemented and
 validated against fake register blocks on QEMU (23 cases in
 `tests/unit/test_usb_ep0.sh`). Remaining for enumeration: silicon
 confirmation of all register paths, the INFRACFG

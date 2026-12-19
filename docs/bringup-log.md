@@ -673,6 +673,29 @@ reboot
   `platform_init`". If no stripe: build the 2026-12-15 tree (pre-#146) and
   step forward commit by commit.
 
+### 2026-12-19 — font/TTF/Segoe revert test: still BLU splash
+
+- **Image**: commit `93cd51f` (restore 8x8 bitmap font, delete TTF
+  rasterizer/atlases and `.fontdata`/`.ttfscratch`), `build/boot-kshell.img`
+  sha256 `26b5196c6d157c994354542640f2468eda0415bf79c46684bf9ce09afa88c6af`,
+  65,536 B; flat payload sha256
+  `ae145927a3916f1e1d869995008b7ebfae8f8ef41235d94250867f9b4a50da50`.
+- **Flash**: pushed to `/sdcard/ainaos-stock/boot-fontrevert.img`, device
+  sha256 matched; prior p7 backed up to
+  `/sdcard/ainaos-stock/p7-before-fontrevert.img` (16 MiB); `su -c dd
+  bs=4096` to `/dev/block/mmcblk0p7`, `sync`; 16-block p7 readback sha256
+  `26b5196c...` identical.
+- **Observed**: rebooted → **stuck on BLU splash** (user-confirmed; no
+  stripes, no AINAOS UI/console). The font/TTF/Segoe change was not the boot
+  regression.
+- **Restore**: TWRP recovery adb shell (uid 0) `dd if=/sdcard/ainaos-stock/stock-boot.img of=/dev/block/mmcblk0p7 bs=4096 && sync`;
+  16 MiB readback sha256
+  `cf2b71c189bdff37da6a46dc9f115481b950142946069fe3f292627e8b2e47e4`
+  matches stock.
+- **Next**: bisect the remaining delta from the booting
+  2026-12-14 image (SMP reset park `270d3b8`, buddy/slab `6a57ffe`, sync
+  guard `ac6b8dd`, early-stripe path).
+
 ---
 
 ## 2026-12-14 — Root cause of the kernshell no-boot: ELF packed as kernel

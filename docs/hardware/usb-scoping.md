@@ -151,11 +151,16 @@ Done (validated against a fake MUSB HDRC regfile on QEMU):
   `dma-tx`/`dma-rx`/`dma-abort` cases against the fake DMA window.
 - Boot-time bring-up wiring: `usb_boot_init()` (clock ungate →
   INFRA hook → reset pulse → PHY power-on → HS slew → EP0 →
-  endpoints → `INTRUSBE=0xF7` restore → SPI 73 route) called from
-  `platform/mt6795/platform_init.S` after MMU/GIC init.
-  MT6795-only by construction (excluded from QEMU builds, and the
-  body is `PLATFORM_MT6795`-guarded); compile-verified via the
-  mt6795 kernshell build.
+  endpoints → `INTRUSBE=0xF7` restore → SPI 73 route) was called
+  from `platform/mt6795/platform_init.S` after MMU/GIC init, but its
+  call is disabled on the boot path: the INFRA `MT_CG_INFRA_USB(_MCU)`
+  gate bits are still unknown, and touching the unconfirmed PERICFG/PHY
+  paths while those clocks may be gated hung early boot before any
+  framebuffer flush. Re-enable only after those clock bits are
+  recovered and silicon access is confirmed. MT6795-only by
+  construction (excluded from QEMU builds, and the body is
+  `PLATFORM_MT6795`-guarded); compile-verified via the mt6795
+  kernshell build.
 - CDC-ACM data plane + shell bridge (`hal/usb_cdc.S`):
   `usb_cdc_service()` pumps EP0 (INDEX re-selected to 0 each call),
   then — only after SET_CONFIGURATION (`g_usb_ep0_config != 0`) —
