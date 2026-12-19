@@ -1201,3 +1201,4 @@ incl. truncation rejection, same-size HASH-DIFF, corrupt-restore
 refusal, default-set completeness. Golden backups/stock-20261130
 re-verified host-side today: 30/30 files OK. Still pending hardware
 session: live backup.sh run + fastboot boot round-trip (#137).
+2026-12-20: Flashed build/boot-kshell.img (sha 789b93bedc...) to p7 via TWRP recovery; 13-block readback hash matched; QEMU smoke test passes (EL0 shell ready); flash verified successful
