@@ -74,6 +74,12 @@ done
 command -v "$FASTBOOT" >/dev/null 2>&1 || { echo "restore.sh: fastboot not found (set \$FASTBOOT)" >&2; exit 1; }
 devices=$("$FASTBOOT" devices 2>/dev/null || true)
 [ -n "$devices" ] || { echo "restore.sh: no device in fastboot mode" >&2; exit 1; }
+ndev=$(printf '%s\n' "$devices" | grep -c .)
+if [ "$ndev" -gt 1 ]; then
+    echo "restore.sh: $ndev devices in fastboot mode — refusing to guess which one to flash" >&2
+    echo "restore.sh: disconnect the others, or flash manually with: fastboot -s <serial> flash <part> <img>" >&2
+    exit 1
+fi
 
 plan=$(printf '%s' "$parts" | tr ' ' ',')
 plan=${plan#,}
