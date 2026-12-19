@@ -94,21 +94,13 @@ physical `1440×2560` (`S ≈ 3.69` on BLU Pure XL, 1440×2560 in QEMU tests):
 | `lime` | `#DFFF5E` | TOOLS accent: drawer accent bar, eMMC icon, focus border, chip label |
 | `sky` | `#7FD4FF` | IRQ icon accent, chip label |
 
-- **Typography:** Segoe UI alpha atlases pre-rendered on the host
-  (`tools/gen_font_segoe.py` → `gui/bridge/fb_segoe_hal.S`), blended
-  per-pixel by `gui/bridge/fb_font_hal.S` (the old scaled 8×8 bitmap
-  font is retired; advances/layout are unchanged):
-  - Classic API (`fb_draw_char` family): **Segoe UI Regular** exact-size
-    atlases at cells 8/16/24/32/48/128 (scales 1/2/3/4/6/16; other
-    scales resample from Regular 128).
-  - AA API (`fb_draw_char_aa`, HOME): **Segoe UI Light** at
-    16/24/32/48; **Bold 128** for sizes ≥ 64 (hero calendar numeral).
-  - Giant lock numerals (hour/minute): scale 22 via Regular resample.
-  - Tile values: Regular scale 2 (`ui_kv_*_p` paper variants on dark
-    cards, `ui_kv_*` ink variants on accent).
+- **Typography:** Single bitmap family (Gucina wordmark = Segoe WP
+  stand-in), multiple scales from the same raster font:
+  - Giant lock numerals (hour/minute): scale 22, bleeding toward edges.
+  - Screen/tile headers: `800`-equivalent weight at scale 3–5.
+  - Tile values: `600`-equivalent, scale 2 (`ui_kv_*_p` paper variants on
+    dark cards, `ui_kv_*` ink variants on accent).
   - Metro convention: crisp uppercase labels for telemetry tiles.
-  - The baked dashboard wordmark remains the separate Gucina bitmap
-    (`fb_draw_wordmark`, unchanged).
 
 ### 3.3 Implemented HOME dashboard (WP7 start screen, `#123`–`#125`)
 

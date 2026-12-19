@@ -111,25 +111,6 @@ eret
 adr x1, __stack_top
 mov sp, x1
 
-// Relocate .fontdata from its packed LMA (right after .data, i.e. at
-// __bss_start) to its VMA after .bss, before the zero loop below
-// overwrites the source hole. No overlap: dst starts at __bss_end,
-// past the end of the source range. (Boot-latency trim: the flat
-// payload carries no multi-MB zero hole for LK to inflate.)
-adrp x0, __bss_start
-add x0, x0, :lo12:__bss_start        // src = LMA
-adrp x1, __fontdata_start
-add x1, x1, :lo12:__fontdata_start   // dst = VMA
-adrp x2, __fontdata_end
-add x2, x2, :lo12:__fontdata_end
-fontdata_copy_loop:
-cmp x1, x2
-b.hs fontdata_copy_done
-ldr x3, [x0], #8
-str x3, [x1], #8
-b fontdata_copy_loop
-fontdata_copy_done:
-
 // Zero .bss. The linker marks it NOLOAD, so the loader may leave it
 // uninitialized (LK does on hardware). Do this before any .bss use.
 adrp x1, __bss_start
