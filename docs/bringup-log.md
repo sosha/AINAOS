@@ -626,6 +626,29 @@ reboot
 
 ---
 
+## 2026-12-19 — mkbootimg --mtk-gz-dtb format regression fixed (ac6b8dd)
+
+- **Status**: not yet flashed; root cause found by inspecting `build/*.img`
+  on disk (no device access during the session).
+- **Evidence**: commit `ac6b8dd` (2026-12-18) rewrote `--mtk-gz-dtb` to place
+  the FDT as a separate page-aligned section excluded from `kernel_size`,
+  claiming to match stock. The stock image's DTB at `0x623888` is *inside*
+  `kernel_size 0x629DA1`, and both images that booted (2026-12-13/14) used
+  kernel_size = gzip + FDT combined. `build/boot.img` was rebuilt with the
+  new format (Dec 18 00:58, sha256 `8b843ec4...` pre-fix) — if that image was
+  flashed, LK's `boot_linux_fdt` saw no FDT where kernel_size ends and the
+  kernel never started. `tests/unit/test_mkbootimg.sh` (which asserts the
+  proven format) failed after the commit, confirming the regression.
+- **Fix**: `tools/mkbootimg.py` reverted to the proven layout: FDT appended
+  to the gzip stream, counted in `kernel_size`. Unit test passes again.
+- **Image**: `build/boot-kshell.img` sha256
+  `8ca75616fe4791b806a7e2f90d785f9b9e1d35d18d44b534240b1e2ea3ef1870`
+  (88,064 B; kernel_size 85,435 B = gzip 85,136 B + FDT 299 B; decompressed
+  payload 211,048 B starting `a9 00 38 d5`, not ELF).
+- **Next**: flash per `docs/flash-checklist.md`, record observed result.
+
+---
+
 ## 2026-12-14 — Root cause of the kernshell no-boot: ELF packed as kernel
 
 - **Device**: BLU Pure XL (FAQCJZGYSGQW6HEA), TWRP adb + root.

@@ -182,10 +182,13 @@ def pack(
 
     header = bytearray(page_size)
     header[OFF_MAGIC:OFF_MAGIC + 8] = MAGIC
-    # kernel_size counts the gzip-compressed kernel ONLY (stock format).
-    # The DTB, if present, is appended as a separate page-aligned section
-    # after the kernel and is NOT counted in kernel_size — matching the
-    # stock BLU Pure XL boot image layout.
+    # kernel_size counts the whole kernel blob LK hands to boot_linux_fdt.
+    # For --mtk-gz-dtb that is gzip(kernel) + FDT, as in the stock BLU Pure
+    # XL boot.img (kernel_size 0x629DA1 with the DTB at 0x623888 inside it)
+    # and as in both images that booted on 2026-12-13/14. Do NOT move the
+    # DTB into a separate section outside kernel_size: that format has
+    # never booted on this device (commit ac6b8dd tried it; the Dec 18
+    # image built that way did not run).
     struct.pack_into("<I", header, OFF_KERNEL_SIZE, len(kernel))
     struct.pack_into("<I", header, OFF_KERNEL_ADDR, kernel_addr)
     struct.pack_into("<I", header, OFF_RAMDISK_SIZE, len(ramdisk))
@@ -204,7 +207,7 @@ def pack(
     def page_pad(blob: bytes) -> bytes:
         return blob + b"\x00" * (align_up(len(blob), page_size) - len(blob))
 
-    return bytes(header) + page_pad(kernel) + page_pad(dtb) + page_pad(ramdisk) + page_pad(second)
+    return bytes(header) + page_pad(kernel) + page_pad(ramdisk) + page_pad(second)
 
 
 def parse(img: bytes) -> dict:
@@ -289,9 +292,11 @@ def main() -> int:
         return 1
     dtb = b""
     if args.mtk_gz_dtb:
-        gz = gzip.compress(kernel, mtime=0)
-        dtb = build_minimal_mt6795_dtb()
-        kernel = gz  # kernel_size = gzip size only (stock format); DTB is separate section
+        # Proven-on-device format (2026-12-13/14 boots, stock layout): the
+        # FDT is appended to the gzip stream and kernel_size covers both.
+        # LK's mtk boot_linux_fdt finds the FDT after the decompressed
+        # kernel; a separate non-counted section has never booted here.
+        kernel = gzip.compress(kernel, mtime=0) + build_minimal_mt6795_dtb()
     ramdisk = b""
     if args.ramdisk:
         with open(args.ramdisk, "rb") as f:
@@ -305,7 +310,7 @@ def main() -> int:
         kernel,
         ramdisk,
         second,
-        dtb=dtb if args.mtk_gz_dtb else b"",
+        dtb=dtb,
         page_size=args.page_size,
         kernel_addr=args.kernel_addr,
         ramdisk_addr=args.ramdisk_addr,
@@ -354,7 +359,7 @@ def main() -> int:
     print(f"  total size   : {len(img)} bytes (limit {BOOT_PARTITION_LIMIT})")
     print(f"  kernel       : {hdr['kernel_size']} bytes @ 0x{hdr['kernel_addr']:08X}")
     if args.mtk_gz_dtb:
-        print(f"  dtb          : {len(dtb)} bytes (appended after kernel, not in kernel_size)")
+        print(f"  dtb          : appended to gzip stream, inside kernel_size")
     print(f"  ramdisk      : {hdr['ramdisk_size']} bytes @ 0x{hdr['ramdisk_addr']:08X}")
     print(f"  second       : {hdr['second_size']} bytes @ 0x{hdr['second_addr']:08X}")
     print(f"  tags         : 0x{hdr['tags_addr']:08X}")
