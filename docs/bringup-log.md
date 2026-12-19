@@ -76,7 +76,6 @@ Format:
 | secro | 6291456 | a01c6c6cf2f98f87644509cd7fc796df79f49b2f49ad2d0ce40ac41d772ed7ce |
 | para | 524288 | d482f77e3f4f35298d6e30a03de2ca566b047769a733185ad35d8393b4ef3282 |
 | logo | 8388608 | dbef688215262b8448376b75e92bff59d62f5a22712cb4f96b5a9d1401d9e03f |
-| frp | 1048576 | ba05940669a37332ac6a826ec41ede495183ac3e8f5c22e912f32e4976b9d689 |
 | expdb | 10485760 | 64387547180dce694850e527c25ad1bcf10cecc0c7a5cbaf7a960c47166400c8 |
 | tee1 | 5242880 | 46b1afd797b82c99518c6ab6f25f160117879153789febf8cc418215c55b7b5f |
 | tee2 | 12976128 | a704b2773547a8ebdb003f88d308a00572fdf44a2582348469825a72d3040e90 |
@@ -627,6 +626,108 @@ reboot
 
 ---
 
+## 2026-12-19 — mkbootimg --mtk-gz-dtb format regression fixed (ac6b8dd)
+
+- **Status**: not yet flashed; root cause found by inspecting `build/*.img`
+  on disk (no device access during the session).
+- **Evidence**: commit `ac6b8dd` (2026-12-18) rewrote `--mtk-gz-dtb` to place
+  the FDT as a separate page-aligned section excluded from `kernel_size`,
+  claiming to match stock. The stock image's DTB at `0x623888` is *inside*
+  `kernel_size 0x629DA1`, and both images that booted (2026-12-13/14) used
+  kernel_size = gzip + FDT combined. `build/boot.img` was rebuilt with the
+  new format (Dec 18 00:58, sha256 `8b843ec4...` pre-fix) — if that image was
+  flashed, LK's `boot_linux_fdt` saw no FDT where kernel_size ends and the
+  kernel never started. `tests/unit/test_mkbootimg.sh` (which asserts the
+  proven format) failed after the commit, confirming the regression.
+- **Fix**: `tools/mkbootimg.py` reverted to the proven layout: FDT appended
+  to the gzip stream, counted in `kernel_size`. Unit test passes again.
+- **Image**: `build/boot-kshell.img` sha256
+  `8ca75616fe4791b806a7e2f90d785f9b9e1d35d18d44b534240b1e2ea3ef1870`
+  (88,064 B; kernel_size 85,435 B = gzip 85,136 B + FDT 299 B; decompressed
+  payload 211,048 B starting `a9 00 38 d5`, not ELF).
+- **Next**: flash per `docs/flash-checklist.md`, record observed result.
+
+### 2026-12-19 — hardware result: current HEAD hangs at BLU splash
+
+- **Device**: BLU Pure XL `FAQCJZGYSGQW6HEA`, TWRP adb `dd` to p7 with
+  readback verification.
+- **Baseline re-verified first**: `boot-kshell.img` from 2026-12-14
+  (`7eaead33...`, 53,248 B) flashed → **booted AINAOS** (user-confirmed).
+  Hardware, touch path and the proven image format are healthy.
+- **Current HEAD** (`b6dff51` build, image `8ca75616...`, 88,064 B): flashed
+  (21+1 blocks, sync, readback prefix matches) → **stuck on the BLU splash**
+  (LK logo stays, no AINAOS console/UI, no adbd). No WDT reset loop, so LK
+  accepted the image and the handoff was attempted; the hang is in the
+  kernel's early boot between `_start` and the first framebuffer marker.
+- **Delta vs the booting image**: nothing in the packer path (both are
+  gzip+FDT inside kernel_size) — only code since 2026-12-14: SMP reset park
+  at `_start` (`270d3b8`, #146), buddy/slab allocator (`6a57ffe`), sync
+  primitives + `task_sleep` guard (`ac6b8dd`), plus the larger payload
+  (140,360 B → 211,048 B).
+- **Restore**: stock `boot` `cf2b71c1...` written via TWRP `dd`, full 16 MiB
+  readback hash identical, stock Android boots (first boot re-runs dexopt
+  because the boot-classpath checksum changed).
+- **Next**: bisect the boot path on hardware. Start by checking whether the
+  red `fb_stripe_early` at Y=5 (drawn immediately after VBAR setup) appears
+  at all — that splits "hang before `_start` milestones" from "hang inside
+  `platform_init`". If no stripe: build the 2026-12-15 tree (pre-#146) and
+  step forward commit by commit.
+
+### 2026-12-19 — font/TTF/Segoe revert test: still BLU splash
+
+- **Image**: commit `93cd51f` (restore 8x8 bitmap font, delete TTF
+  rasterizer/atlases and `.fontdata`/`.ttfscratch`), `build/boot-kshell.img`
+  sha256 `26b5196c6d157c994354542640f2468eda0415bf79c46684bf9ce09afa88c6af`,
+  65,536 B; flat payload sha256
+  `ae145927a3916f1e1d869995008b7ebfae8f8ef41235d94250867f9b4a50da50`.
+- **Flash**: pushed to `/sdcard/ainaos-stock/boot-fontrevert.img`, device
+  sha256 matched; prior p7 backed up to
+  `/sdcard/ainaos-stock/p7-before-fontrevert.img` (16 MiB); `su -c dd
+  bs=4096` to `/dev/block/mmcblk0p7`, `sync`; 16-block p7 readback sha256
+  `26b5196c...` identical.
+- **Observed**: rebooted → **stuck on BLU splash** (user-confirmed; no
+  stripes, no AINAOS UI/console). The font/TTF/Segoe change was not the boot
+  regression.
+- **Restore**: TWRP recovery adb shell (uid 0) `dd if=/sdcard/ainaos-stock/stock-boot.img of=/dev/block/mmcblk0p7 bs=4096 && sync`;
+  16 MiB readback sha256
+  `cf2b71c189bdff37da6a46dc9f115481b950142946069fe3f292627e8b2e47e4`
+  matches stock.
+- **Next**: bisect the remaining delta from the booting
+  2026-12-14 image (SMP reset park `270d3b8`, buddy/slab `6a57ffe`, sync
+  guard `ac6b8dd`, early-stripe path).
+
+### 2026-12-19 — USB bring-up skip test: still BLU splash
+
+- **Image**: commit `1f76ebd` (`bl usb_boot_init` commented out in
+  `platform/mt6795/platform_init.S`), `build/boot-kshell.img` sha256
+  `c00f45962298c10a97e00a4cae4e62bd7dad0841cbf2c75cd35e44f873543bda`,
+  65,536 B.
+- **Flash**: pushed to `/sdcard/ainaos-stock/boot-nousb.img` (device sha256
+  matched); prior p7 backed up to
+  `/sdcard/ainaos-stock/p7-before-nousb.img`; `dd bs=4096` to
+  `/dev/block/mmcblk0p7`, `sync`; 16-block readback sha256 `c00f4596...`
+  identical.
+- **Observed**: rebooted → **still on BLU splash** (user-confirmed). USB
+  bring-up was not the boot regression.
+- **Restore**: stock `cf2b71c1...` written to p7 via recovery `dd bs=4096`,
+  `sync`; full 16 MiB readback sha256 `cf2b71c1...` identical.
+
+### 2026-12-19 — Return to known-booting 2026-12-14 image
+
+- **Restored working image**: `/sdcard/ainaos-stock/boot-kshell.img`
+  sha256 `7eaead33431163362bb5ba9e023c7b448a669979be3fbfc4c7c10850d9651c1e`
+  (53,248 B) written to p7 via recovery `dd bs=4096`, `sync`; 13-block
+  (53,248 B) readback sha256 identical.
+- **Observed**: **booted AINAOS** (user-confirmed); long-press Vol- opens
+  the console, long-press Vol- again opens the log.
+- **Baseline direction**: stop chasing HEAD regressions; build forward from
+  the 2026-12-14 base. Latest hanging tree archived on branch
+  `wip/dec19-boot-hang` (`1f76ebd`); new work continues on
+  `bringup/dec14` based on commit `67e88de` (its built image
+  `c55c999c...` was also hardware-verified booting with working touch).
+
+---
+
 ## 2026-12-14 — Root cause of the kernshell no-boot: ELF packed as kernel
 
 - **Device**: BLU Pure XL (FAQCJZGYSGQW6HEA), TWRP adb + root.
@@ -943,4 +1044,160 @@ boot order are the `expdb_init` 4096-block scan (boot/start) and
 `llm_host_query` startup inference, which `shell_run` runs *before* the
 first `fb_ui_render`. Touch/Diagnostics are unaffected once up.
 
+---
 
+## 2026-12-15 - Windowed EL0 apps: launch/touch/composite (#56 full stack, QEMU-verified)
+
+Implemented the full remaining #56 stack host-side (device verification
+pending — the phone is busy with parallel worktree work):
+
+- `kernel/win.S`: one windowed EL0 app at a time. Offscreen surface
+  (1200×1440 px in .bss) mapped via new `user_map_fb_surface`
+  (`hal/mmu_hal.S`); `SYS_FB_FLUSH` composites surface → frontbuffer
+  at the window rect (120, 520); `SYS_TOUCH_READ` (35) event queue
+  (down/up, window-local coords, owner-only, blocking-yield read);
+  `win_launch`/`win_close`/`win_poll` lifecycle with expdb
+  `WINPID=`/`WINERR=` records.
+- Launcher: HOME "AppDemo" tile (Word split 2×1 + new 1×1 tile, hit
+  45) → `APP.DEMO` capability (registry #7) → `flat_exec` of the
+  embedded `user/appdemo.S` (built via `make appdemo`, embedded by
+  `user/appdemo_blob.S`). Shell routing: in-window tap → queued to
+  app, outside tap / keypad LONG → close, app self-exit reaped in
+  idle (hit 46 = routed). Skill: shell idle loops now yield every
+  iteration (both platforms) so EL0 tasks get slices — the QEMU
+  `rl_wfi` branch previously starved them indefinitely.
+- Bugs found en route: `APPDEMO_AINA` defined after use in the
+  Makefile (prerequisites expanded empty → stale .incbin blob);
+  64-bit loads of adjacent 4-byte app globals (`fb_w`/`fb_h`)
+  writing past the window and corrupting kernel globals; HOME
+  re-render after launch clobbering the first composite; coord
+  registers clobbered across `win_touch_route` at shell call sites.
+
+**Tests:** `test_appdemo.sh` PASS (tile launch → orange composite →
+in-window tap → lime re-composite → up → outside close → relaunch);
+`test_touch_home`, `test_gui`, `test_lumen_home`, `test_fbhello`,
+`test_el0`, `test_pda` all PASS.
+
+**Build:** `make PLATFORM=mt6795 kshellimg` — image sha256
+`fe0ae3d9f540d0139c7578c3cc0ea94addbc4e73bd72adf5046c34a6222bcf98`,
+55,296 B (flat 147,160 B, starts `f4 03 00 aa`). **Not flashed yet:**
+EL0 exec + FB mapping on MT6795 silicon is the remaining verification
+(previous p7 `c55c999c...` still live; flash when the phone frees up).
+
+**Observed (device tests 2026-12-15):** merged-tree image
+`cfe69bad...` — AppDemo tile missing (render loop still bounded at 15
+tiles; fixed to 16). Boot timeline from expdb: shell created 4.3 s,
+touch probe done 4.6 s, first touch 36.8 s — the gap was the old
+boot-path LLM query (spawn-wait + initial inference) blocking render
+and input. Power-key edges latch (`PKEDGE`) but backlight blanking
+does nothing (PWM path — diagnostics added: `PKRD=`/`PKWR=` init
+results were 0x5/0x0, so PMIC comms work; duty path suspect).
+
+Image `6b39568d` (boot reorder: render before any LLM work, daemon
+spawn deferred) — touch responsive at ~5 s (remaining time is the
+pre-shell expdb scan + boot chain). AppDemo tap froze the phone at
+first composite: expdb fault records (`FESR=0x96000044`,
+`FFAR=0x208f229b5e0`, `WBLITST=0x100001680`) pinpointed a 64-bit load
+of the 32-bit `g_fb_stride` merging `g_fb_ovl_en` above it.
+
+Image `fdbca804` (stride load fixed to `ldr w23`) — inside-tap works
+on hardware (accent cycles, `WBLITST=0x1680`), but the outside-tap
+close froze: `FESR=0x96000061`, `FFAR=0xd`, FELR in `win_evt_push` —
+the seq temp `ldr w12` clobbered the slot pointer in `x12` (QEMU's
+identity map covers VA 0, masking it; MT6795 faults). Fixed to `w13`.
+That image also carries: chunked expdb scan (4096 single-block reads
+→ 32×128 multi-block; shell-created 4.3 s → ~2 s), the AI supervisor
+task + `SYS_AI_START` (PID-1-only, detached ppid) with init-side
+ensure, wait-only shell queries, and fault-path expdb logging
+(`EL0ESR/EL0FAR/FESR/FFAR/FELR`).
+
+**Boot-trim (host):** `.fontdata` LMA packed after `.data` with an
+early copy loop in `start.S` — flat payload 11.4 MB (incl. a 7.3 MB
+zero hole for .bss) → 4.06 MB; LK inflate output shrinks accordingly.
+
+Stock Android restored (`cf2b71c1` boot + `dbef6882` logo verified)
+per owner request; AINAOS test image `ccf5d1c5...` (build/boot-kshell.img,
+243,712 B) built and ready — flash + full retest (outside-close,
+power blank via `PWMDUTY`/`PKBLANK` logs, boot-to-touch time) when
+the phone is next in TWRP.
+
+**#48 PMIC fallbacks implemented (host, 2026-12-15):**
+`platform_poweroff_fallback` (RTC BBPU pull-low via PWRAP at 0x8000:
+unlock seq, F32KOB, BBPU=0x4309, ~1 s charger grace then TOPRGU
+reset) and a PMIC full-reset second layer in
+`platform_reset_fallback` (TOP_RST_MISC SET 0x0168/0x80C4 after
+TOPRGU). `test_reset.sh` PASS incl. the 8-write PMIC sequence.
+Device test image `1d26a94e...` (243,712 B) ready for the next
+TWRP flash alongside the outside-close fix verification.
+
+**#49 settings screen + stock PWM sequence (host, 2026-12-15):**
+screen 11 Settings (BRIGHTNESS−/+ via new `pwm_set_level` —
+duty + EN bit + commit in stock `ddp_pwm` order, which also
+upgrades blank/unblank; VOLUME−/+ stored and persisted with the
+notes block, applied when the audio driver lands). Applied
+brightness replays at boot when idx < 8. `test_settings.sh` PASS
+(pwrself fakes: duty sequence 896→1023-clamp→0, EN cleared at
+idx0, volume stored); `test_pwrkey.sh` PASS unchanged. Test
+image `ce467a98...` supersedes `f3cd1fa5...` for the next flash
+(also re-verifies outside-close + `PWMDUTY` backlight diagnosis).
+
+**#49 clock screen + Notes persistence (host, 2026-12-15):** screen
+10 Clock (big live time from `clock_now_sod`, TZ±/ALARM±/ARM tap
+buttons hits 50–54; lock numerals now live too) and Notes slots
+persisted to a CRC-checked block at expdb partition block 0 (save
+on `note`, load at bring-up). `test_pda.sh` PASS incl. TZ/alarm
+tap peeks and persist-buffer magic+payload asserts (QEMU stub disk
+reformats per boot, so cross-reboot persistence is proven on the
+next hardware flash). Test image `f3cd1fa5...` supersedes
+`1d26a94e...` for that session.
+
+**#47 battery_mv via MT6332 AUXADC BATSNS (host, 2026-12-15):**
+stock `PMIC_IMM_GetOneChannelValue` sequence implemented in
+`hal/charger_hal.S` (BATSNS_EN, MT6331 AP clock config, CLEAR/SET
+request, ADC0 ready poll, `mv = raw*25/16`); `test_battery_aux.sh`
+PASS (2572→4018mV/95%, 2048→3200mV/0%, never-ready→unknown);
+existing `test_battery.sh` still PASS. Remaining: silicon
+comparison vs stock percentage at next TWRP session.
+
+
+
+**#58 CDC-ACM shell bridge (host, 2026-12-15):** `hal/usb_cdc.S`
+pumps EP0 from the readline idle loop and bridges EP2/EP3 bulk to
+the shell rings (RX via `uart_rx_push`, TX teed from `uart_putc`,
+2048 B ring, SET_CONFIGURATION gate, RESET/DISCONNECT flush +
+endpoint reprogram). `test_usb_ep0.sh` PASS incl. new `cdc-tx`,
+`cdc-rx`, `cdc-reset`; `test_uart.sh`/`test_shell.sh` still PASS.
+MT6795 test image `3766b039...` (249,856 B) supersedes `ce467a98...`
+for the next flash; remaining #58 acceptance (host sees ttyACM,
+shell over USB, replug without reboot) needs that hardware session.
+
+**#18 panic blink channel = vibrator (host, 2026-12-15):** stock
+cust_leds leaves RGB notification LEDs MODE_NONE on this board, so
+hal/led_hal.S now drives the MT6331 vibrator LDO via PWRAP
+(DIGLDO_CON12 EN bit10, DIGLDO_CON20 VOSEL=5/2.8V stock order).
+led_heartbeat ends OFF (toggle-only version would latch the motor
+on after boot). test_led.sh PASS (init/toggle 1,0,1,0/set/
+heartbeat vs fake PMIC, ledelf image); test_fault.sh + test_shell.sh
+still PASS. MT6795 image 92b59c6e... supersedes 3766b039... for the
+next flash (physical buzz + #58 enumeration checks ride along).
+
+**#146 SMP reset-park for secure=on (host, 2026-12-15):** secondaries
+that firmware starts at the reset vector now park at _start on a
+.data release flag (immune to the BSS-zero race) before any MMIO;
+smp_init phase-A releases them (no HVC needed where PSCI is
+SMC@EL3), phase-B CPU_ONs only still-off cores. test_smp.sh PASS
+all cases incl. new single-banner assert; shell/stage2/fault
+regressions PASS. MT6795 image 9eb9b20b... supersedes 92b59c6e...
+(also protects kernshell builds if LK ever releases all cores).
+
+**#109 backup tooling hardening (host, 2026-12-15):** backup.sh now
+size-checks every capture against the device (wc -c) so a truncated
+USB read aborts instead of entering the manifest, gzip-checks the
+nvram tarball, and drops stale captures on --force. verify_backup.sh
+accepts the legacy 2-field manifest format and tolerates CRLF/mixed
+endings (the golden MANIFEST.sha256 has both). restore.sh refuses
+ambiguous multi-device fastboot. test_backup109.sh: 32 checks PASS
+incl. truncation rejection, same-size HASH-DIFF, corrupt-restore
+refusal, default-set completeness. Golden backups/stock-20261130
+re-verified host-side today: 30/30 files OK. Still pending hardware
+session: live backup.sh run + fastboot boot round-trip (#137).
