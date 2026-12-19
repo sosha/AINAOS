@@ -1202,3 +1202,5 @@ refusal, default-set completeness. Golden backups/stock-20261130
 re-verified host-side today: 30/30 files OK. Still pending hardware
 session: live backup.sh run + fastboot boot round-trip (#137).
 2026-12-20: Flashed build/boot-kshell.img (sha 789b93bedc...) to p7 via TWRP recovery; 13-block readback hash matched; QEMU smoke test passes (EL0 shell ready); flash verified successful
+
+**2026-12-20 (device session):** Flashed `build/boot-kshell.img` (53,248 B, sha256 `274bf37dc361561fe472590e88390f2cd539223c9ce41f4fe6651b0cd4cfdb39`, combined vectorized `memcpy` #220 + `fb_rect` #160 build from `bringup/dec14` baseline `67e88de`) to partition **p7** via TWRP recovery `dd bs=4096`. **Booted successfully** — AINAOS console accessible (long-press Vol−), GUI renders, **touch input working** (photos: `WhatsApp Image 2026-12-20 at 1.37.25 AM.jpeg` / `...1.37.26 AM.jpeg`). Readback verify: 13-block dd readback SHA-256 matched build image exactly (`274bf37dc...`). QEMU smoke pre-flash passed (EL0 shell ready). Pre-flash guardrail `tests/unit/test_mkbootimg.sh` all PASS.

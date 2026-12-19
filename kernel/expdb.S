@@ -128,6 +128,8 @@ g_expdb_in_log:
 .align 8
 g_expdb_rec_buf:
     .zero EXPDB_REC_SIZE             // one record being built/scanned
+g_expdb_scan_buf:
+    .skip 128 * EXPDB_REC_SIZE       // chunked-scan staging (128 records)
 
 .section .text
 .align 4
