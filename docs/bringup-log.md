@@ -647,6 +647,32 @@ reboot
   payload 211,048 B starting `a9 00 38 d5`, not ELF).
 - **Next**: flash per `docs/flash-checklist.md`, record observed result.
 
+### 2026-12-19 — hardware result: current HEAD hangs at BLU splash
+
+- **Device**: BLU Pure XL `FAQCJZGYSGQW6HEA`, TWRP adb `dd` to p7 with
+  readback verification.
+- **Baseline re-verified first**: `boot-kshell.img` from 2026-12-14
+  (`7eaead33...`, 53,248 B) flashed → **booted AINAOS** (user-confirmed).
+  Hardware, touch path and the proven image format are healthy.
+- **Current HEAD** (`b6dff51` build, image `8ca75616...`, 88,064 B): flashed
+  (21+1 blocks, sync, readback prefix matches) → **stuck on the BLU splash**
+  (LK logo stays, no AINAOS console/UI, no adbd). No WDT reset loop, so LK
+  accepted the image and the handoff was attempted; the hang is in the
+  kernel's early boot between `_start` and the first framebuffer marker.
+- **Delta vs the booting image**: nothing in the packer path (both are
+  gzip+FDT inside kernel_size) — only code since 2026-12-14: SMP reset park
+  at `_start` (`270d3b8`, #146), buddy/slab allocator (`6a57ffe`), sync
+  primitives + `task_sleep` guard (`ac6b8dd`), plus the larger payload
+  (140,360 B → 211,048 B).
+- **Restore**: stock `boot` `cf2b71c1...` written via TWRP `dd`, full 16 MiB
+  readback hash identical, stock Android boots (first boot re-runs dexopt
+  because the boot-classpath checksum changed).
+- **Next**: bisect the boot path on hardware. Start by checking whether the
+  red `fb_stripe_early` at Y=5 (drawn immediately after VBAR setup) appears
+  at all — that splits "hang before `_start` milestones" from "hang inside
+  `platform_init`". If no stripe: build the 2026-12-15 tree (pre-#146) and
+  step forward commit by commit.
+
 ---
 
 ## 2026-12-14 — Root cause of the kernshell no-boot: ELF packed as kernel
