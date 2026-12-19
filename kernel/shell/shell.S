@@ -1375,6 +1375,7 @@ clock_uptime_s:
     ret
 
 // clock_now_sod() -> x0 = local seconds-of-day (0..86399)
+.global clock_now_sod
 .type clock_now_sod, @function
 clock_now_sod:
     stp x29, x30, [sp, #-16]!

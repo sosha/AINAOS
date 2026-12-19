@@ -15,6 +15,9 @@
 .global g_lumen_tab
 g_lumen_tab:
     .zero 4                          // active HOME tab 0..3 (0 = Home)
+.global ui_clock_buf
+ui_clock_buf:
+    .zero 16                         // clock buffer "HH:MM" + NUL (bitmap digits)
 
 .section .text
 .align 4
@@ -114,20 +117,67 @@ tb_loop:
     add x22, x22, #1
     b tb_loop
 tb_done:
-    // Top-right: static clock + battery outline.
-    sub x0, x19, #280
-    sub x1, x21, #32
-    lsr x1, x1, #1
-    adr x2, lumen_time_str
-    LOAD32 w3, 0xFFFFFFFF
-    mov w4, #32
+    // Top-right: live clock + battery outline + level fill.
+    // Live HH:MM from clock_now_sod into ui_clock_buf (bitmap digits).
+    bl clock_now_sod                 // x0 = seconds-of-day (0..86399)
+    mov x9, #60
+    udiv x22, x0, x9                 // total minutes since midnight
+    udiv x23, x22, x9                // hh
+    msub x24, x23, x22, x9           // mm = total - hh*60
+    adrp x25, ui_clock_buf
+    add x25, x25, :lo12:ui_clock_buf
+    // Format hh (2 digits)
+    mov w0, w23
+    mov x1, x25
+    bl fmt2dec
+    mov x25, x1                      // x1 advanced by 2
+    mov w9, #':'
+    strb w9, [x25], #1
+    // Format mm (2 digits)
+    mov w0, w24
+    mov x1, x25
+    bl fmt2dec
+    mov x25, x1
+    strb wzr, [x25]                  // null terminator
+    // Draw clock text (COL_HOME_MUTED, scale 3).
+    sub x0, x19, #280                 // clock x = W - 280
+    sub x1, x21, #32                  // clock y = tab_h - 32
+    lsr x1, x1, #1                    // center vertically
+    adrp x2, ui_clock_buf
+    add x2, x2, :lo12:ui_clock_buf
+    LOAD32 w3, 0xFF8A8A8A            // muted grey
+    mov w4, #0
+    mov w5, #3
     bl gui_fb_draw_text_aa
-    sub x0, x19, #96
-    sub x1, x21, #28
-    lsr x1, x1, #1
-    mov x2, #6                       // battery glyph
+    // Draw battery outline glyph + live level fill.
+    sub x0, x19, #96                  // battery x = W - 96
+    sub x1, x21, #28                  // battery y = tab_h - 28
+    lsr x1, x1, #1                    // y = (tab_h - 28) / 2 (center vertically)
+    mov x2, #6                        // battery glyph
     LOAD32 w3, 0xFFFFFFFF
     bl gui_fb_draw_icon
+    bl battery_mv                     // x0 = mV or -errno
+    cmp x0, #0
+    b.lt tb_batt_done                 // unknown level: outline only
+    bl battery_pct                    // w0 = 0..100
+    cmp w0, #100
+    b.ls 1f
+    mov w0, #100
+1:
+    mov x9, #20
+    mul x10, x0, x9
+    mov x9, #100
+    udiv x10, x10, x9                // w = pct*20/100
+    cbz x10, tb_batt_done
+    // interior rect: x+2, y+9, w = pct*20/100, h = 10
+    mov x0, x19
+    sub x0, x0, #94                   // interior x = W - 94
+    add x1, x1, #9                    // interior y = battery_y + 9
+    mov x2, x10                       // w
+    mov x3, #10                       // h
+    LOAD32 w4, 0xFF8A8A8A
+    bl gui_fb_draw_rect
+tb_batt_done:
 
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
@@ -178,6 +228,23 @@ tbh_miss:
 tbh_ret:
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// fmt2dec(w0 = value 0..99, x1 = output ptr)
+// writes two ASCII digits at [x1] and [x1+1], advances x1 by 2.
+.global fmt2dec
+.type fmt2dec, @function
+fmt2dec:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x9, #10
+    udiv w2, w0, w9              // tens digit
+    msub w3, w2, w0, w9         // ones digit (w3 = w0 - w2*10)
+    add x2, x2, #48               // tens + '0'
+    add x3, x3, #48               // ones + '0'
+    strb w2, [x1], #1
+    strb w3, [x1], #1
     ldp x29, x30, [sp], #16
     ret
 
