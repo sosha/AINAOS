@@ -19,18 +19,23 @@ RGBA8888) and the visual rules are in `docs/gui-spec.md` §3.2/§3.3 —
 this document covers the *programming* surface.
 
 > Scope note: the toolkit primitives draw **kernel-side screens only**.
-> EL0 apps draw differently: `SYS_FB_INFO` (9) maps the framebuffer
-> into the task's user window and returns {va, width, height, stride,
-> fmt}; EL0 writes pixels directly there and calls `SYS_FB_FLUSH` (10)
+> EL0 apps draw differently: `SYS_FB_INFO` (9) maps a framebuffer into
+> the task's user window and returns {va, width, height, stride, fmt};
+> EL0 writes pixels directly there and calls `SYS_FB_FLUSH` (10)
 > (cache clean + scanout trigger). `user/lib/libaina.S` wraps both
-> (`aina_fb_info`/`aina_fb_flush`); `user/el0test.S` proves the path
-> (draws a rect from EL0, reads it back). A windowed/mailbox EL0 UI
-> on top of this is future work. "Launching an app" from
-> the launcher therefore means opening a screen/drawer or dispatching a
-> registered capability (§Capability Registry in `docs/gui-spec.md` §5);
-> EL0 exec (`user/sh`, `user/init`) is driven by init/the shell, not yet
-> by touch. Physical touch input is `#45`; today the same event handlers
-> are driven by shell injection commands (`tap`, `kpd`, `touch`).
+> (`aina_fb_info`/`aina_fb_flush`); `user/el0test.S` and
+> `user/fbhello.S` prove the direct path.
+>
+> **Windowed EL0 apps (#56, `kernel/win.S`)** go further: launched from
+> the launcher (HOME "AppDemo" tile → `APP.DEMO` capability), an app
+> draws into an offscreen kernel surface mapped by `SYS_FB_INFO`
+> (window geometry, not full-screen), and `SYS_FB_FLUSH` composites
+> the surface into the frontbuffer at the window rect. Touch taps are
+> routed by the shell: inside the window they are queued to the app
+> (`SYS_TOUCH_READ`, 35; window-local coords), outside they close the
+> app (kill + HOME re-render). One windowed app at a time (demo
+> scope). Physical touch input is `#45` (hardware-verified); the same
+> handlers are also driven by shell injection (`tap`, `kpd`, `touch`).
 
 ## Primitive API (`gui_fb_*`)
 
@@ -91,15 +96,19 @@ Labels are NUL-terminated ASCII in `.rodata`; the KV value is drawn at
 There is no blocking UI thread yet; events are dispatched synchronously
 and each handler re-renders:
 
-- **Shell injection (today):** `tap <x> <y>` → `ui_tap`;
+- **Shell injection:** `tap <x> <y>` → window routing → `ui_tap`;
   `kpd [<mask> [<hold_ms>]]` → keypad debounce → `kpd_dispatch_event`;
-  `touch [x y res]` → Synaptics probe/decode → `ui_tap`.
+  `touch [x y res]` → Synaptics probe/decode → window routing → `ui_tap`.
 - **Keypad events:** `1=NEXT` (focus+1), `2=PREV` (focus−1),
   `3=SELECT` (activate focused tile/drawer), `4=LONG` (≥600 ms,
   one-shot; toggles full-screen console).
-- A physical touch/key driver (`#45`) will feed the same `ui_tap` /
-  `kpd_dispatch_event` entry points; handlers must stay reentrant-safe
-  and always end in a render.
+- **Physical touch:** the DSX driver (`#45`, hardware-verified
+  2026-12-14) is polled from the shell idle loop; on the down-edge the
+  tap is routed first (`win_touch_route`): inside a windowed app's
+  rect it is queued to the app, outside it closes the app, otherwise
+  it reaches `ui_tap` as before. The keypad feeds `kpd_dispatch_event`
+  the same way (LONG closes a windowed app). Handlers must stay
+  reentrant-safe and always end in a render.
 
 ### Hit ids (`ui_tap` return values)
 
@@ -111,6 +120,8 @@ and each handler re-renders:
 | `2` | Core/Phone/IRQ tiles (status query + focus) and passive tiles (Memory, eMMC, System tall) |
 | `7` | Camera tile → CAPTURE drawer, Photos tile → CAPTURE, Shell tile → TOOLS, Settings tile → SYSTEM, drawer left card |
 | `8` | drawer right card |
+| `45` | AppDemo tile → launch windowed EL0 demo app (`APP.DEMO`) |
+| `46` | tap/touch routed to (or closing) the windowed app |
 
 Tapping a drawer card or tile runs `llm_host_query`, which executes the
 mapped capability through the registry (see `kernel/cap.S`) and shows
@@ -127,13 +138,18 @@ Memory, eMMC, Console, System, Shell, Settings). "Launching" a tile:
   SYSTEM drawer (tap again toggles the drawer closed)
 - Console → full-screen console · Core/Phone/IRQ → status query + focus
 - Drawer cards → capability invocation with result card
+- AppDemo (row 6 right cell; Word tile is now 2×1) → execs the embedded
+  windowed EL0 demo app (`APP.DEMO`, `kernel/win.S`); its window is
+  composited over HOME. Taps inside the window go to the app
+  (`SYS_TOUCH_READ`); a tap outside, keypad LONG, or the app exiting
+  closes it (kill + HOME re-render)
 
-Closing any app/screen is the same gesture everywhere: tap (anywhere on
-non-HOME screens returns HOME), `screen home`, or the keypad LONG/HOME
-paths. There is no per-app window lifecycle yet — screens are global
-state (`g_ui_screen`/`g_ui_drawer`/`g_ui_focus_p1`), which is the demo
-scope. EL0 windows/compositing are future work tied to `#45`; the
-raw EL0 draw path (mapped FB + flush, see scope note) exists today.
+Closing any kernel screen is the same gesture everywhere: tap
+(anywhere on non-HOME screens returns HOME), `screen home`, or the
+keypad LONG/HOME paths. Windowed EL0 apps have a real lifecycle
+(launch → run → kill/exit) but there is only one window at a time and
+kernel screens remain global state
+(`g_ui_screen`/`g_ui_drawer`/`g_ui_focus_p1`) — that is the demo scope.
 
 ## Small EL0 example: fbhello
 
@@ -147,6 +163,32 @@ prints `FBHELLO: PASS`. `tests/unit/test_fbhello.sh` installs it as
 an init service via AINA-FS (`/bin/custom`) and checks the PASS line.
 Use it as the template for EL0-drawn apps; kernel screens remain the
 path for the built-in surfaces above.
+
+## Windowed EL0 apps (compositor)
+
+`kernel/win.S` manages one windowed EL0 app at a time:
+
+- **Launch:** HOME "AppDemo" tile → `APP.DEMO` capability →
+  `win_launch` execs the embedded flat app (`user/appdemo.S` via
+  `user/appdemo_blob.S`) and records the owner pid + window rect
+  (120, 520, 1200×1440 on the 1440×2560 panel).
+- **Draw:** for the owner task, `SYS_FB_INFO` maps the offscreen
+  surface (`user_map_fb_surface`) and returns window-local geometry
+  (w/h/stride of the window). Other tasks keep the direct full-screen
+  mapping. `SYS_FB_FLUSH` by the owner first composites the surface
+  into the frontbuffer at the window rect, then runs the usual
+  cache-clean + scanout trigger.
+- **Input:** `SYS_TOUCH_READ` (35; `aina_touch_read(out, nonblock)` →
+  `{u32 type, u32 x, u32 y, u32 seq}`, window-local coords, type
+  1=down/2=up). Only the owner may read (`-ESRCH` otherwise); empty
+  queue is `-EAGAIN` when nonblocking, else blocks (yielding) for an
+  event. The shell routes taps by rect (`win_touch_route`): inside →
+  queued, outside → close; keypad LONG also closes; app self-exit is
+  reaped by `win_poll` in the shell idle loop (HOME re-render).
+- **Example:** `user/appdemo.S` (`make appdemo`) draws a Metro card,
+  cycles its accent square per tap, and grows a tap bar. Exercised
+  end-to-end by `tests/unit/test_appdemo.sh` (launch → orange accent
+  → in-window tap → lime accent → outside-tap close → relaunch).
 
 ## Small example: the DEMO screen
 

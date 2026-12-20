@@ -284,7 +284,7 @@ home_long:
     mov x0, #KPD_EVT_LONG
     b evt_done
 
-// Lumen HOME (screen 6, Phase 3): NEXT/PREV cycle tile focus 0..14,
+// Lumen HOME (screen 6, Phase 3): NEXT/PREV cycle tile focus 0..15,
 // SELECT taps the focused tile, LONG goes to Diagnostics.
 lumen_evt:
     cmp x0, #KPD_EVT_NEXT
@@ -301,7 +301,7 @@ lumen_next:
     add x9, x9, :lo12:g_lumen_focus
     ldr w0, [x9]
     add w0, w0, #1
-    cmp w0, #15
+    cmp w0, #16
     b.lo lumen_n_store
     mov w0, #0
 lumen_n_store:
@@ -321,7 +321,7 @@ lumen_prev:
     sub w0, w0, #1
     b lumen_n_store
 lumen_p_wrap:
-    mov w0, #14
+    mov w0, #15
     b lumen_n_store
 lumen_sel:
     adrp x9, g_lumen_focus
