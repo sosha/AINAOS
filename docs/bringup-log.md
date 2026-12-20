@@ -1398,3 +1398,13 @@ session: live backup.sh run + fastboot boot round-trip (#137).
 - **Device state:** p7 now holds the booting fixed image `f822cade...`;
   no stock restore needed. Next: touch/AppDemo regression checks and the
   remaining #142 cap-gate rework on this booting baseline.
+- **Expdb evidence (TWRP dump `/tmp/expdb-fix.bin` → `/tmp/expdb-fix.txt`):**
+  `valid=176 corrupt=0` (`seq=1..176`, `tail_state=none`). The latest boot
+  set is `seq=143..147` (`platform_init done`, `scheduler initialised`,
+  `shell bring-up (pre uart_rx_init)`, `uart_rx_init done`, `shell task
+  created`, ts≈4.26 s), followed by touch probe `seq=148..168`
+  (`PROBE final=0x0`) and live touch reports `seq=169..176`
+  (`TPD1=…`/`TPD0=0x0`, ts≈17.4–18.2 s). This confirms both boot and
+  touch input on the fixed image; no fault records in the dump.
+- **Device state after checks:** returned to TWRP recovery; p7 still holds
+  `f822cade...`.
