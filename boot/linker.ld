@@ -51,6 +51,12 @@ SECTIONS
         __bss_end = .;
     }
 
+    /* Window compositor surface: NOBITS after .bss so it is not part of
+     * the early boot zero loop (6.9 MB) but still mapped at boot. */
+    .winsurf (NOLOAD) : {
+        *(.winsurf*)
+    }
+
     __aina_end = .;
 
     /DISCARD/ : {

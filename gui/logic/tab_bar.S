@@ -123,7 +123,7 @@ tb_done:
     mov x9, #60
     udiv x22, x0, x9                 // total minutes since midnight
     udiv x23, x22, x9                // hh
-    msub x24, x23, x22, x9           // mm = total - hh*60
+    msub x24, x23, x9, x22           // mm = total - hh*60
     adrp x25, ui_clock_buf
     add x25, x25, :lo12:ui_clock_buf
     // Format hh (2 digits)
@@ -146,8 +146,7 @@ tb_done:
     adrp x2, ui_clock_buf
     add x2, x2, :lo12:ui_clock_buf
     LOAD32 w3, 0xFF8A8A8A            // muted grey
-    mov w4, #0
-    mov w5, #3
+    mov w4, #24                       // size_px 24 -> scale 3 (AA text)
     bl gui_fb_draw_text_aa
     // Draw battery outline glyph + live level fill.
     sub x0, x19, #96                  // battery x = W - 96
