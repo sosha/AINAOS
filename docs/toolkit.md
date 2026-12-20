@@ -73,7 +73,7 @@ Labels are NUL-terminated ASCII in `.rodata`; the KV value is drawn at
 | Function | Purpose |
 |---|---|
 | `fb_ui_render()` | draw the active screen to the backbuffer, blit, flush |
-| `ui_set_screen(n)` / `gui_set_screen(n)` | `0=HOME 1=LOCK 2=HARNESS 3=CONSOLE 4=DEMO`; renders |
+| `ui_set_screen(n)` / `gui_set_screen(n)` | `0=HOME(Diagnostics) 1=LOCK 2=HARNESS 3=CONSOLE 4=DEMO 5=START 6=LUMEN 7=NOTES 8=CALC 9=FILES 10=CLOCK`; renders |
 | `ui_set_drawer(n)` / `gui_set_drawer(n)` | `0=CORE 1=CAPTURE 2=TOOLS 3=SYSTEM`; forces HOME; renders |
 | `ui_set_focus(n)` / `gui_set_focus(n)` | focus box `0..5` (stored +1, 0 = none); renders |
 | `ui_tap(x, y)` / `gui_tap(x, y)` | hit-test + dispatch; returns hit id (below) |
@@ -122,6 +122,7 @@ and each handler re-renders:
 | `8` | drawer right card |
 | `45` | AppDemo tile → launch windowed EL0 demo app (`APP.DEMO`) |
 | `46` | tap/touch routed to (or closing) the windowed app |
+| `50..54` | Clock buttons: TZ−, TZ+, ALARM−, ALARM+, ARM toggle |
 
 Tapping a drawer card or tile runs `llm_host_query`, which executes the
 mapped capability through the registry (see `kernel/cap.S`) and shows
