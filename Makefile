@@ -64,6 +64,10 @@ PREREQ_SYMTAB := $(BUILD)/symtab.$(PLATFORM).prereq.S
 LLM_ELF       := $(BUILD)/ainaos.$(PLATFORM).llm.elf
 LLM_NOSYM     := $(BUILD)/ainaos.$(PLATFORM).llm.nosym.elf
 LLM_SYMTAB    := $(BUILD)/symtab.$(PLATFORM).llm.S
+# Buddy/slab allocator acceptance (#168): QEMU build with -DMM_SELFTEST.
+MM_ELF        := $(BUILD)/ainaos.qemu.mm.elf
+MM_NOSYM      := $(BUILD)/ainaos.qemu.mm.nosym.elf
+MM_SYMTAB     := $(BUILD)/symtab.qemu.mm.S
 # init-as-PID-1 nested flat images (#53): gc <- svc <- init. Each level
 # embeds the next via .incbin (user/init/*_blob.S), then mkainabin wraps it.
 GC_ELF        := $(BUILD)/gc.elf
@@ -181,7 +185,7 @@ ifeq ($(START_MARKERS),1)
     AARCH64_FLAGS += -DSTART_MARKERS
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself faultelf coreelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
+.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself faultelf coreelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -472,6 +476,19 @@ $(LLM_ELF): $(PAYLOAD_SRCS) $(LDS) $(LLM_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DLLM_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(LLM_SYMTAB)
 
 llmelf: $(LLM_ELF)
+
+# Buddy/slab allocator acceptance image (#168): QEMU/virt only.
+$(MM_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DMM_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(MM_SYMTAB): $(MM_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(MM_NOSYM) --out $@
+
+$(MM_ELF): $(PAYLOAD_SRCS) $(LDS) $(MM_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DMM_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(MM_SYMTAB)
+
+mmelf: $(MM_ELF)
 
 # MMC fault-injection image (#103): real MSDC driver + fake MMIO. The
 # -DMMC_SELFTEST build swaps mmc_reg_read/write for a scripted register

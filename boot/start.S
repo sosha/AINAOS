@@ -189,6 +189,13 @@ bl uart_puts
 bl mmu_init
 bl mmu_dump
 
+// Initialize the buddy/slab physical allocator (#168): identity-mapped
+// 64 MiB arena at 0x5C000000, orders 4 KiB..64 MiB, IRQ-safe lock.
+bl mm_init
+#ifdef MM_SELFTEST
+bl mm_selftest
+#endif
+
 #ifdef FAULT_SELFTEST
 bl fault_selftest
 #endif

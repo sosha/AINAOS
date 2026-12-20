@@ -80,6 +80,10 @@ user_task_big_end:
 .global user_task_shm_end
 user_task_shm_end:
     .zero 8 * USER_MAX_TASKS
+// Buddy-allocated PA backing each task's private >2MB window (#168).
+.global user_task_big_pa
+user_task_big_pa:
+    .zero 8 * USER_MAX_TASKS
 
 .section .text
 .align 4
@@ -388,9 +392,13 @@ user_map_fb_surface:
     ret
 .size user_map_fb_surface, . - user_map_fb_surface
 
-// user_map_shm(x0 = task_id, x1 = region_id, x2 = size_bytes) -> x0 = VA or 0.
-//   region_id 0: private >2MB slab (up to 16 MB) at USER_BIG_VA (0x4020000000)
-//   region_id 1: shared 16 MB IPC/weights window at USER_SHM_VA (0x4030000000)
+// user_map_shm(x0 = task_id, x1 = region_id, x2 = pa, x3 = size_bytes)
+//   -> x0 = VA or 0.
+//   region_id 0: private >2MB slab at USER_BIG_VA (0x4020000000), backed
+//                by a buddy_alloc block pa (must be 2 MB aligned, #168).
+//                pa is recorded in user_task_big_pa[task] for free at exit.
+//   region_id 1: shared 16 MB IPC/weights window at USER_SHM_VA (0x4030000000),
+//                fixed PA USER_SHM_PA passed by sys_shm_map.
 .global user_map_shm
 .type user_map_shm, @function
 user_map_shm:
@@ -398,62 +406,62 @@ user_map_shm:
     cmp x0, #USER_MAX_TASKS
     b.hs 9f
     cbz x2, 9f
-
+    cbz x3, 9f
+    mov x16, x2                       // pa
     mov x9, #0x200000
-    sub x9, x9, #1
-    add x3, x2, x9
-    lsr x3, x3, #21                  // nblocks (2 MB each)
-    cmp x3, #8
+    sub x10, x9, #1
+    tst x16, x10
+    b.ne 9f                           // pa must be 2 MB aligned
+    add x11, x3, x10
+    lsr x11, x11, #21                 // nblocks (2 MB each)
+    cbz x11, 9f
+    cmp x11, #8
     b.ls 1f
-    mov x3, #8                       // cap at 16 MB (8 * 2 MB)
+    mov x11, #8                       // cap at 16 MB (8 * 2 MB)
 1:
     cbz x1, map_big
     cmp x1, #1
     b.ne 9f
 
-    // region 1: shared 16 MB window at PA USER_SHM_PA, VA USER_SHM_VA (L2[384..391])
-    movz x4, #USER_SHM_PA & 0xFFFF
-    movk x4, #(USER_SHM_PA >> 16) & 0xFFFF, lsl #16
+    // region 1: shared 16 MB window at VA USER_SHM_VA (L2[384..391])
     movz x5, #0x40, lsl #32
     movk x5, #0x3000, lsl #16        // USER_SHM_VA
-    mov x6, #384                     // L2 base index
+    mov x6, #384                      // L2 base index
     adrp x7, user_task_shm_end
     add x7, x7, :lo12:user_task_shm_end
     b map_common
 
 map_big:
-    // region 0: per-task private 16 MB slab at PA USER_BIG_PA + (id-1)*16MB (L2[256..263])
-    sub x9, x0, #1
-    lsl x9, x9, #24                  // (id - 1) * 16 MB
-    movz x4, #USER_BIG_PA & 0xFFFF
-    movk x4, #(USER_BIG_PA >> 16) & 0xFFFF, lsl #16
-    add x4, x4, x9
+    // region 0: per-task private slab at VA USER_BIG_VA (L2[256..263])
     movz x5, #0x40, lsl #32
     movk x5, #0x2000, lsl #16        // USER_BIG_VA
-    mov x6, #256                     // L2 base index
+    mov x6, #256                      // L2 base index
     adrp x7, user_task_big_end
     add x7, x7, :lo12:user_task_big_end
+    adrp x8, user_task_big_pa
+    add x8, x8, :lo12:user_task_big_pa
+    str x16, [x8, x0, lsl #3]         // record owned buddy block
 
 map_common:
     lsl x9, x0, #12
     adrp x10, user_l2_pool
     add x10, x10, :lo12:user_l2_pool
-    add x10, x10, x9                 // L2 table base
-    movz x11, #USER_BLOCK_ATTR
-    mov x12, #0
+    add x10, x10, x9                  // L2 table base
+    movz x12, #USER_BLOCK_ATTR
+    mov x13, #0
 2:
-    add x13, x6, x12
-    lsl x14, x12, #21
-    add x14, x4, x14
-    orr x14, x14, x11
-    str x14, [x10, x13, lsl #3]
-    add x12, x12, #1
-    cmp x12, x3
+    add x14, x6, x13
+    lsl x15, x13, #21
+    add x15, x16, x15
+    orr x15, x15, x12
+    str x15, [x10, x14, lsl #3]
+    add x13, x13, #1
+    cmp x13, x11
     b.lo 2b
 
-    lsl x12, x3, #21
-    add x12, x5, x12
-    str x12, [x7, x0, lsl #3]
+    lsl x11, x11, #21
+    add x11, x5, x11
+    str x11, [x7, x0, lsl #3]         // per-task upper VA bound
 
     dsb ishst
     tlbi vmalle1
@@ -465,6 +473,51 @@ map_common:
     mov x0, #0
     ret
 .size user_map_shm, . - user_map_shm
+
+// user_unmap_big(x0 = task_id) — free a task's buddy-backed private slab,
+// clear its user_task_big_pa/end records and invalidate its L2 window.
+// Called from task_exit and before remapping region 0 (#168).
+.global user_unmap_big
+.type user_unmap_big, @function
+user_unmap_big:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0
+    cbz x19, 9f
+    cmp x19, #USER_MAX_TASKS
+    b.hs 9f
+    adrp x9, user_task_big_pa
+    add x9, x9, :lo12:user_task_big_pa
+    add x9, x9, x19, lsl #3
+    ldr x0, [x9]
+    cbz x0, 9f
+    str xzr, [x9]
+    adrp x10, user_task_big_end
+    add x10, x10, :lo12:user_task_big_end
+    str xzr, [x10, x19, lsl #3]
+    lsl x11, x19, #12
+    adrp x12, user_l2_pool
+    add x12, x12, :lo12:user_l2_pool
+    add x12, x12, x11
+    mov x13, #0
+    mov x14, #256
+1:
+    add x15, x14, x13
+    str xzr, [x12, x15, lsl #3]
+    add x13, x13, #1
+    cmp x13, #8
+    b.lo 1b
+    dsb ishst
+    tlbi vmalle1
+    dsb ish
+    isb
+    bl buddy_free                    // x0 still holds the recorded PA
+9:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size user_unmap_big, . - user_unmap_big
 
 // mmu_dump — print a summary over UART.
 .global mmu_dump

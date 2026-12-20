@@ -1,0 +1,307 @@
+// kernel/mm/buddy.S — Buddy physical page/block allocator (issue #168).
+//
+// Fixed identity-mapped arena (no NUMA, no hotplug, no virtual memory):
+//   MM_BASE = 0x5C000000, MM_SIZE = 64 MiB -> [0x5C000000, 0x60000000)
+// Why this address (documented magic address, #168):
+//   - QEMU virt is launched with -m 512M: RAM = 0x40000000..0x5FFFFFFF
+//     (tests/unit/*.sh), so the arena must end at or below 0x60000000.
+//   - MT6795 BLU Pure XL RAM from the stock DTB is 0x40000000..0xEBFFFFFF
+//     (PLAN.md, docs/PORTING.md).
+//   - Existing fixed regions below it (hal/mmu_hal.S, platform_init.S,
+//     docs/PORTING.md): user 2 MiB slabs 0x50000000..0x51000000, old
+//     private big window 0x51000000..0x58000000 (now buddy-backed),
+//     shared SHM 0x58000000..0x59000000, board backbuffer from
+//     0x59000000 to ~0x59E10000.  0x5C000000 leaves that area untouched.
+//
+// Orders 0..14 = 4 KiB .. 64 MiB (acceptance minimum 4 KiB..4 MiB;
+// larger orders back the >2 MiB user slab request).  Metadata:
+//   mm_free_heads[order] — intrusive doubly-linked free list (next at
+//                          block+0, prev at block+8) stored in free blocks.
+//   mm_order_map[page]   — for a block's first 4 KiB page: 0 = not a
+//                          block start; (order+1) = free block of that
+//                          order; (order+1)|0x80 = allocated block.
+//   mm_lock_word         — atomic spinlock word + saved DAIF of owner;
+//                          IRQs are masked while held (IRQ-safe, SMP-safe).
+// All .bss objects are 8-byte aligned and 8-byte sized to preserve the
+// SCTLR_EL1.A alignment safety noted in docs/bringup-log.md (#231).
+
+.equ MM_BASE,       0x5C000000
+.equ MM_SIZE,       0x04000000        // 64 MiB
+.equ MM_PAGE_SHIFT, 12
+.equ MM_MAX_ORDER,  14                // 2^(12+14) = 64 MiB
+.equ MM_PAGE_COUNT, 0x4000            // MM_SIZE / 4 KiB
+
+.section .bss
+.balign 8
+mm_lock_word:
+    .zero 16                           // +0 lock word, +8 saved DAIF
+mm_free_heads:
+    .zero 15 * 8                       // orders 0..14
+mm_order_map:
+    .zero MM_PAGE_COUNT                // 16384 bytes, 8-byte multiple
+
+.section .text
+.align 4
+
+// mm_lock_acquire() — mask IRQs, take the allocator spinlock, save DAIF.
+// Preserves all caller args in x0-x13/x19-x24; clobbers only x14-x17.
+.type mm_lock_acquire, @function
+.global mm_lock_acquire
+mm_lock_acquire:
+    adrp x14, mm_lock_word
+    add x14, x14, :lo12:mm_lock_word
+    mrs x15, daif
+    msr daifset, #3                    // mask IRQ/FIQ/debug
+    mov w16, #1
+mm_lock_spin:
+    ldaxr w17, [x14]
+    cbnz w17, mm_lock_spin
+    stxr w17, w16, [x14]
+    cbnz w17, mm_lock_spin
+    str x15, [x14, #8]                 // save IRQ state for release
+    ret
+.size mm_lock_acquire, . - mm_lock_acquire
+
+// mm_lock_release() — release the spinlock and restore DAIF.
+.type mm_lock_release, @function
+.global mm_lock_release
+mm_lock_release:
+    adrp x14, mm_lock_word
+    add x14, x14, :lo12:mm_lock_word
+    ldr x15, [x14, #8]
+    stlr wzr, [x14]
+    msr daif, x15
+    ret
+.size mm_lock_release, . - mm_lock_release
+
+// mm_init() — reset arena metadata and seed one order-14 (64 MiB) block.
+.global mm_init
+.type mm_init, @function
+mm_init:
+    adrp x9, mm_lock_word
+    add x9, x9, :lo12:mm_lock_word
+    str xzr, [x9]
+    adrp x9, mm_free_heads
+    add x9, x9, :lo12:mm_free_heads
+    mov x10, #0
+mm_head_clear:
+    cmp x10, #15
+    b.hs mm_head_clear_done
+    str xzr, [x9, x10, lsl #3]
+    add x10, x10, #1
+    b mm_head_clear
+mm_head_clear_done:
+    adrp x9, mm_order_map
+    add x9, x9, :lo12:mm_order_map
+    mov x10, #0
+    mov x11, #MM_PAGE_COUNT
+mm_map_clear:
+    cmp x10, x11
+    b.hs mm_map_clear_done
+    strb wzr, [x9, x10]
+    add x10, x10, #1
+    b mm_map_clear
+mm_map_clear_done:
+    // Seed the single 64 MiB block at MM_BASE on order 14's free list.
+    movz x10, #0x5C00, lsl #16         // MM_BASE
+    mov w11, #15                       // order 14 + 1 (free encoding)
+    strb w11, [x9]                     // map[page 0] = 15
+    adrp x9, mm_free_heads
+    add x9, x9, :lo12:mm_free_heads
+    str x10, [x9, #14 * 8]             // head[14] = MM_BASE
+    str xzr, [x10]                     // free next = 0
+    str xzr, [x10, #8]                 // free prev = 0
+    ret
+.size mm_init, . - mm_init
+
+// ---- buddy_alloc(x0 = size_bytes) -> x0 = physical address or 0 ----
+.global buddy_alloc
+.type buddy_alloc, @function
+buddy_alloc:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    cbz x0, ba_fail
+    add x9, x0, #0xFFF
+    lsr x9, x9, #12                    // pages = ceil(size / 4 KiB)
+    mov x19, #0                        // requested order
+    cmp x9, #1
+    b.ls ba_req_done
+    sub x10, x9, #1
+    clz x10, x10
+    mov x11, #64
+    sub x19, x11, x10
+ba_req_done:
+    cmp x19, #MM_MAX_ORDER
+    b.hi ba_fail
+    bl mm_lock_acquire
+    adrp x9, mm_free_heads
+    add x9, x9, :lo12:mm_free_heads
+    adrp x13, mm_order_map
+    add x13, x13, :lo12:mm_order_map
+    movz x12, #0xC000
+    movk x12, #0x5, lsl #16            // MM_BASE >> 12
+    mov x20, x19
+ba_find:
+    cmp x20, #MM_MAX_ORDER
+    b.hi ba_unlock_fail
+    ldr x21, [x9, x20, lsl #3]         // head[order]
+    cbnz x21, ba_found
+    add x20, x20, #1
+    b ba_find
+ba_found:
+    // Pop head of order x20 free list.
+    ldr x22, [x21]                     // next
+    str x22, [x9, x20, lsl #3]         // head = next
+    cbz x22, ba_link_next_done
+    str xzr, [x22, #8]                 // next->prev = 0
+ba_link_next_done:
+    // x21 = block at order x20; split down to requested order x19.
+ba_split:
+    cmp x20, x19
+    b.le ba_done_split
+    mov w14, w20                      // child map value = current order = child_order+1
+    sub x20, x20, #1
+    mov x10, #0x1000
+    lsl x10, x10, x20                  // child block size (2^(order+12))
+    add x16, x21, x10                  // right buddy
+    lsr x11, x16, #12
+    sub x11, x11, x12                  // page index of right buddy
+    strb w14, [x13, x11]               // right buddy free at child order
+    ldr x14, [x9, x20, lsl #3]         // old head of order x20
+    str x14, [x16]                     // right->next = old head
+    str xzr, [x16, #8]                 // right->prev = 0
+    cbz x14, ba_push_right_done
+    str x16, [x14, #8]                 // old head->prev = right
+ba_push_right_done:
+    str x16, [x9, x20, lsl #3]         // head[order x20] = right
+    b ba_split
+ba_done_split:
+    // x21 = block at order x19 (allocated). Tag it allocated.
+    lsr x11, x21, #12
+    sub x11, x11, x12                  // page index
+    add x14, x19, #1
+    orr w14, w14, #0x80
+    strb w14, [x13, x11]               // map[block first page] = (order+1)|0x80
+    mov x22, x21                       // result
+    bl mm_lock_release
+    mov x0, x22
+    b ba_ret
+ba_unlock_fail:
+    bl mm_lock_release
+ba_fail:
+    mov x0, #0
+ba_ret:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size buddy_alloc, . - buddy_alloc
+
+// ---- buddy_free(x0 = ptr) -> x0 = 0 on success, -1 on invalid/double free.
+// Coalesces with its buddy while the buddy is free at the same order.
+.global buddy_free
+.type buddy_free, @function
+buddy_free:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    cbz x0, bf_fail
+    mov x19, x0
+    movz x22, #0x5C00, lsl #16         // MM_BASE
+    cmp x19, x22
+    b.lo bf_fail
+    lsr x12, x22, #12                  // MM_BASE >> 12
+    mov x10, #0x4000                   // MM_SIZE >> 12 pages
+    lsr x9, x19, #12                   // ptr page index absolute
+    sub x11, x9, x12                   // page index within arena
+    cmp x11, x10
+    b.hs bf_fail
+    tst x19, #0xFFF
+    b.ne bf_fail                       // not 4 KiB aligned
+
+    bl mm_lock_acquire
+    adrp x13, mm_order_map
+    add x13, x13, :lo12:mm_order_map
+    adrp x9, mm_free_heads
+    add x9, x9, :lo12:mm_free_heads
+    lsr x11, x19, #12
+    sub x11, x11, x12                  // page index
+    ldrb w10, [x13, x11]
+    cbz w10, bf_unlock_fail            // never allocated
+    tst w10, #0x80
+    b.eq bf_unlock_fail                // already free (double free)
+    sub w20, w10, #1                   // order = (v & 0x7f) - 1 (v has 0x80)
+    sub x20, x20, #0x80
+    cmp x20, #MM_MAX_ORDER
+    b.hi bf_unlock_fail
+    mov x10, #0x1000
+    lsl x10, x10, x20                  // block size
+    sub x10, x10, #1                   // alignment mask
+    tst x19, x10
+    b.ne bf_unlock_fail                // not aligned to block size
+    lsr x11, x19, #12
+    sub x11, x11, x12
+    strb wzr, [x13, x11]               // map[first page] = 0 while coalescing
+bf_loop:
+    cmp x20, #MM_MAX_ORDER
+    b.ge bf_push
+    mov x10, #0x1000
+    lsl x10, x10, x20                  // block size
+    eor x21, x19, x10                  // buddy address
+    lsr x11, x21, #12
+    sub x11, x11, x12                  // buddy page index
+    ldrb w14, [x13, x11]               // w14 = buddy map value
+    sub w5, w14, #1                    // w5 = vb - 1
+    cmp w5, w20                        // vb == order+1 ?
+    b.ne bf_push
+    tst w14, #0x80                     // allocated bit must be clear
+    b.ne bf_push
+    // buddy is free at same order: unlink buddy from head[order] list.
+    ldr x14, [x21]                     // buddy->next
+    ldr x15, [x21, #8]                 // buddy->prev
+    cbz x15, bf_unlink_head
+    str x14, [x15]                     // prev->next = buddy->next
+    b bf_unlink_tail
+bf_unlink_head:
+    str x14, [x9, x20, lsl #3]         // head = buddy->next
+bf_unlink_tail:
+    cbz x14, bf_merge_done
+    str x15, [x14, #8]                 // next->prev = buddy->prev
+bf_merge_done:
+    // clear buddy's map entry (now interior of the merged parent)
+    lsr x11, x21, #12
+    sub x11, x11, x12
+    strb wzr, [x13, x11]
+    // parent = min(ptr, buddy)
+    cmp x19, x21
+    csel x19, x21, x19, hi
+    add x20, x20, #1                   // coalesced order
+    b bf_loop
+bf_push:
+    ldr x14, [x9, x20, lsl #3]         // old head
+    str x14, [x19]                     // new->next = old head
+    str xzr, [x19, #8]                 // new->prev = 0
+    cbz x14, bf_link_done
+    str x19, [x14, #8]                 // old head->prev = new
+bf_link_done:
+    str x19, [x9, x20, lsl #3]         // head[order] = new
+    lsr x11, x19, #12
+    sub x11, x11, x12
+    add w14, w20, #1
+    strb w14, [x13, x11]               // map[first page] = order+1 (free)
+    bl mm_lock_release
+    mov x0, #0
+    b bf_ret
+bf_unlock_fail:
+    bl mm_lock_release
+bf_fail:
+    mov x0, #-1
+bf_ret:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size buddy_free, . - buddy_free

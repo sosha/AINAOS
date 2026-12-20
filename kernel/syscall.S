@@ -613,13 +613,51 @@ recv_pop:
 
 // shm_map(x0 = region_id, x1 = size_bytes) -> user VA or -EINVAL
 sys_shm_map:
-    mov x19, x0
-    mov x20, x1
+    mov x19, x0                      // region_id
+    mov x20, x1                      // size_bytes
+    cbz x20, sys_inval
+    movz x9, #0x0100, lsl #16        // 16 MiB window max
+    cmp x20, x9
+    b.hi sys_inval
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    ldr x21, [x9]                    // current task id
+    cbz x21, sys_inval
+    cbnz x19, shm_region_other
+    // region 0: buddy-backed private >2MB slab (#168)
+    mov x0, x21
+    bl user_unmap_big                // free any previous slab first
+    movz x21, #0x20, lsl #16         // 2 MiB
+    sub x22, x21, #1                 // 0x1FFFFF
+    add x9, x20, x22
+    lsr x9, x9, #21                  // nblocks = ceil(size/2MiB)
+    lsl x22, x9, #21                 // alloc_size, multiple of 2 MiB
+    mov x0, x22
+    bl buddy_alloc
+    cbz x0, sys_inval
+    mov x23, x0                      // buddy PA
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
     ldr x0, [x9]
-    mov x1, x19
-    mov x2, x20
+    mov x1, #0                       // region 0
+    mov x2, x23                      // buddy-backed PA
+    mov x3, x22                      // size
+    bl user_map_shm
+    cbz x0, shm_big_fail
+    b sys_return
+shm_big_fail:
+    mov x0, x23
+    bl buddy_free
+    b sys_inval
+shm_region_other:
+    cmp x19, #1
+    b.ne sys_inval
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    ldr x0, [x9]
+    mov x1, #1                       // region 1 shared window
+    movz x2, #0x5800, lsl #16        // USER_SHM_PA 0x58000000
+    mov x3, x20
     bl user_map_shm
     cbz x0, sys_inval
     b sys_return

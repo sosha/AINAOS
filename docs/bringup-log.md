@@ -871,6 +871,56 @@ set in both), `VGP1 VOSEL=0x64` (bits[6:4]=6 -> 3000 mV),
 - `touch: I2C2 0x20 rc=0xFFFFFFFFFFFFFF92` (-110 ETIMEDOUT), `stat=0x0`,
   `fifo=0x...`; `PDT I2CERR`.
 
+## 2026-12-21 — Buddy/slab allocator implemented (issue #168, QEMU-only)
+
+- **Device**: none (host-side QEMU only, no flash).
+- **Arena**: `MM_BASE 0x5C000000`, `MM_SIZE 0x04000000` (64 MiB, ends at
+  `0x60000000`): below the QEMU 512 MiB RAM top (`0x5FFFFFFF`), above the
+  board fixed regions (user slabs, SHM `0x58000000`, backbuffer `0x59000000`),
+  64 MiB-aligned so every buddy block is a power of two.
+- **Files**: `kernel/mm/buddy.S` (buddy, orders 0..14 = 4 KiB..64 MiB,
+  `mm_init`/`buddy_alloc`/`buddy_free`, free lists per order +
+  `mm_order_map` page tags, `mm_lock_acquire/release` IRQ-masked spinlock),
+  `kernel/mm/slab.S` (`kmem_cache_create`/`kmem_alloc`/`kmem_free`, 8 static
+  caches, 16-byte chunk header with cache ptr + "SLAB" magic, buddy-backed
+  slab blocks), `kernel/mm/mm_selftest.S` (`#ifdef MM_SELFTEST` boot test:
+  every order full-capacity alloc/verify/free/exhaust, coalescing back to the
+  single 64 MiB block after each order, 4 MiB every-page write/verify, slab
+  fill/verify/free/refill cycles, invalid args, double-free rejection).
+- **Integration**: `boot/start.S` calls `mm_init` after `mmu_init` (+
+  `mm_selftest` under `MM_SELFTEST`); `hal/mmu_hal.S` `user_map_shm` now
+  takes `(task, region, pa, size)` and records the buddy PA in
+  `user_task_big_pa` (new), plus `user_unmap_big` to free at exit/remap;
+  `kernel/syscall.S` `sys_shm_map` region 0 rounds up to 2 MiB, calls
+  `buddy_alloc`, frees on map failure; region 1 keeps the fixed shared
+  `0x58000000` SHM; `kernel/sched/sched.S` `task_exit` calls
+  `user_unmap_big` before marking EXITED; `user/llm_daemon.S` comments note
+  the 4 MiB state slab is now buddy-backed.
+- **Makefile**: `mmelf` target (near `llmelf`), building
+  `build/ainaos.qemu.mm.elf` with `-DMM_SELFTEST`; new acceptance script
+  `tests/unit/test_mm.sh`.
+- **Results (QEMU, 512 MiB virt, cortex-a53)**:
+  - `MM-SELFTEST: PASS` — every order 0..14 allocates the full arena,
+    exhausts, frees and coalesces back to one 64 MiB block (no leaks); 4 MiB
+    block every-page write/verify clean; slab caches (64/688/32-byte objects)
+    fill→verify→free→refill clean; invalid/double frees rejected.
+  - `tests/unit/test_prereqs.sh` PASS — the ">2 MB private slab +6 MB write
+    validated" step now exercises the buddy-backed region 0 path.
+  - `tests/unit/test_llm.sh`, `test_llm_bench.sh`, `test_llm_load.sh`,
+    `test_llm_scale_qemu.sh` PASS — LLM daemon/KV-cache/weights unchanged
+    (region 1 fixed SHM preserved).
+  - `tests/unit/test_mmu.sh`, `test_sched.sh`, `test_gui.sh`,
+    `test_lumen_home.sh`, `test_touch_home.sh`, `test_el0.sh`,
+    `test_flat.sh`, `test_execpath.sh`, `test_smp.sh` PASS — no regression
+    from the `sys_shm_map`/`task_exit`/`user_map_shm` changes.
+- **Bug found while landing**: `mm_lock_word` reserved only 8 bytes in
+  `.bss` but the lock stores the saved DAIF at +8, silently overwriting
+  `mm_free_heads[0]` (order-0 free list head) on every acquire. This
+  corrupted the allocator and failed the self-test; fixed by reserving 16
+  bytes. This is exactly the #231 class of bug (unpadded `.bss` neighbour
+  overwrite); all new `.bss` objects are now explicitly sized/padded.
+- **Restore**: n/a (nothing flashed).
+
 The remaining failure is the **read phase**: pure writes (scan, page select,
 charger) complete, but the combined write+read used for the F01 mfr query
 times out. Cause: `i2c_xfer` put `wr_len | (rd_len << 8)` into `TRANSFER_LEN`;

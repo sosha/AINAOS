@@ -564,6 +564,14 @@ task_exit:
     cbz w4, 1f
     cmp w4, #ST_EXITED
     b.eq 1f
+    // Release a buddy-backed private user slab before the task dies (#168).
+    mov x0, x19
+    bl user_unmap_big
+    adrp x1, g_tcb_array
+    add x1, x1, :lo12:g_tcb_array
+    mov x2, #TCB_SIZE
+    mul x3, x19, x2
+    add x1, x1, x3
     mov w3, #ST_EXITED
     str w3, [x1, #TCB_STATE]
     str w22, [x1, #TCB_EXSTAT]       // exit status for task_reap/SYS_WAIT

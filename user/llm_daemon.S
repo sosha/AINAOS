@@ -693,6 +693,26 @@ msg_st_pass: .asciz "LLM-SELFTEST: PASS\r\n"
 msg_st_fail: .asciz "LLM-SELFTEST: FAIL\r\n"
 #endif
 
+// ---------------------------------------------------------------------------
+// Kernel helpers
+// ---------------------------------------------------------------------------
+
+.section .text
+.align 4
+
+// mm_buddy_query(x0 = size_bytes) -> x0 = buddy-allocated PA or 0 (#168).
+// Thin wrapper so the daemon host path can request slab pages from the
+// buddy allocator without each caller knowing the symbol name.
+.global mm_buddy_query
+.type mm_buddy_query, @function
+mm_buddy_query:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    bl buddy_alloc
+    ldp x29, x30, [sp], #16
+    ret
+.size mm_buddy_query, . - mm_buddy_query
+
 .section .rodata
 msg_ask:         .asciz "ASK"
 msg_llm_started: .asciz "LLM: resident daemon pid="
