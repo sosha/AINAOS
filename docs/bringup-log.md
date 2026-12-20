@@ -1222,3 +1222,120 @@ session: live backup.sh run + fastboot boot round-trip (#137).
   `test_lumen_home.sh`, `test_pda.sh`, `test_fbhello.sh`, `test_el0.sh`,
   `test_touch_home.sh`, `test_mkbootimg.sh`, `test_backup109.sh` all
   PASS (bitmap fonts only; no TTF/Segoe work).
+
+## 2026-12-20 — QEMU-only: Settings screen + PWM sequence (#49, f2b6f27)
+
+- **Status**: QEMU-verified change; not flashed on hardware.
+- **Change**: screen 11 Settings (BRIGHTNESS−/+ via new `pwm_set_level`,
+  VOLUME−/+ persisted); brightness/volume extend the notes block to a
+  144 B CRC payload; boot replays persisted brightness when idx < 8.
+- **Verified**: `test_settings.sh` PASS on pwrself fakes, `test_pwrkey.sh`
+  unchanged PASS.
+
+## 2026-12-20 — QEMU-only: windowed EL0 apps (#56/#185, 3e0916e)
+
+- **Status**: QEMU-verified change; not flashed on hardware.
+- **Change**: `kernel/win.S` (window manager + compositor + 6.9 MB
+  `g_win_surface` `.bss`), `user/appdemo.S` embedded app, `SYS_TOUCH_READ`
+  (35), `user_map_fb_surface`, `APP.DEMO` capability, HOME AppDemo tile
+  (focus/loop bound 16), `win_poll`/`win_close` shell idle paths.
+- **Verified**: `test_appdemo.sh` PASS; `test_mkbootimg.sh` PASS.
+
+## 2026-12-20 — QEMU-only: Clock screen + notes persistence (#49, c20f9b7)
+
+- **Status**: QEMU-verified change; not flashed on hardware.
+- **Change**: screen 10 Clock (live HH:MM:SS from `clock_now_sod`,
+  TZ/alarm/ARM taps 50–54, live lock numerals) and Notes slots persisted
+  to a CRC-checked 512 B block at expdb partition block 0 (loaded at shell
+  bring-up); `test_pda.sh` extended for taps/persist buffers.
+- **Note**: QEMU stub disk reformats per boot, so cross-reboot
+  persistence remains hardware-only evidence.
+
+## 2026-12-20 — Cap policy gate #142 reverted (f2ea5f1 → 58bffe6)
+
+- `f2ea5f1` retired stub caps and added a caller-class policy gate
+  (`user/memsvc.S`, cap table/call-site changes, new tests). It was
+  reverted by `58bffe6` before the next hardware build; QEMU suites below
+  pass on the reverted tree, and #142 remains to be redone on the booting
+  baseline.
+
+## 2026-12-21 — main build (a80e6a5f) hangs at BLU splash; stock restored
+
+- **Build**: `main` @ `c69fb88` (code at `58bffe6`, after #49/#56/#185/#186
+  and the #142 revert) → `build/boot-kshell.img` 57,344 B, sha256
+  `a80e6a5ff60d888c0e8c041d3505f95aa0dfea550c34690b349d1c7c6b76550d`;
+  flat payload 151,672 B, sha256 `93ac5174...`. ELF `.bss` spans
+  `0x400a3000–0x407b0de4` (7.07 MB; `g_win_surface` = 6,912,000 B),
+  zeroed at `_start` before UART/MMU init, versus ~0.5 MB in the Dec 20
+  booting image.
+- **Flash**: written to p7 via TWRP `dd bs=4096`, `sync`; readback SHA-256
+  matched build image.
+- **Observed**: stuck on the BLU splash — no AINAOS console/UI, no adbd.
+  No WDT reset loop.
+- **Restore**: stock boot `cf2b71c189bdff37da6a46dc9f115481b950142946069fe3f292627e8b2e47e4`
+  written to p7 and verified; stock Android boots, device left alone.
+- **Known-good baseline**: the Dec 20 booting image (53,248 B, sha256
+  `274bf37dc361561fe472590e88390f2cd539223c9ce41f4fe6651b0cd4cfdb39`)
+  is saved at `backups/known-good/boot-kshell-274bf37d-dec20.img` (plus
+  Dec 20 `789b93be...` and Dec 19 `c55c999c...` copies).
+- **Suspects under investigation**: missing Dec 15 `f29237e` hardware
+  freeze fixes in `kernel/win.S` (`win_evt_push` seq temp clobbers the slot
+  pointer `x12`; `win_flush_current` 64-bit load of `g_fb_stride` merges
+  `g_fb_ovl_en`) and the 7 MB early `.bss` zero loop / new GUI render code.
+- **QEMU status (post-revert)**: `test_pda`, `test_appdemo`,
+  `test_lumen_home`, `test_gui`, `test_fb`, `test_fbhello`, `test_el0`,
+  `test_touch_home`, `test_mkbootimg`, `test_backup109` PASS;
+  `test_settings.sh` fails (`make: No rule to make target 'pwrself'` —
+  missing pwrself target in Makefile).
+
+## 2026-12-21 — hardware bisect: #186-only build boots; hang lies in f2b6f27..c20f9b7
+
+- **Second `main` build (`e58f11c7`) still hangs.** Built `main` with the
+  working-tree mitigations: `.winsurf` NOBITS section out of `.bss`
+  (`boot/linker.ld`, `kernel/win.S`, cleared in `win_launch`), Dec 15
+  `f29237e` fixes in `kernel/win.S` (`win_evt_push` seq in `w13`,
+  `win_flush_current` 32-bit `ldr w23` for `g_fb_stride`), HOME tile loop
+  bound `<= 16`, `tab_bar.S` `msub` operand order and `w4=24` AA text size.
+  `make PLATFORM=mt6795 UART_MT6795=1 kshellimg` → `build/boot-kshell.img`
+  57,344 B, sha256
+  `e58f11c7ecb0b9059b9d0e9298b1c02770f28f41c583646d9afef3603f250e80`;
+  flat payload 151,672 B (sha256 not recorded); ELF `.bss`
+  `0x400a3000–0x4011c5e4`, `.winsurf` `0x4011c5f0` size `0x697800`,
+  `__aina_end 0x407b3df0`. Pre-flash QEMU: `test_fb`, `test_fbhello`,
+  `test_gui`, `test_lumen_home`, `test_touch_home`, `test_pda`,
+  `test_appdemo`, `test_el0`, `test_mkbootimg` all PASS.
+- **Flash / readback / result.** Written to p7 via TWRP `dd bs=4096`
+  + `sync`; 13-block readback SHA-256 matched `e58f11c7...`. Rebooted:
+  still hangs on the BLU splash (user-confirmed), no AINAOS UI/console.
+  Device recovered into TWRP and left there; stock boot `cf2b71c1...`
+  remains in backups.
+- **Expdb dump from the hung session** (`/tmp/expdb-now.bin`, decoded with
+  `tools/expdb_decode.py` to `/tmp/expdb-now.txt`): 80 valid records
+  seq=1..80 — three complete 5-record boot sets (`platform_init done`,
+  scheduler, shell pre-uart, uart_rx done, shell task created), seq16–36
+  touch-probe logs, seq37–80 TPD touch logs. No records from either hung
+  build; boot records are written only after `platform_init` (which calls
+  `fb_lk_probe` then the first `fb_ui_render`), so the hang is at or before
+  the first HOME render / early pre-expdb path. `battery_mv` returns
+  `-ENODEV` on MT6795 (battery fill skipped); `clock_now_sod` timestamps
+  and PMU timer are sane.
+- **Bisect candidate 1 — `9cd667b` (known-good `58579d1` + #186 only).**
+  Worktree `/tmp/wt-186`: 53,248 B, sha256
+  `7f318dec10fbb04a98bb1c6c4a3ae2d08f02504b90368117d5b8863dd0dadd9a`,
+  `.bss` `0x400a3000–0x4011c5e4` (same as `274bf37d`). Flashed to p7 via
+  TWRP `dd bs=4096`, `sync`; 13-block readback SHA-256 matched
+  `7f318dec...`. Rebooted: **booted successfully to Lumen HOME GUI**
+  (user-confirmed). **#186 live clock/battery is not the hang cause.**
+- **Intermediate commits not independently linkable:**
+  `f2b6f27` fails link on `pwm_set_level` → undefined `tp_log_hex`;
+  `3e0916e` fails link on `tc_alm`/`tc_alm_minus` → undefined
+  `g_clock_alarm_sod` (defined in `c20f9b7`).
+  `c20f9b7` has identical code to `58bffe6`/`main` (`git diff
+  c20f9b7..HEAD -- boot gui kernel hal platform user Makefile tests tools`
+  empty), i.e. the already-hung `a80e6a5f` code. Therefore the hang is
+  introduced within `f2b6f27..c20f9b7` (#49 Settings/PWM + notes
+  persistence, #56/#185 windowed apps). Next bisect candidate will add a
+  minimal stub to make `f2b6f27` or `3e0916e` link so each feature can be
+  tested alone.
+- **Device state at handoff:** TWRP active; p7 contains the booting
+  `7f318dec...` image; next candidate flash pending.
