@@ -1408,3 +1408,8 @@ session: live backup.sh run + fastboot boot round-trip (#137).
   touch input on the fixed image; no fault records in the dump.
 - **Device state after checks:** returned to TWRP recovery; p7 still holds
   `f822cade...`.
+- **QEMU regression (fixed tree):** `test_lumen_home`, `test_gui`,
+  `test_fb`, `test_fbhello`, `test_touch_home`, `test_appdemo`, `test_pda`,
+  `test_el0`, `test_mkbootimg` all PASS. Fixed image saved locally as
+  `backups/known-good/boot-kshell-f822cade-dec21.img` (sha256
+  `f822cade60fcfdfeab06b703366f2e65550040538e330881138dabcc5dbcc316`).
