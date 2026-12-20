@@ -1378,3 +1378,6 @@ session: live backup.sh run + fastboot boot round-trip (#137).
   (151,672 B). `nm` check shows no `.bss`/`.data` symbols misaligned
   (`g_con_row_col = 0x400aba60`, `g_ui_fb_width = 0x400abadc`,
   `g_ui_fb_stride = 0x400abae4`). Hardware flash/result pending.
+- **Device state:** recovered into TWRP (`FAQCJZGYSGQW6HEA`, state
+  `recovery`); p7 still holds the booting `8955db47...` candidate.
+  Fixed image `f822cade...` is built and staged for the next flash.
