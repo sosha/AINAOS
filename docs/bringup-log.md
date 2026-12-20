@@ -1381,3 +1381,20 @@ session: live backup.sh run + fastboot boot round-trip (#137).
 - **Device state:** recovered into TWRP (`FAQCJZGYSGQW6HEA`, state
   `recovery`); p7 still holds the booting `8955db47...` candidate.
   Fixed image `f822cade...` is built and staged for the next flash.
+
+## 2026-12-21 — fixed image f822cade boots on hardware (alignment fix confirmed)
+
+- **Flash:** `build/boot-kshell.img` (`main` @ `f2fa8ba`, includes the
+  `.bss` alignment fix + prior window/render hardening) 57,344 B, sha256
+  `f822cade60fcfdfeab06b703366f2e65550040538e330881138dabcc5dbcc316`,
+  written to p7 via TWRP `dd bs=4096`, `sync`; 14-block readback SHA-256
+  matched the image exactly.
+- **Observed:** rebooted and **booted to Lumen HOME GUI** on the panel
+  (user-confirmed). This validates the root cause: c20f9b7's 46-byte
+  unpadded clock/lock buffers misaligned `g_con_row_col`/`g_ui_fb_*`,
+  and LK's `SCTLR_EL1.A` turned the first render's unaligned load/store
+  into the pre-expdb hang. After padding to 4-byte slots + `.balign 8`,
+  `nm` shows all `.bss`/`.data` globals aligned and the image boots.
+- **Device state:** p7 now holds the booting fixed image `f822cade...`;
+  no stock restore needed. Next: touch/AppDemo regression checks and the
+  remaining #142 cap-gate rework on this booting baseline.
