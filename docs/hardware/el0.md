@@ -152,8 +152,8 @@ negative errno (not a separate status register).
 | 6 | `sleep` | `x0` = milliseconds | 0 |
 | 7 | `getpid` | — | task id (> 0) |
 | 8 | `time` | — | monotonic ns since boot |
-| 9 | `fb_info` | `x0` = out `{va,w,h,stride,fmt}` | 0, or `-ENODEV`/`-EFAULT` |
-| 10 | `fb_flush` | — | 0 |
+| 9 | `fb_info` | `x0` = out `{va,w,h,stride,fmt}` | 0, or `-ENODEV`/`-EFAULT` (windowed owner: surface VA + window geometry, #56) |
+| 10 | `fb_flush` | — | 0 (windowed owner: composites its surface first, #56) |
 | 11 | `input_read` | `x0` = nonblock | byte (0..255) or `-EAGAIN` |
 | 12 | `ipc_send` | `x0` = dst pid, `x1` = buf, `x2` = len | bytes sent, or `-errno` |
 | 13 | `ipc_recv` | `x0` = src-out or 0, `x1` = buf, `x2` = maxlen, `x3` = nonblock | bytes, or `-errno` |
@@ -174,6 +174,7 @@ negative errno (not a separate status register).
 | 28 | `poweroff` | — | does not return on success (PSCI `SYSTEM_OFF`); `-EPERM` unless PID 1, `-EIO` if firmware refuses (#53) |
 | 29 | `aina_mkdir` | `x0` = path, `x1` = mode (permission bits; 0 → 0755) | 0, or `-EEXIST`/`-ENOENT`/`-ENOTDIR`/`-ENODEV` (#53) |
 | 30 | `aina_rename` | `x0` = oldpath, `x1` = newpath | 0, or `-EEXIST` (destination exists: no replace) / `-ENOENT` / `-EINVAL` (dir into itself) / `-ENODEV` (#53) |
+| 35 | `touch_read` | `x0` = out `{type,x,y,seq}`, `x1` = nonblock | 0, or `-ESRCH` (not window owner) / `-EFAULT` / `-EAGAIN` (#56 windowed apps) |
 
 Error numbers currently used: `EPERM = -1`, `ESRCH = -3`, `EBADF = -9`,
 `ECHILD = -10`, `EAGAIN = -11`, `EFAULT = -14`, `ENODEV = -19`, `EINVAL = -22`,

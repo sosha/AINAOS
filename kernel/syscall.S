@@ -44,6 +44,7 @@
 //  28: poweroff () -> -EPERM unless PID 1; PSCI SYSTEM_OFF, -EIO if refused      (#53)
 //  29: aina_mkdir(x0 = path, x1 = mode) -> 0 / -errno                          (#53)
 //  30: aina_rename(x0 = oldpath, x1 = newpath) -> 0 / -errno                  (#53)
+//  35: touch_read(x0 = out{type,x,y,seq}, x1 = nonblock) -> 0 / -errno        (#56 windowed apps)
 
 // System call numbers (must match PLAN.md §3.6 and docs/hardware/el0.md)
 .equ SYS_EXIT,       0
@@ -81,6 +82,7 @@
 .equ SYS_AINA_STATFS,  32
 .equ SYS_TASK_LIST,    33
 .equ SYS_EXPDB_LOG,    34
+.equ SYS_TOUCH_READ,   35
 
 .equ EPERM,   -1
 .equ ENOENT,  -2
@@ -221,6 +223,8 @@ syscall_dispatch:
     b.eq sys_task_list
     cmp x8, #SYS_EXPDB_LOG
     b.eq sys_expdb_log
+    cmp x8, #SYS_TOUCH_READ
+    b.eq sys_touch_read
 
     mov x0, #ENOSYS
     b sys_return
@@ -402,6 +406,16 @@ sys_fb_info:
     bl user_range_ok
     cbnz x0, sys_return              // -EFAULT
 
+    // Windowed app (#56): map the compositor surface + window geometry
+    // instead of the shared framebuffer when the caller owns the window.
+    mov x0, x19
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    ldr x1, [x9]
+    bl win_fb_info                   // x0 = 0 ok / 1 not-owner / -ENODEV
+    cmp x0, #1
+    b.ne sys_return
+
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
     ldr x0, [x9]
@@ -420,10 +434,19 @@ sys_fb_info:
     mov x0, #ENODEV
     b sys_return
 
-// fb_flush() -> 0
+// fb_flush() -> 0. Windowed apps composite their surface into the
+// frontbuffer first (kernel/win.S), then the usual cache-clean +
+// scanout trigger runs for everyone.
 sys_fb_flush:
+    bl win_flush_current
     bl fb_flush
     mov x0, #0
+    b sys_return
+
+// touch_read(x0 = out{type,x,y,seq}, x1 = nonblock) -> 0 / -errno (#56).
+// Owner-only; implementation (queue + blocking yield loop) in win.S.
+sys_touch_read:
+    bl win_touch_read
     b sys_return
 
 // input_read(x0 = nonblock) -> byte (0..255) or -EAGAIN

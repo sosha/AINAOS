@@ -49,7 +49,7 @@ end-to-end demo running on the BLU Pure XL ASAP:
    visible on screen. ✅ in QEMU; on-screen keyboard 📋 (see §4).
 
 ### Phase B — Post-Demo Full Hardware & Apps
-- Full touch driver (`#45`), animated transitions, Control Center, PDA
+- Animated transitions, Control Center, PDA
   apps (`#49`), and full device drivers (`Camera`, `Fingerprint fpc1020`,
   `WiFi MT6630`, `Modem/Phone`, `Audio`, `Sensors`) via `morluto/rea`
   reverse engineering (`#119`) and/or Halium-style driver wrapping (`#115`).
@@ -223,8 +223,9 @@ constants, so colour-only changes cannot break input.
      dispatches the matching capability.
    - Input today is UART/shell (`llm <prompt>`, `llm bench [n]`,
      `llm load <path>`) plus injected tap/keypad/touch test commands. 📋 On-screen Slab keyboard
-     with key-flash press feedback is **not implemented** (needs the touch
-     driver, `#45`); token-level streaming to the GUI is likewise future
+     with key-flash press feedback is **not implemented** (the touch
+     driver `#45` has landed; the keyboard itself is future work);
+     token-level streaming to the GUI is likewise future
      work — the daemon generation loop itself exists (`#68`).
 4. **Drawer screens** ✅ (CAPTURE/TOOLS/SYSTEM, `#125` tranches 2–3) — dark
    capability cards as in §3.3, opened from the WP7 pivot header row
@@ -244,23 +245,13 @@ constants, so colour-only changes cannot break input.
    GPT). State is peekable globals (`g_notes_buf`, `g_calc_*`,
    `g_files_count`); QEMU-verified by `tests/unit/test_pda.sh`.
    Physical touch operation hardware-verified 2026-12-14 (#45/#137).
-   Clock (screen 10, added 2026-12-15): big local time from
-   `clock_now_sod()`, TZ± / ALARM± / ARM tap buttons (hits 50–54);
-   lock-screen numerals now also live from the same source. Notes
-   slots persist to a CRC-checked block at expdb partition block 0
-   (save on `note`, load at shell bring-up; cross-reboot persistence
-   is hardware-verified on next flash — the QEMU stub disk is
-   reformatted per boot). Settings (screen 11, added 2026-12-15):
    BRIGHTNESS−/+ drive `pwm_set_level` (duty + EN + commit, stock
    `ddp_pwm` order); VOLUME−/+ adjust the persisted level (applied
    once the audio driver lands — the screen says so). Brightness
    blanking on hardware is still under diagnosis (`PWMDUTY` log).
 7. **Pull-Down Control Center** 📋 — **not implemented**. Remains a
    Phase-B target (quick toggles, brightness/volume slabs, LLM daemon
-   status slab) pending touch input (`#45`) and the panel/brightness
-   driver path; it must follow the WP7 rules above when built.
-
----
+   landed with `#45`); it must follow the WP7 rules above when built.
 
 ## 5. Kernel & Harness Interface Requirements
 
@@ -280,10 +271,15 @@ To ensure current kernel work supports both the demo and future hardware
     user window) + `SYS_FB_FLUSH` (10, cache clean + scanout trigger),
     wrapped by `aina_fb_info`/`aina_fb_flush` in `user/lib/libaina.S`
     and proven end-to-end by `user/el0test.S` (`#56`); on QEMU the fake
-    FB mode is published at boot by `platform_init`.
-  - 🚧 `input_read` unified touch/key/UART queue — today input arrives via
-    shell UART plus `tap`/`kpd`/`touch` injection commands that drive the
-    same hit-test/keypad paths a real driver will feed.
+    FB mode is published at boot by `platform_init`. Windowed apps
+    (`kernel/win.S`, `#56`) draw into an offscreen surface mapped by
+    `SYS_FB_INFO` and composite on `SYS_FB_FLUSH`; `SYS_TOUCH_READ`
+    (35) delivers routed taps (`user/appdemo.S`, `test_appdemo.sh`).
+  - 🚧 `input_read` unified touch/key/UART queue — partially landed:
+    physical touch feeds the shell hit-test paths (`#45`, hardware-
+    verified), and windowed EL0 apps read routed taps via
+    `SYS_TOUCH_READ` (35, `#56`); a single unified input queue for
+    shell + EL0 remains future work.
 - **Capability Registry:** ✅ `kernel/cap.S` — every device function
   (including `Phone`, `Camera`, `WiFi`, `Fingerprint`, `Audio`) registers
   a uniform capability descriptor (`LIVE` vs `STUB`, call counter); the

@@ -295,9 +295,19 @@ rl_loop:
 #ifdef UART_MT6795
     bl kpd_poll
     cbz x0, 1f
+    adrp x9, g_win_pid                  // windowed app owns the screen (#56):
+    add x9, x9, :lo12:g_win_pid         // LONG closes it, other keys ignored
+    ldr w10, [x9]
+    cbz w10, 3f
+    cmp x0, #4                          // KPD_EVT_LONG
+    b.ne rl_loop
+    bl win_close
+    b rl_loop
+3:
     bl kpd_dispatch_event
     b rl_loop
 1:
+    bl win_poll                         // reap an exited windowed app (#56)
     // Physical touch: poll DSX F11; on the down edge tap the UI once
     // (g_touch_prev_down suppresses repeats while held). touch_poll
     // returns 0 when the probe found no F11, so this is inert then.
@@ -315,14 +325,26 @@ rl_loop:
     adrp x9, g_touch_last_y
     add x9, x9, :lo12:g_touch_last_y
     ldr w1, [x9]
+    mov x21, x0                      // stash coords (route preserves x21/x22)
+    mov x22, x1
+    bl win_touch_route                  // #56: windowed app consumes/queues
+    cbnz x0, rl_loop
+    mov x0, x21
+    mov x1, x22
     bl ui_tap
     b rl_loop
 tp_idle_up:
+    bl win_touch_up                     // #56: release a routed down, if any
     adrp x9, g_touch_prev_down
     add x9, x9, :lo12:g_touch_prev_down
     str wzr, [x9]
 tp_idle_done:                           // fall through to the wfi wait below
+    bl task_yield                       // let a windowed EL0 app run (#56);
+                                        // falls back to idle wfi when none ready
 #endif
+    bl win_poll                         // reap an exited windowed app (#56)
+    bl task_yield                       // let EL0 tasks run while idle; falls
+                                        // back to the idle task's wfi if none ready
     adrp x9, g_uart_irq
     add x9, x9, :lo12:g_uart_irq
     ldr x9, [x9]
@@ -1929,7 +1951,16 @@ do_tap:
     cbz w2, tap_bad
     mov x1, x0                       // y
     mov x0, x20
+    mov x21, x1                      // stash y (route preserves x21)
+    bl win_touch_route                  // #56: windowed-app routing first
+    cbnz x0, tap_routed
+    mov x0, x20
+    mov x1, x21
     bl ui_tap
+    b tap_print_hit
+tap_routed:
+    mov x0, #46
+tap_print_hit:
     mov x20, x0
     adr x0, msg_tap_hit
     bl uart_puts
@@ -2369,6 +2400,7 @@ tp_inj_bad:
     add sp, sp, #16
     b tap_bad
 tp_none:
+    bl win_touch_up                     // #56: release a routed down, if any
     adr x0, msg_tp_none
     bl uart_puts
     b exec_done
@@ -2393,6 +2425,12 @@ tp_poll_print:
     adrp x9, g_touch_last_y
     add x9, x9, :lo12:g_touch_last_y
     ldr w1, [x9]
+    mov x21, x0                      // stash coords (route preserves x21/x22)
+    mov x22, x1
+    bl win_touch_route                  // #56: windowed app consumes it
+    cbnz x0, exec_done
+    mov x0, x21
+    mov x1, x22
     bl ui_tap
     b exec_done
 tp_numeric:
@@ -2435,6 +2473,10 @@ tp_numeric:
     adr x0, msg_crlf
     bl uart_puts
     mov x0, x20
+    mov x1, x21
+    bl win_touch_route                  // #56: windowed app consumes it
+    cbnz x0, exec_done
+    mov x0, x20                      // route clobbers x0/x1; x20/x21 preserved
     mov x1, x21
     bl ui_tap
     b exec_done
