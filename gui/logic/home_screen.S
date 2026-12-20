@@ -515,7 +515,6 @@ ht_tile_loop:
     str wzr, [x9]
     adrp x0, lumen_cap_appdemo
     add x0, x0, :lo12:lumen_cap_appdemo
-    mov x1, #2                         // caller class 2 = GUI tap (#142)
     bl cap_invoke                      // x0 = app pid (>0) or -errno
     cmp x0, #0
     b.gt 1f

@@ -361,17 +361,14 @@ daemon_exit_err:
 
 str_rep_sys:   .asciz "AINA:OK [ACT:SYS.INFO]"
 str_act_sys:   .asciz "SYS.INFO"
-// Retired caps (#142): CAM/NET/TEL/SEC drivers are hardware-gated
-// (#66/#61/#64); registry entries removed, actions now empty — the
-// canned completion reports UNAVAIL and dispatches nothing.
-str_rep_cam:   .asciz "CAM:UNAVAIL"
-str_act_cam:   .asciz ""
-str_rep_wifi:  .asciz "WIFI:UNAVAIL"
-str_act_wifi:  .asciz ""
-str_rep_phone: .asciz "PHONE:UNAVAIL"
-str_act_phone: .asciz ""
-str_rep_fp:    .asciz "FPC:UNAVAIL"
-str_act_fp:    .asciz ""
+str_rep_cam:   .asciz "CAM:STUB [ACT:CAM.OPEN]"
+str_act_cam:   .asciz "CAM.OPEN"
+str_rep_wifi:  .asciz "WIFI:STUB [ACT:NET.STAT]"
+str_act_wifi:  .asciz "NET.STAT"
+str_rep_phone: .asciz "PHONE:STUB [ACT:TEL.IDLE]"
+str_act_phone: .asciz "TEL.IDLE"
+str_rep_fp:    .asciz "FPC:STUB [ACT:SEC.SCAN]"
+str_act_fp:    .asciz "SEC.SCAN"
 str_rep_ping:  .asciz "AINA:RDY [ACT:SYS.PING]"
 str_act_ping:  .asciz "SYS.PING"
 
@@ -621,7 +618,6 @@ q_gen_done:
     bl uart_puts
 
     add x0, x21, #SHM_ACT
-    mov x1, #1                       // caller class 1 = daemon action (#142)
     bl cap_invoke
 
     bl fb_ui_render

@@ -9,27 +9,27 @@
 .equ CAP_PROMPT_OFF,  24
 .equ CAP_HANDLER_OFF, 32
 .equ CAP_CALLS_OFF,   40
-.equ CAP_POLICY_OFF,  48
-.equ CAP_SIZE,        56
-.equ CAP_COUNT,       2
-
-// Per-capability caller policy (#142): cap_invoke x1 = caller class
-// (0=shell keyboard, 1=daemon action path, 2=GUI tap, 3=other).
-.equ CAP_POLICY_ALLOW_ALL,   0   // any caller class may invoke
-.equ CAP_POLICY_NO_DAEMON,   1   // deny class 1 (LLM-decided actions)
-.equ CAP_POLICY_SHELL_ONLY, 2   // allow class 0 (shell user) only
+.equ CAP_SIZE,        48
+.equ CAP_COUNT,       7
 
 .section .data
 .balign 8
 .global g_cap_table
 g_cap_table:
-    // Entry 0: SYS.INFO — telemetry read; all caller classes allowed.
-    .quad cap_id_sys,   cap_nm_sys,   cap_st_live, cap_pr_sys,   cap_fn_sys,   0, CAP_POLICY_ALLOW_ALL
-    // Entry 1: APP.DEMO — user-launched windowed app (#56, kernel/win.S).
-    // NO_DAEMON: the LLM action path must not launch apps autonomously;
-    // shell (0) and GUI tile tap (2) still launch. (#142 permission gate;
-    // stub caps CAM/NET/TEL/SEC/AUDIO retired — drivers are #66/#65 etc.)
-    .quad cap_id_app,   cap_nm_app,   cap_st_live, cap_pr_app,   cap_fn_app,   0, CAP_POLICY_NO_DAEMON
+    // Entry 0: SYS.INFO
+    .quad cap_id_sys,   cap_nm_sys,   cap_st_live, cap_pr_sys,   cap_fn_sys,   0
+    // Entry 1: CAM.OPEN
+    .quad cap_id_cam,   cap_nm_cam,   cap_st_stub, cap_pr_cam,   cap_fn_stub,  0
+    // Entry 2: NET.STAT
+    .quad cap_id_net,   cap_nm_net,   cap_st_stub, cap_pr_net,   cap_fn_stub,  0
+    // Entry 3: TEL.IDLE
+    .quad cap_id_tel,   cap_nm_tel,   cap_st_stub, cap_pr_tel,   cap_fn_stub,  0
+    // Entry 4: SEC.SCAN
+    .quad cap_id_sec,   cap_nm_sec,   cap_st_stub, cap_pr_sec,   cap_fn_stub,  0
+    // Entry 5: AUDIO.BEEP
+    .quad cap_id_aud,   cap_nm_aud,   cap_st_stub, cap_pr_aud,   cap_fn_stub,  0
+    // Entry 6: APP.DEMO (#56 windowed EL0 demo app, kernel/win.S)
+    .quad cap_id_app,   cap_nm_app,   cap_st_live, cap_pr_app,   cap_fn_app,   0
 
 .section .bss
 .balign 8
@@ -134,6 +134,34 @@ cap_fn_sys:
     ldp x29, x30, [sp], #16
     ret
 
+// cap_fn_stub(x0 = cap_entry_ptr) -> formatted stub descriptor in g_cap_last_msg
+cap_fn_stub:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0
+
+    adrp x20, g_cap_last_msg
+    add x20, x20, :lo12:g_cap_last_msg
+    mov x0, x20
+    ldr x1, [x19, #CAP_ID_OFF]
+    bl cap_append
+    adr x1, msg_cap_sep
+    bl cap_append
+    ldr x1, [x19, #CAP_NAME_OFF]
+    bl cap_append
+    adr x1, msg_cap_par
+    bl cap_append
+    ldr x1, [x19, #CAP_STATE_OFF]
+    bl cap_append
+    adr x1, msg_cap_rpar
+    bl cap_append
+
+    mov x0, #0
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
 // cap_fn_app(x0 = cap_entry_ptr) -> launch the windowed EL0 demo app
 // (kernel/win.S); result string in g_cap_last_msg.
 cap_fn_app:
@@ -169,21 +197,16 @@ cap_fn_app:
     ldp x29, x30, [sp], #16
     ret
 
-// cap_invoke(x0 = action_id_cstr, x1 = caller_class) -> handler result
-// on match, -1 if unknown, -13 (-EPERM) if denied (#142 permission gate:
-// non-LIVE state or caller-class policy mismatch — denial increments
-// g_cap_denied, writes an expdb record, and executes NO handler).
-// Caller classes: 0=shell, 1=daemon action path, 2=GUI, 3=other EL0.
+// cap_invoke(x0 = action_id_cstr) -> x0 = 0 on match, -1 if unknown
 .global cap_invoke
 .type cap_invoke, @function
 cap_invoke:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
-    stp x21, x22, [sp, #-16]!
+    stp x21, xzr, [sp, #-16]!
 
-    mov x19, x0                      // action id string
-    mov x22, x1                      // caller class
+    mov x19, x0
     adrp x20, g_cap_table
     add x20, x20, :lo12:g_cap_table
     mov x21, #0
@@ -202,24 +225,6 @@ cap_invoke:
     add x21, x21, #1
     b 1b
 2:
-    // State gate (#142): only LIVE entries execute.
-    ldr x10, [x9, #CAP_STATE_OFF]
-    adrp x11, cap_st_live
-    add x11, x11, :lo12:cap_st_live
-    cmp x10, x11
-    b.ne cap_deny_stub
-    // Caller-class policy gate (#142): per-entry policy vs x22 class.
-    ldr x10, [x9, #CAP_POLICY_OFF]
-    cbz x10, cap_run               // ALLOW_ALL
-    cmp x10, #CAP_POLICY_NO_DAEMON
-    b.ne cap_policy_shell_only
-    cmp x22, #1                    // daemon action path?
-    b.eq cap_deny_policy
-    b cap_run
-cap_policy_shell_only:
-    cmp x22, #0                    // shell class only
-    b.ne cap_deny_policy
-cap_run:
     ldr x10, [x9, #CAP_CALLS_OFF]
     add x10, x10, #1
     str x10, [x9, #CAP_CALLS_OFF]
@@ -227,50 +232,10 @@ cap_run:
     mov x0, x9
     blr x11
     b 8f
-cap_deny_stub:
-    adr x11, str_cap_deny_pre      // expdb prefix "cap-deny "
-    adr x12, str_cap_denied_msg    // "denied (stub capability)"
-    b cap_denied
-cap_deny_policy:
-    adr x11, str_cap_deny_pol_pre  // expdb prefix "cap-deny-policy "
-    adr x12, str_cap_denied_pol_msg // "denied (caller policy)"
-    // fall through
-cap_denied:
-    // Common denial tail: count, expdb-log (prefix+id), set last_msg.
-    // x11 = expdb prefix, x12 = deny message (moved to callee-saved x21).
-    mov x21, x12
-    adrp x10, g_cap_denied
-    add x10, x10, :lo12:g_cap_denied
-    ldr x13, [x10]
-    add x13, x13, #1
-    str x13, [x10]
-    sub sp, sp, #48
-    mov x10, sp
-cap_deny_copy:
-    ldrb w12, [x11], #1
-    strb w12, [x10], #1
-    cbnz w12, cap_deny_copy
-    sub x10, x10, #1                 // overwrite trailing NUL with the id
-    mov x12, x19
-cap_deny_id:
-    ldrb w13, [x12], #1
-    strb w13, [x10], #1
-    cbnz w13, cap_deny_id
-    mov x0, #3
-    adr x1, str_cap_comp
-    mov x2, sp
-    bl expdb_log_str
-    add sp, sp, #48
-    adrp x0, g_cap_last_msg
-    add x0, x0, :lo12:g_cap_last_msg
-    mov x1, x21
-    bl cap_append
-    mov x0, #-13                     // -EPERM
-    b 8f
 9:
     mov x0, #-1
 8:
-    ldp x21, x22, [sp], #16
+    ldp x21, xzr, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
@@ -364,11 +329,32 @@ cap_id_sys:  .asciz "SYS.INFO"
 cap_nm_sys:  .asciz "System Telemetry"
 cap_pr_sys:  .asciz "status"
 
+cap_id_cam:  .asciz "CAM.OPEN"
+cap_nm_cam:  .asciz "Camera Pipeline"
+cap_pr_cam:  .asciz "cam"
+
+cap_id_net:  .asciz "NET.STAT"
+cap_nm_net:  .asciz "WiFi MT6630"
+cap_pr_net:  .asciz "wifi"
+
+cap_id_tel:  .asciz "TEL.IDLE"
+cap_nm_tel:  .asciz "Modem / Phone"
+cap_pr_tel:  .asciz "phone"
+
+cap_id_sec:  .asciz "SEC.SCAN"
+cap_nm_sec:  .asciz "Fingerprint fpc1020"
+cap_pr_sec:  .asciz "fp"
+
+cap_id_aud:  .asciz "AUDIO.BEEP"
+cap_nm_aud:  .asciz "Audio AK4375"
+cap_pr_aud:  .asciz "status"
+
 cap_id_app:  .asciz "APP.DEMO"
 cap_nm_app:  .asciz "Windowed Demo App"
 cap_pr_app:  .asciz "appdemo"
 
 cap_st_live: .asciz "LIVE"
+cap_st_stub: .asciz "STUB"
 
 msg_cap_hdr:     .asciz "capabilities:\r\n"
 msg_cap_ind:     .asciz "  "
@@ -378,11 +364,6 @@ msg_cap_sep:     .asciz "  "
 msg_cap_par:     .asciz " ("
 msg_cap_rpar:    .asciz ")"
 msg_cap_sys_pre:   .asciz "SYS.INFO [LIVE] up="
-str_cap_deny_pre:  .asciz "cap-deny "
-str_cap_deny_pol_pre: .asciz "cap-deny-policy "
-str_cap_comp:      .asciz "cap"
-str_cap_denied_msg: .asciz "denied (stub capability)"
-str_cap_denied_pol_msg: .asciz "denied (caller policy)"
 msg_cap_ms_irqs:   .asciz "ms irqs="
 msg_cap_sys_calls: .asciz " calls="
 msg_cap_app_ok:    .asciz "APP.DEMO launched pid="
