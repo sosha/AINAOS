@@ -49,7 +49,9 @@
 .global llm_daemon_entry
 .type llm_daemon_entry, @function
 llm_daemon_entry:
-    // 1. Map >2MB private state/KV slab (4 MB at 0x4020000000)
+    // 1. Map >2MB private state/KV slab (4 MB at 0x4020000000);
+    //    region 0 is buddy-allocated by the kernel (issue #168) - no
+    //    hardcoded address, the kernel picks the buddy PA.
     mov x0, #0
     movz x1, #0x0040, lsl #16
     mov x8, #SYS_SHM_MAP
