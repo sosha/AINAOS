@@ -98,9 +98,10 @@ ui_clock_buf:
 ui_clock_tzbuf:
     .skip 24                         // "TZ +HH:MM" scratch
 ui_lock_hr_buf:
-    .skip 3                          // lock hour "HH"
+    .skip 4                          // lock hour "HH" + NUL (padded to keep alignment)
 ui_lock_min_buf:
-    .skip 3                          // lock minute "MM"
+    .skip 4                          // lock minute "MM" + NUL (padded)
+.balign 8                            // keep g_con_row_col and later globals aligned
 .global g_con_row_col
 g_con_row_col:
     .zero (CON_ROWS * 4)             // per-row RGBA8888 ANSI SGR color (0 = default COL_PAPER)

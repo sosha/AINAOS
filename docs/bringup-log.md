@@ -1339,3 +1339,42 @@ session: live backup.sh run + fastboot boot round-trip (#137).
   tested alone.
 - **Device state at handoff:** TWRP active; p7 contains the booting
   `7f318dec...` image; next candidate flash pending.
+
+## 2026-12-21 — root cause: unaligned `.bss` globals from c20f9b7 (SCTLR alignment fault)
+
+- **Bisect candidate 2 — `3e0916e` + link stubs.** Built worktree
+  `/tmp/wt-win` at `3e0916e` with only link-fix edits: export
+  `g_clock_tz_min`/`g_clock_alarm_sod`/`g_clock_alarm_armed`/
+  `g_clock_prev_valid` in `kernel/shell/shell.S`, add a 24-byte
+  `ui_clock_tzbuf` stub in `gui/logic/fb_ui_logic.S`, export
+  `tp_log_hex` in `hal/i2c_hal.S`. Image `8955db474aa6002b...` (57,344 B,
+  `.bss` 7.07 MB with `g_win_surface` still in `.bss`). Flashed p7 via
+  TWRP `dd bs=4096`, `sync`, 14-block readback matched; **booted to Lumen
+  HOME GUI** (user-confirmed). This also disproves the 7 MB `.bss` zero
+  loop as the cause: `3e0916e` has that `.bss` size and boots.
+  (`f2b6f27` + the same export/stub edits also links: 55,296 B, sha256
+  `38ecd37fe997000c...`, built but not flashed.)
+- **Culprit commit is `c20f9b7`** (clock screen/notes persistence, also
+  removes Settings UI; code identical to hanging `main`).
+- **Root cause:** `c20f9b7` added `ui_clock_buf` (16 B), `ui_clock_tzbuf`
+  (24 B), `ui_lock_hr_buf` (3 B), `ui_lock_min_buf` (3 B) at the top of
+  the `.bss` block in `gui/logic/fb_ui_logic.S` without padding (46 B
+  total) before `g_con_row_col`. In `build/ainaos.mt6795.kshell.elf`:
+  `g_con_row_col = 0x400aba5e`, `g_con_cur_fg = 0x400abace`,
+  `g_ui_fb_width = 0x400abada`, `g_ui_fb_height = 0x400abade`,
+  `g_ui_fb_stride = 0x400abae2` — all 2 mod 4. `mmu_enable` ORs only
+  M/C/I (`0x1005`) into `SCTLR_EL1`, leaving LK's alignment-check bit `A`
+  intact; the first `fb_ui_render` (inside `platform_init`, before
+  `expdb_init`) then takes an alignment fault on hardware with no usable
+  handler yet, leaving the LK/BLU splash and no expdb boot records. QEMU
+  leaves `SCTLR.A=0`, so all QEMU suites passed; the link-fix candidate
+  above accidentally inserted 24 B (multiple of 8) and booted.
+- **Fix:** pad `ui_lock_hr_buf`/`ui_lock_min_buf` to 4 B each and add
+  `.balign 8` before `g_con_row_col` in `gui/logic/fb_ui_logic.S`.
+  Rebuilt `main` + working-tree fixes: `build/boot-kshell.img` 57,344 B,
+  sha256
+  `f822cade60fcfdfeab06b703366f2e65550040538e330881138dabcc5dbcc316`,
+  flat payload sha256 `707d158956f8f4146dc9127966edc7c73e793646f4a5820788074b75ab41cae9`
+  (151,672 B). `nm` check shows no `.bss`/`.data` symbols misaligned
+  (`g_con_row_col = 0x400aba60`, `g_ui_fb_width = 0x400abadc`,
+  `g_ui_fb_stride = 0x400abae4`). Hardware flash/result pending.
