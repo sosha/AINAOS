@@ -94,10 +94,10 @@ win_evt_push:
     str w2, [x12, #8]
     adrp x11, g_win_evt_seq
     add x11, x11, :lo12:g_win_evt_seq
-    ldr w13, [x11]                   // seq temp in w13: x12 holds the slot ptr!
-    str w13, [x12, #12]
-    add w13, w13, #1
-    str w13, [x11]
+    ldr w12, [x11]
+    str w12, [x12, #12]
+    add w12, w12, #1
+    str w12, [x11]
     adrp x11, g_win_evt_head
     add x11, x11, :lo12:g_win_evt_head
     ldr w12, [x11]
@@ -513,16 +513,7 @@ win_flush_current:
     cbz x22, 8f                      // no FB: not handled
     adrp x23, g_fb_stride
     add x23, x23, :lo12:g_fb_stride
-    ldr w23, [x23]                     // 4-byte global (g_fb_ovl_en follows!)
-    // TEMP diagnostic: blit geometry actually used on HW (expdb).
-    stp x19, x20, [sp, #-16]!
-    adr x0, msg_win_dbgfb
-    mov x1, x22
-    bl tp_log_hex
-    adr x0, msg_win_dbfs
-    mov x1, x23
-    bl tp_log_hex
-    ldp x19, x20, [sp], #16
+    ldr x23, [x23]
     cbz x23, 8f
 
     // Clean the surface cache lines to PoC before reading it at EL1.
@@ -588,5 +579,3 @@ msg_win_exited:  .asciz "win: exited\r\n"
 msg_win_launch_fail: .asciz "win: launch failed\r\n"
 msg_win_pid_log: .asciz "WINPID="
 msg_win_err:     .asciz "WINERR="
-msg_win_dbgfb:   .asciz "WBLITFB="
-msg_win_dbfs:    .asciz "WBLITST="
