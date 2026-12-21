@@ -2233,8 +2233,8 @@ do_harness_cmd:
 do_screen:
     mov x0, x19
     bl skip_ws
-    mov x20, x0
-    // Strip trailing CR/LF so str_eq matches exact words (UART line endings).
+    mov x20, x0                 // x20 = start of argument word (preserved)
+    // NUL-terminate trailing CR/LF so str_eq matches exact words (UART line endings).
     mov x0, x20
    1:
     ldrb w9, [x0]
@@ -2246,7 +2246,8 @@ do_screen:
     add x0, x0, #1
     b 1b
 2:
-    mov x20, x0
+    str wzr, [x0]               // overwrite CR/LF/NUL with NUL (idempotent)
+    mov x0, x20
     adr x1, arg_home
     bl str_eq
     mov w21, #6                      // Phase 3: home = Lumen HOME (diagnostics = 0)
@@ -2300,11 +2301,11 @@ do_screen:
     adr x1, arg_settings
     bl str_eq
     mov w21, #11
-    cbz w0, 1f                          // matched: skip diag check, go to exit
+    cbnz w0, 1f                         // matched → exit (screen 11)
     adr x1, arg_diag
     bl str_eq
     mov w21, #0
-    cbnz w0, tap_bad                    // diag also no match → bad
+    cbz w0, tap_bad                     // diag also no match → bad
 1:
     mov w0, w21
     bl ui_set_screen
