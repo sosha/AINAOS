@@ -53,6 +53,10 @@ In polled mode (RX IRQ not routed, e.g. MT6795) it busy-polls instead of
 | `clock alarm off` | Disarm the alarm |
 | `pwrkey` | PMIC power-button status (down/blank); one poll pass |
 | `pwrkey inject` / `pwrkey release` | QEMU test fakes for the PMIC edge/debounce state |
+| `cap <id>` | Invoke a registered capability (#142: STUB entries are denied `-EPERM`, counted in `g_cap_denied`, expdb-logged) |
+| `aimem` | AI memory service (#142): print service pid |
+| `aimem <key>` | Query the aimem service for a key |
+| `aimem <key> <value>` | Store a key/value pair in the aimem service |
 | `usbtest` | MUSB EP0 + bulk + IRQ + PHY/slew + BC1.2 + DMA selftests vs fake regs (test builds, #58) |
 
 `peek`/`poke` go through `kernel/irq/fault.S`'s guarded load/store, so a bad

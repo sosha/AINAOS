@@ -866,6 +866,12 @@ shell_execute:
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_aimem
+    bl str_eq
+    cbnz w0, do_aimem
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
     adr x1, cmd_usbtest
     bl str_eq
     cbnz w0, do_usbtest
@@ -1927,6 +1933,104 @@ pwrkey_status:
     b exec_done
 pwrkey_usage:
     adr x0, msg_pwrkey_usage
+    bl uart_puts
+    b exec_done
+
+// aimem [<key> [<value>]] — memory service query/store (#142).
+// No args: service pid. One arg: query (prints the stored value or
+// "not found"). Two args: store. Backed by the EL0 aimem service
+// (user/memsvc.S) over its SHM mailbox; survives service respawn.
+do_aimem:
+    mov x20, x19                     // args
+    mov x0, x20
+    bl skip_ws
+    ldrb w9, [x0]
+    cbz w9, aimem_status
+    sub sp, sp, #128                 // key[32] @sp, val[96] @sp+32
+    mov x21, sp
+    add x22, sp, #32
+    mov x23, x0                      // cursor at key
+    mov x10, #0
+aimem_copy_key:
+    ldrb w11, [x23, x10]
+    cbz w11, aimem_have_key
+    cmp w11, #0x20
+    b.eq aimem_have_key
+    cmp x10, #31
+    b.hs aimem_have_key
+    strb w11, [x21, x10]
+    add x10, x10, #1
+    b aimem_copy_key
+aimem_have_key:
+    strb wzr, [x21, x10]
+    add x23, x23, x10                // cursor at delimiter
+    ldrb w11, [x23]
+    cbz w11, aimem_query
+    cmp w11, #0x20
+    b.ne aimem_query
+    add x23, x23, #1
+aimem_skip_sp:
+    ldrb w11, [x23]
+    cmp w11, #0x20
+    b.ne aimem_have_val
+    add x23, x23, #1
+    b aimem_skip_sp
+aimem_have_val:
+    cbz w11, aimem_query             // trailing spaces only
+    mov x10, #0
+aimem_copy_val:
+    ldrb w11, [x23, x10]
+    cbz w11, aimem_store
+    cmp x10, #95
+    b.hs aimem_store
+    strb w11, [x22, x10]
+    add x10, x10, #1
+    b aimem_copy_val
+aimem_store:
+    strb wzr, [x22, x10]
+    mov x0, x21
+    mov x1, x22
+    bl memsvc_store
+    mov w24, w0
+    add sp, sp, #128
+    cbz w24, aimem_stored_ok
+    cmp w24, #2
+    b.eq aimem_full
+    adr x0, msg_aimem_err
+    b aimem_print_done
+aimem_stored_ok:
+    adr x0, msg_aimem_stored
+    b aimem_print_done
+aimem_full:
+    adr x0, msg_aimem_full
+aimem_print_done:
+    bl uart_puts
+    b exec_done
+aimem_query:
+    mov x0, x21
+    bl memsvc_query
+    mov x24, x0
+    add sp, sp, #128
+    cmn x24, #1
+    b.eq aimem_notfound
+    adr x0, msg_aimem_valpre
+    bl uart_puts
+    mov x0, x24
+    bl uart_puts
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+aimem_notfound:
+    adr x0, msg_aimem_notfound
+    bl uart_puts
+    b exec_done
+aimem_status:
+    bl memsvc_ensure
+    adr x0, msg_aimem_pid
+    bl uart_puts
+    bl memsvc_pid
+    bl uart_putdec
+    adr x0, msg_crlf
     bl uart_puts
     b exec_done
 
@@ -3303,6 +3407,7 @@ msg_help:
            "  poweroff          PSCI SYSTEM_OFF (TOPRGU reset fallback)\r\n" \
            "  clock [set|tz|alarm]  wall clock: show/set time, tz, alarm (#49)\r\n" \
            "  pwrkey [inject|release]  PMIC power button: status/inject (#46)\r\n" \
+           "  aimem [key [value]]  AI memory service: status/query/store (#142)\r\n" \
            "  usbtest             EP0 selftest vs fake MUSB regs (test builds, #58)\r\n"
 cmd_help:     .asciz "help"
 cmd_echo:     .asciz "echo"
@@ -3334,6 +3439,7 @@ cmd_focus:    .asciz "focus"
 cmd_kpd:      .asciz "kpd"
 cmd_clock:    .asciz "clock"
 cmd_pwrkey:   .asciz "pwrkey"
+cmd_aimem:    .asciz "aimem"
 cmd_usbtest:  .asciz "usbtest"
 str_empty:    .asciz ""
 cmd_touch:    .asciz "touch"
@@ -3433,6 +3539,12 @@ msg_pwrkey_usage:
     .asciz "usage: pwrkey [inject|release]\r\n"
 msg_pwrkey_poweroff:
     .asciz "poweroff: long-press (PWRKEY)\r\n"
+msg_aimem_pid:    .asciz "aimem: pid="
+msg_aimem_valpre: .asciz "aimem: "
+msg_aimem_notfound: .asciz "aimem: not found\r\n"
+msg_aimem_stored: .asciz "aimem: stored\r\n"
+msg_aimem_full:   .asciz "aimem: table full\r\n"
+msg_aimem_err:    .asciz "aimem: error\r\n"
 msg_ui:
     .asciz "ui: fb=0x"
 msg_cap_unk:  .asciz "cap: unknown id\r\n"

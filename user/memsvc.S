@@ -19,7 +19,10 @@
 .equ SYS_EXIT,       0
 .equ SYS_IPC_RECV,   13
 .equ SYS_SHM_MAP,    14
+<<<<<<< HEAD
 .equ SYS_AI_START,   36
+=======
+>>>>>>> origin/wt/ai142
 
 // Mailbox offsets (within the service window at PA 0x58400000).
 .equ MB_MAGIC,   0x00                 // "AINM" once table initialised
@@ -49,8 +52,11 @@
 .section .memsvc.entry, "ax"
 .align 4
 
+<<<<<<< HEAD
 __memsvc_blob_start:
 
+=======
+>>>>>>> origin/wt/ai142
 .global memsvc_entry
 .type memsvc_entry, @function
 memsvc_entry:
@@ -107,6 +113,7 @@ memsvc_loop:
     movz w10, #0x5243
     movk w10, #0x5341, lsl #16       // "CRAS"
     cmp w9, w10
+<<<<<<< HEAD
     b.ne ms_ai_probe
     ldrb w10, [x20, #MB_KEY + 4]
     cmp w10, #'H'
@@ -154,6 +161,15 @@ ms_ai_denied:
     str w10, [x9, #4]
     b memsvc_proc                    // dispatch store (cmd=1) as usual
 
+=======
+    b.ne memsvc_proc
+    ldrb w10, [x20, #MB_KEY + 4]
+    cmp w10, #'H'
+    b.ne memsvc_proc
+    movz x9, #0x4008, lsl #16
+    ldr w0, [x9]
+
+>>>>>>> origin/wt/ai142
 memsvc_proc:
     ldr w9, [x20, #MB_CMD]
     cmp w9, #1
@@ -268,8 +284,11 @@ memsvc_exit:
 1:
     b 1b
 
+<<<<<<< HEAD
 __memsvc_blob_end:
 
+=======
+>>>>>>> origin/wt/ai142
 .section .bss
 .balign 8
 g_memsvc_pid:       .skip 8

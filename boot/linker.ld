@@ -26,6 +26,11 @@ SECTIONS
         KEEP(*(.llm.code))
         KEEP(*(.llm.weights))
         __llm_blob_end = .;
+        . = ALIGN(8);
+        __memsvc_blob_start = .;
+        KEEP(*(.memsvc.entry))
+        KEEP(*(.memsvc.code))
+        __memsvc_blob_end = .;
     }
 
     . = ALIGN(0x800);
