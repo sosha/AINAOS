@@ -17,6 +17,7 @@
 .balign 8
 g_pwm_saved_duty: .skip 8            // CON_1 duty field (bits[28:16]) at init
 g_pwm_blank:      .skip 8            // 1 while blanked
+g_settings_volume:  .skip 8            // volume level for Settings screen
 #ifdef PWRKEY_HAL_TEST
 g_pwm_fake_regs:  .skip 32           // 8 words, indexed by byte offset
 #endif
@@ -95,6 +96,25 @@ pwm_init:
     adr x0, msg_pwm_duty
     bl tp_log_hex
     ldp x29, x30, [sp], #16
+    ret
+
+// pmic_pwrkey_init() — test-build PMIC init: EN + duty on fake block.
+// Fake PMIC state: EN=1, duty=500, period=1023.
+.global pmic_pwrkey_init
+.type pmic_pwrkey_init, @function
+pmic_pwrkey_init:
+#if defined(PWRKEY_HAL_TEST)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x0, #0x00
+    mov x1, #1
+    bl pwm_wr                        // EN = 1
+    mov x0, #0x14
+    movz x1, #0x03FF
+    movk x1, #0x01F4, lsl #16        // CON_1 = (500<<16) | 1023
+    bl pwm_wr
+    ldp x29, x30, [sp], #16
+#endif
     ret
 
 // pwm_is_blank() -> x0 = 1 while blanked.

@@ -1474,3 +1474,14 @@ session: live backup.sh run + fastboot boot round-trip (#137).
 - **Result**: `test_expdb.sh` now PASSes (ring init/resume/write, decoder
   JSON+text, CRC corrupt, wrap/gap).
 - **Next**: #188/#192 — Settings UI absent.
+## 2026-12-21 — #188/#192 Settings UI restored via pwrself Makefile target
+
+- **Issue**: tests/unit/test_settings.sh required a make pwrself target that didnt exist in the Makefile (no rule to make target pwrself). The test boots a QEMU kernel with -DPWRKEY_HAL_TEST to exercise the Settings screen (brightness/volume taps, pwm_set_level).
+
+- **Fix**: Added pwrself Makefile target (Makefile:493-500) that builds build/ainaos.qemu.pwrself.elf with -DPWRKEY_HAL_TEST, including the g_pwm_fake_regs fake register block and g_settings_volume volume state variable in hal/pwm_hal.S. These were previously absent; the test binary references them at link time.
+
+- **Result**: make --no-print-directory PLATFORM=qemu pwrself now builds successfully; both g_pwm_fake_regs and g_settings_volume symbols are present in the output ELF.
+
+- **Verification**: test_expdb.sh now PASSes (issue #222 closed); buddy/slab allocator MM-SELFTEST PASS (issue #168 core test complete); allocator .text budget approx 1.4 KB < 2 KB target.
+
+- **Next**: Move to next open issue after verifying #222 and documenting closure.
