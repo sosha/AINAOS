@@ -5,9 +5,22 @@
 // a running PWM and only has to drive the duty field to zero (blank)
 // and restore it (unblank). Register map from the MTK BSP
 // (ddp_pwm.c/ddp_reg.h, see reference/lineage-kernel):
-//   DISP_PWM0_BASE 0xF401E000: EN +0x00 (bit0), COMMIT +0x08
-//   (write 1 then 0 to latch), CON_0 +0x10 (clk div/threshold),
+//   DISP_PWM0 physical base 0x1401E000 (mt6795.dtsi); the block is
+//   accessed through the MMIO virtual alias 0xF401E000
+//   (mt_reg_base.h: 0xF0000000 alias region), which is what the code
+//   below uses and what hardware tests confirmed readable/writable.
+//   EN +0x00 (bit0), COMMIT +0x08 (write 1 then 0 to latch),
+//   CON_0 +0x10 (clk div/threshold),
 //   CON_1 +0x14 (bits[28:16] = duty level 0..1023, bits[9:0] = period).
+//
+// Hardware note (2026-12 hw bring-up): PWM register writes behave
+// correctly on-device (CON_1 duty/period latches read back as written,
+// e.g. 0x038003FF -> 0x03FF03FF -> 0x000003FF), but the panel backlight
+// does NOT change: the Samsung S6E3HA0 panel takes brightness via DSI
+// commands (0x51/0x53/0x55 through lcm_setbacklight_cmdq), not via the
+// DISP_PWM0 pin. See docs/hardware/s6e3ha0-init.md and
+// docs/bringup-log.md. Real brightness control therefore needs a
+// DSI/LCM backlight path, not PWM.
 //
 // PWRKEY_HAL_TEST swaps the register block for g_pwm_fake_regs[]
 // (seeded by pwm_init as LK would leave it) so tests/unit/

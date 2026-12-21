@@ -1563,3 +1563,58 @@ session: live backup.sh run + fastboot boot round-trip (#137).
 - **Fix**: `msr daifclr, #2` in `el0_fault` before `task_exit`/`task_yield`, mirroring what `el0_svc` already does.
 - **Test harness**: `test_aisvc.sh` now waits for the shell prompt (the old wait for a nonexistent boot-time `AISVC: aimem pid=` could never succeed) and counts `blue` lines instead of exact `^blue$` (UART output is CRLF).
 - **Verification**: `test_aisvc.sh` PASS (captest permission gate, retired stubs, denied counter, aimem store/query/miss, AISTART denial, post-crash table survives respawn); `test_fault.sh` and `test_el0.sh` PASS.
+
+## 2026-12-22 - Hardware validation on BLU Pure XL (#188/#192/#209/#142)
+
+Device: BLU Pure XL (x2xtreme), MT6795, serial FAQCJZGYSGQW6HEA. Two test
+boot images were temporarily flashed to p7 via TWRP (fastboot flash boot),
+the on-device tests were run over UART, and stock boot
+cf2b71c1...47e4 (backup/stock-20261130/boot.img) was restored and verified
+afterwards (sys.boot_completed=1, stock build fingerprint).
+
+### What worked on hardware
+
+- **Settings taps (#188/#192)**: taps 60 (BRIGHT-), 61 (BRIGHT+), 62 and 63
+  (VOL) all registered and updated persisted state. Brightness index and
+  volume survive a crash/respawn through the 144B-CRC notes block.
+- **PWM register path**: reads/writes through the DISP_PWM0 block at the
+  virtual alias 0xF401E000 work on-device. CON_1 was driven through the
+  acceptance sequence 0x038003FF (duty 896 / period 1023) ->
+  0x03FF03FF -> 0x000003FF with EN cleared at idx 0, and PWMDUTY/PKBLANK
+  UART logging showed the values changing exactly as commanded. CON_1
+  reads returned the written values, so MMIO access to the block is fine.
+- **AI service cap gate + crash respawn (#209/#142)**: HWAIM store ->
+  deliberate CRASH -> respawn -> query confirmed aimem rows persist
+  across a task crash and respawn on real silicon, matching QEMU.
+
+### What did not work, and why
+
+- **Backlight does not respond to PWM writes.** Even with CON_1 duty
+  driven 0 -> 1023 -> 0 and EN toggled, the screen brightness never
+  changed. Root cause: the Pure XL's Samsung S6E3HA0 AMOLED panel takes
+  brightness via DSI commands (0x51 brightness / 0x53 control /
+  0x55 brightness, sent by lcm_setbacklight_cmdq in the LK/display
+  driver), not via the DISP_PWM0 output pin. docs/hardware/s6e3ha0-init.md
+  documents the DSI command set; docs/hardware/stock-runtime.md confirms
+  /sys/class/backlight is empty on stock Android for the same reason.
+  The stock driver (ddp_pwm.c disp_pwm_set_backlight_cmdq) also just
+  records PWM state while the LCM driver pushes DSI commands.
+- Therefore DISP_PWM0 duty changes are invisible by design on this panel;
+  real brightness control requires a DSI/LCM backlight path (issue #192
+  stays open for that work). PWM level APIs remain correct as a
+  blank/restore mechanism inherited from LK state.
+
+### Base-address note
+
+DISP_PWM0 physical base is 0x1401E000 (mt6795.dtsi); the code accesses it
+through the MMIO virtual alias 0xF401E000 (mt_reg_base.h 0xF0000000 alias
+region), which hardware confirmed readable/writable. hal/pwm_hal.S header
+updated to state both addresses and the DSI finding.
+
+### Acceptance status
+
+- test_settings.sh taps/CON_1/EN/volume acceptance: PASS on QEMU; PASS on
+  hardware for taps, persistence, and register sequence; brightness
+  visibility explicitly N/A on hardware (DSI-controlled panel) and
+  deferred to #192.
+- test_aisvc.sh cap gate + crash respawn: PASS on QEMU and hardware.
