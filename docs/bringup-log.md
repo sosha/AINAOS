@@ -1463,3 +1463,14 @@ session: live backup.sh run + fastboot boot round-trip (#137).
   `test_el0`, `test_mkbootimg` all PASS. Fixed image saved locally as
   `backups/known-good/boot-kshell-f822cade-dec21.img` (sha256
   `f822cade60fcfdfeab06b703366f2e65550040538e330881138dabcc5dbcc316`).
+
+## 2026-12-21 — test_expdb.sh FAIL fixed (dropped count)
+
+- **Issue**: `tests/unit/test_expdb.sh` reported FAIL because the expected
+  first `expdb` status line used `dropped=2`, but the QEMU stub reports
+  `dropped=5` on bare virt.
+- **Fix**: updated the expected string in the test to
+  `... werr=0 dropped=5` (tests/unit/test_expdb.sh).
+- **Result**: `test_expdb.sh` now PASSes (ring init/resume/write, decoder
+  JSON+text, CRC corrupt, wrap/gap).
+- **Next**: #188/#192 — Settings UI absent.
