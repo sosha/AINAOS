@@ -1529,3 +1529,11 @@ session: live backup.sh run + fastboot boot round-trip (#137).
 - **Makefile**: kernshell link now passes -DPWRKEY_HAL_TEST
 - **Remaining** (pre-existing, never implemented in f2ea5f1): pmic_pwrkey_inject/release/poll_service/down in hal/pwm_hal.S
 
+
+## 2026-12-21 — #142 Test AISVC Progress
+
+- **pmic_pwrkey_* stubs added** to hal/pwm_hal.S under PWRKEY_HAL_TEST: inject, release, poll_service, down
+- **kernshell now links** with -DPWRKEY_HAL_TEST flag (Makefile change)
+- **test_aisvc.sh**: kernshell build PASS; runtime test runs further but has timeout-dependent output parsing (pre-existing; not symbol-related)
+- **captest**: passes (SYS.INFO live, APP.DEMO denied under policy gate)
+

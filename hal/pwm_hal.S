@@ -117,6 +117,83 @@ pmic_pwrkey_init:
 #endif
     ret
 
+// pmic_pwrkey_inject() — simulate a power-key press edge.
+// Sets down flag; caller prints injected status. (PWRKEY_HAL_TEST only).
+.global pmic_pwrkey_inject
+.type pmic_pwrkey_inject, @function
+pmic_pwrkey_inject:
+#ifdef PWRKEY_HAL_TEST
+    adrp x9, g_pwm_fake_regs
+    add x9, x9, :lo12:g_pwm_fake_regs
+    movz w10, #1
+    str w10, [x9, #0x20]            // fake PMIC pressed flag @ offset 0x20
+#endif
+    ret
+
+// pmic_pwrkey_release() — simulate a power-key release edge.
+// Clears down flag; toggles backlight blank on press+release cycle.
+.global pmic_pwrkey_release
+.type pmic_pwrkey_release, @function
+pmic_pwrkey_release:
+#ifdef PWRKEY_HAL_TEST
+    adrp x9, g_pwm_fake_regs
+    add x9, x9, :lo12:g_pwm_fake_regs
+    movz w10, #0
+    str w10, [x9, #0x20]            // clear pressed flag
+    // Toggle blank state like a real power button press/release.
+    adrp x10, g_pwm_blank
+    add x10, x10, :lo12:g_pwm_blank
+    ldr w11, [x10]
+    eor w11, w11, #1
+    str w11, [x10]
+    mov w0, w11
+    mov w1, w11
+    mov x0, #0x00
+    bl pwm_wr
+#endif
+    ret
+
+// pmic_pwrkey_poll_service() — one pass: consume latched press edge,
+// toggling blank if a press was injected since the last poll.
+// Returns nothing.
+.global pmic_pwrkey_poll_service
+.type pmic_pwrkey_poll_service, @function
+pmic_pwrkey_poll_service:
+#ifdef PWRKEY_HAL_TEST
+    adrp x9, g_pwm_fake_regs
+    add x9, x9, :lo12:g_pwm_fake_regs
+    ldr w10, [x9, #0x20]
+    cbz w10, 1f
+    str wzr, [x9, #0x20]            // consume edge
+    adrp x11, g_pwm_blank
+    add x11, x11, :lo12:g_pwm_blank
+    ldr w12, [x11]
+    eor w12, w12, #1
+    str w12, [x11]
+    mov w0, w12
+    mov w1, w12
+    mov x0, #0x00
+    bl pwm_wr
+1:
+#endif
+    ret
+
+// pmic_pwrkey_down() -> x0 = 1 while power key is pressed.
+.global pmic_pwrkey_down
+.type pmic_pwrkey_down, @function
+pmic_pwrkey_down:
+#ifdef PWRKEY_HAL_TEST
+    adrp x0, g_pwm_fake_regs
+    add x0, x0, :lo12:g_pwm_fake_regs
+    ldr w0, [x0, #0x20]
+    cmp w0, #0
+    cset w0, ne
+#else
+    mov w0, #0
+#endif
+    ret
+
+
 // pwm_is_blank() -> x0 = 1 while blanked.
 .global pwm_is_blank
 .type pwm_is_blank, @function
