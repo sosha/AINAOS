@@ -2029,6 +2029,10 @@ do_screen:
     mov w21, #10
     cbnz w0, 1f
     mov x0, x20
+    adr x1, arg_settings
+    bl str_eq
+    mov w21, #11
+    cbnz w0, 1f
     adr x1, arg_diag
     bl str_eq
     mov w21, #0

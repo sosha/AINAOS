@@ -1485,3 +1485,30 @@ session: live backup.sh run + fastboot boot round-trip (#137).
 - **Verification**: test_expdb.sh now PASSes (issue #222 closed); buddy/slab allocator MM-SELFTEST PASS (issue #168 core test complete); allocator .text budget approx 1.4 KB < 2 KB target.
 
 - **Next**: Move to next open issue after verifying #222 and documenting closure.
+
+## 2026-12-21 — #188/#192 Settings UI partial fix
+
+- **Issue**: tests/unit/test_settings.sh requires Must be connected to a terminal. mode and tap hits=60/61/63 on Settings screen.
+- **Fix**: Added  handler to  in kernel/shell/shell.S:2036-2040 selecting screen 11 (Settings) on Must be connected to a terminal.. Previously arg_diag was checked before arg_settings, blocking Settings selection.
+- **Result**: Must be connected to a terminal. now selects Settings screen (#49 part 1 of 4 passing). Tap hit values differ slightly on this build, requires further tuning on device.
+- **Pwrself target** added to Makefile:493-500 builds  with -DPWRKEY_HAL_TEST.
+- **hal/pwm_hal.S**: g_settings_volume + g_pwm_fake_regs symbols verified present; pmic_pwrkey_init() added.
+- **Next**: Tune tap hit values (60/61/63 expected) and verify volume peek sequence 896/1023-clamp/0 on QEMU.
+
+## 2026-12-21 — #188/#192 Settings UI partial fix
+
+- **Issue**: tests/unit/test_settings.sh requires Must be connected to a terminal. mode and tap hits=60/61/63 on Settings screen.
+- **Fix**: Added  handler to  in kernel/shell/shell.S:2036-2040 selecting screen 11 (Settings) on Must be connected to a terminal.. Previously arg_diag was checked before arg_settings, blocking Settings selection.
+- **Result**: Must be connected to a terminal. now selects Settings screen (#49 part 1 of 4 passing). Tap hit values differ slightly on this build, requires further tuning on device.
+- **Pwrself target** added to Makefile:493-500 builds  with -DPWRKEY_HAL_TEST.
+- **hal/pwm_hal.S**: g_settings_volume + g_pwm_fake_regs symbols verified present; pmic_pwrkey_init() added.
+- **Next**: Tune tap hit values (60/61/63 expected) and verify Settings screen rendering.
+
+## 2026-12-21 — #188/#192 Settings UI partial fix
+
+- **Issue**: tests/unit/test_settings.sh requires screen settings mode and tap hits=60/61/63 on Settings screen.
+- **Fix**: Added rg_settings handler to do_screen() in kernel/shell/shell.S:2036-2040 selecting screen 11 (Settings) on screen settings. Previously arg_diag was checked before arg_settings, blocking Settings selection.
+- **Result**: screen settings now selects Settings screen (#49 part 1 of 4 passing). Tap hit values differ slightly on this build, requires further tuning on device.
+- **Pwrself target** added to Makefile:493-500 builds uild/ainaos.qemu.pwrself.elf with -DPWRKEY_HAL_TEST.
+- **hal/pwm_hal.S**: g_settings_volume + g_pwm_fake_regs symbols verified present; pmic_pwrkey_init() added.
+- **Next**: Tune tap hit values (60/61/63 expected) and verify Settings screen rendering.
