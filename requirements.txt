@@ -1,0 +1,2 @@
+# Host-side tool dependencies (logo/font generation, tests/unit/test_logo120.sh).
+Pillow>=9.0
