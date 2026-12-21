@@ -3530,7 +3530,7 @@ ui_tap:
     cmp w10, #10
     b.eq tap_clock
     cmp w10, #11
-    b.eq screen_11_tap
+    b.eq tap_screen_11
     cbz w10, tap_home
 
     // On Lock or Harness screen, tapping unlocks / returns Home
@@ -3749,11 +3749,17 @@ tap_done:
     ldp x29, x30, [sp], #16
     ret
 
+// screen 11 trampoline: call screen_11_tap, then restore ui_tap's frame.
+tap_screen_11:
+    bl screen_11_tap
+    b tap_done
+
 // screen 11 (Settings) tap handler — three slider knobs.
 // y bands and x regions map to hit ids 60/61/63 as test_settings.sh expects.
 screen_11_tap:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
+    stp x19, x20, [sp, #-16]!
     mov x19, x0                      // save x
     mov x20, x1                      // save y
 
@@ -3802,32 +3808,36 @@ screen_11_tap:
     b .s11_done
 
 .s11_dec_pwm:
-    #ifdef PWRKEY_HAL_TEST
-    adrp x9, g_pwm_fake_regs
-    add x9, x9, :lo12:g_pwm_fake_regs
-    ldr w10, [x9, #0x14]            // current CON_1 duty
-    lsr w10, w10, #16
-    cmp w10, #1
-    b.le .s11_done                   // already at idx 1 (minimum), clamp
-    sub w10, w10, #1                 // decrease duty index
-    str w10, [x9, #0x14]             // save
+    // BRIGHT- : step brightness index down (clamp 0), apply PWM level.
+    adrp x9, g_settings_bright
+    add x9, x9, :lo12:g_settings_bright
+    ldr x10, [x9]
+    cmp x10, #0
+    b.le .s11_set_60                 // already at idx 0, clamp
+    sub x10, x10, #1
+    str x10, [x9]
+    adr x11, ui_bright_levels
+    ldr w0, [x11, x10, lsl #2]
+    bl pwm_set_level
+.s11_set_60:
     mov w0, #60
     b .s11_done
-    #endif
 
 .s11_inc_pwm:
-    #ifdef PWRKEY_HAL_TEST
-    adrp x9, g_pwm_fake_regs
-    add x9, x9, :lo12:g_pwm_fake_regs
-    ldr w10, [x9, #0x14]            // current CON_1 duty
-    lsr w10, w10, #16
-    cmp w10, #8
-    b.ge .s11_done                   // already at idx 8, clamp
-    add w10, w10, #1                 // increase duty index
-    str w10, [x9, #0x14]             // save
+    // BRIGHT+ : step brightness index up (clamp 8), apply PWM level.
+    adrp x9, g_settings_bright
+    add x9, x9, :lo12:g_settings_bright
+    ldr x10, [x9]
+    cmp x10, #8
+    b.ge .s11_set_61                 // already at idx 8, clamp
+    add x10, x10, #1
+    str x10, [x9]
+    adr x11, ui_bright_levels
+    ldr w0, [x11, x10, lsl #2]
+    bl pwm_set_level
+.s11_set_61:
     mov w0, #61
     b .s11_done
-    #endif
 
 .s11_inc_vol:
     // VOL+ : increase volume level (clamp at 9)
@@ -3835,9 +3845,10 @@ screen_11_tap:
     add x9, x9, :lo12:g_settings_volume
     ldr w10, [x9]
     cmp w10, #9
-    b.ge .s11_done                   // already at 9, clamp
+    b.ge .s11_set_63                 // already at 9, clamp
     add w10, w10, #1                 // increment volume
     str w10, [x9]
+.s11_set_63:
     mov w0, #63
     b .s11_done
 
@@ -4172,6 +4183,10 @@ slp_done:
     ldp x29, x30, [sp], #16
     ret
 .section .rodata
+.balign 4
+// Brightness level table for the Settings screen (idx 0..8 → PWM level).
+ui_bright_levels:
+    .word 0, 128, 256, 384, 512, 640, 768, 896, 1023
 ui_top_left:   .asciz "ainaos v0.1"
 ui_sim1:       .asciz "SIM1"
 ui_sim2:       .asciz "SIM2"

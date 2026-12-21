@@ -2302,6 +2302,7 @@ do_screen:
     bl str_eq
     mov w21, #11
     cbnz w0, 1f                         // matched → exit (screen 11)
+    mov x0, x20
     adr x1, arg_diag
     bl str_eq
     mov w21, #0

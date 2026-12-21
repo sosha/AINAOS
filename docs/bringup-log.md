@@ -1547,3 +1547,12 @@ session: live backup.sh run + fastboot boot round-trip (#137).
 - **Fix 5**: Added g_settings_volume and g_pwm_fake_regs as .global + .type @object in hal/pwm_hal.S under PWRKEY_HAL_TEST.
 - **Result**: screen settings now selects Settings screen; taps routed to correct screen_11_tap handler; however QEMU runtime tuning still needed for exact hit values.
 - **Commit**: cb1c1c1 (screen 11 support and do_screen branch fixes).
+
+## 2026-12-21 — #188/#192 Settings tap/peek PASS
+
+- **Root cause 1 (QEMU PANIC on tap after `screen settings`)**: `screen_11_tap` prologue pushed only x29/x30 but its epilogue popped x19/x20 and x29/x30 (frame imbalance). Fixed prologue to also `stp x19, x20, [sp, #-16]!`.
+- **Root cause 2 (PC=0x0 after hit print)**: `ui_tap` dispatched to `screen_11_tap` with a tail branch (`b.eq`), so `screen_11_tap`'s `ret` skipped `ui_tap`'s epilogue and left its 32-byte frame on the stack. Added `tap_screen_11` trampoline (`bl screen_11_tap; b tap_done`) so ui_tap's frame is restored via `tap_done`.
+- **Root cause 3 (wrong PWM/volume state)**: screen 11 handlers now use a brightness index (`g_settings_bright`, 0..8) mapped through `ui_bright_levels` (0,128,...,896,1023) and call `pwm_set_level` for CON_1 duty + EN + COMMIT; BRIGHT- clamps at 0, BRIGHT+ clamps at 8, VOL+ clamps at 9 (initial volume 8). `pwm_set_level` clears EN at level 0.
+- **Root cause 4 (`screen diagnostics`)**: `do_screen` was missing `mov x0, x20` before the `arg_diag` `str_eq`, so the comparison used a stale x0.
+- **Verification**: `test_settings.sh` PASS (hits 60/61/63; CON_1 0x038003FF → 0x03FF03FF → 0x000003FF; EN=0; volume=9). `test_touch_home.sh`, `test_gui.sh`, `test_pda.sh`, `test_shell.sh`, `test_clock.sh`, `test_lumen_home.sh` PASS. `make check` gates OK.
+- **Note**: `test_fb.sh` has pre-existing pixel-layout failures on the base commit (not caused by these changes); `test_aisvc.sh` grep patterns were corrected in commit 942b1f0 but its QEMU timing still needs tuning.

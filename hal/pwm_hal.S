@@ -13,13 +13,21 @@
 // (seeded by pwm_init as LK would leave it) so tests/unit/
 // test_pwrkey.sh can assert duty/commit writes on QEMU.
 
+.section .data
+.balign 8
+// Settings state: brightness level index 0..8 (8 = LK default, untouched)
+// and volume 0..15. Both persisted values start at 8.
+g_settings_bright: .quad 8
+.global g_settings_bright
+.type g_settings_bright, @object
+g_settings_volume: .quad 8
+.global g_settings_volume
+.type g_settings_volume, @object
+
 .section .bss
 .balign 8
 g_pwm_saved_duty: .skip 8            // CON_1 duty field (bits[28:16]) at init
 g_pwm_blank:      .skip 8            // 1 while blanked
-g_settings_volume:  .skip 8            // volume level for Settings screen
-.global g_settings_volume
-.type g_settings_volume, @object
 #ifdef PWRKEY_HAL_TEST
 g_pwm_fake_regs:  .skip 32           // 8 words, indexed by byte offset
 .global g_pwm_fake_regs
