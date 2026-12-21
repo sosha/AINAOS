@@ -49,6 +49,8 @@
 .section .memsvc.entry, "ax"
 .align 4
 
+__memsvc_blob_start:
+
 .global memsvc_entry
 .type memsvc_entry, @function
 memsvc_entry:
@@ -265,6 +267,8 @@ memsvc_exit:
     svc #0
 1:
     b 1b
+
+__memsvc_blob_end:
 
 .section .bss
 .balign 8

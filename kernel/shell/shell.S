@@ -3306,6 +3306,13 @@ boot_hex32:
     ret
 
 .section .rodata
+msg_aimem_err:    .asciz "aimem error\r\n"
+msg_aimem_stored: .asciz "aimem stored OK\r\n"
+msg_aimem_full:  .asciz "aimem full\r\n"
+msg_aimem_valpre: .asciz "aimem value pre\r\n"
+msg_aimem_notfound: .asciz "aimem not found\r\n"
+msg_aimem_pid:   .asciz "aimem pid\r\n"
+
 msg_shmk_comp: .asciz "shmk"
 msg_mkA: .asciz "MKA shell_run+kpd_init done"
 msg_mkB: .asciz "MKB pre REGDUMP"
@@ -3437,6 +3444,8 @@ arg_scan:     .asciz "scan"
 arg_check:    .asciz "check"
 arg_poll:     .asciz "poll"
 arg_inject:   .asciz "inject"
+arg_pwrkey_inject:  .asciz "pwrkey-inject"
+arg_pwrkey_release: .asciz "pwrkey-release"
 arg_raw:      .asciz "raw"
 arg_settings: .asciz "settings"
 pwm_bright_levels:
@@ -3473,6 +3482,12 @@ msg_reboot_fb:
 msg_reboot_fb_ret:
     .asciz "reboot: fallback returned (no reset)\r\n"
 msg_usbtest_pass: .asciz "usbtest: PASS\r\n"
+
+msg_pwrkey_injected:   .asciz "pwrkey-injected\r\n"
+msg_pwrkey_released:  .asciz "pwrkey-released\r\n"
+msg_pwrkey_s1:        .asciz "pwrkey-s1\r\n"
+msg_pwrkey_s2:        .asciz "pwrkey-s2\r\n"
+msg_pwrkey_usage:     .asciz "pwrkey-usage\r\n"
 msg_ledtest_pass: .asciz "ledtest: PASS\r\n"
 msg_ledtest_fail: .asciz "ledtest: FAIL\r\n"
 msg_ledtest_skip: .asciz "ledtest: needs LED_HAL_TEST build\r\n"

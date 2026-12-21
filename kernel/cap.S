@@ -37,6 +37,10 @@ g_cap_table:
 g_cap_last_msg:
     .zero 96
 
+.global g_cap_denied
+g_cap_denied:
+    .quad 0
+
 .section .text
 .align 4
 
