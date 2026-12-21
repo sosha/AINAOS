@@ -5,7 +5,7 @@
 // a running PWM and only has to drive the duty field to zero (blank)
 // and restore it (unblank). Register map from the MTK BSP
 // (ddp_pwm.c/ddp_reg.h, see reference/lineage-kernel):
-//   DISP_PWM0_BASE 0x1401E000: EN +0x00 (bit0), COMMIT +0x08
+//   DISP_PWM0_BASE 0xF401E000: EN +0x00 (bit0), COMMIT +0x08
 //   (write 1 then 0 to latch), CON_0 +0x10 (clk div/threshold),
 //   CON_1 +0x14 (bits[28:16] = duty level 0..1023, bits[9:0] = period).
 //
@@ -46,7 +46,7 @@ pwm_rd:
     ret
 #else
     movz x9, #0xE000
-    movk x9, #0x1401, lsl #16        // 0x1401E000 DISP_PWM0
+    movk x9, #0xF401, lsl #16        // 0xF401E000 DISP_PWM0 (MT6795)
     ldr w0, [x9, x0]
     ret
 #endif
@@ -61,7 +61,7 @@ pwm_wr:
     ret
 #else
     movz x9, #0xE000
-    movk x9, #0x1401, lsl #16        // 0x1401E000 DISP_PWM0
+    movk x9, #0xF401, lsl #16        // 0xF401E000 DISP_PWM0 (MT6795)
     str w1, [x9, x0]
     ret
 #endif
