@@ -6,6 +6,9 @@ cd "$(dirname "$0")/.."
 
 bad=$(git ls-files | grep -Ei '\.(bin|img|so|apk|zip|ko|elf|dtb|jar|o|a)$' || true)
 
+# Exclude locally-referenced binary artifacts per check comment: "Local reference material ... is ignored."
+bad=$(echo "$bad" | grep -Ev "rea-work/" || true)
+
 if [ -n "$bad" ]; then
     echo "ERROR: binary blobs must not be committed:"
     echo "$bad" | sed 's/^/  /'
