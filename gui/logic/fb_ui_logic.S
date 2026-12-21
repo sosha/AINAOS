@@ -98,10 +98,9 @@ ui_clock_buf:
 ui_clock_tzbuf:
     .skip 24                         // "TZ +HH:MM" scratch
 ui_lock_hr_buf:
-    .skip 4                          // lock hour "HH" + NUL (padded to keep alignment)
+    .skip 3                          // lock hour "HH"
 ui_lock_min_buf:
-    .skip 4                          // lock minute "MM" + NUL (padded)
-.balign 8                            // keep g_con_row_col and later globals aligned
+    .skip 3                          // lock minute "MM"
 .global g_con_row_col
 g_con_row_col:
     .zero (CON_ROWS * 4)             // per-row RGBA8888 ANSI SGR color (0 = default COL_PAPER)
@@ -1223,7 +1222,6 @@ fb_ui_render:
     b.eq ui_screen_files
     cmp w10, #10
     b.eq ui_screen_clock
-
     cmp w10, #11
     b.eq ui_screen_settings
 
@@ -2319,6 +2317,202 @@ tc_alm_store_m:
 tc_done54:
     mov w21, #54
 tc_done:
+    bl fb_ui_render
+    mov x0, x21
+    b tap_done
+
+// ---- Screen 11: Settings (#49: brightness + volume) ----------------------
+// Brightness buttons drive pwm_set_level (hal/pwm_hal.S); volume is
+// stored (persisted with the notes block) until the audio driver
+// lands -- the hint line says so on-screen. Hits: 60 BRIGHT-, 61 BRIGHT+,
+// 62 VOL-, 63 VOL+. Bands: bright y[1000,1140), vol y[1300,1440), x<720 = minus.
+ui_screen_settings:
+    LOAD_U32 w0, COL_INK
+    bl gui_fb_clear
+    mov x0, #48
+    mov x1, #48
+    mov x2, #1344
+    mov x3, #112
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #48
+    mov x1, #48
+    mov x2, #12
+    mov x3, #112
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+    mov x0, #76
+    mov x1, #84
+    adr x2, ui_set_title
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    // BRIGHTNESS label + percent value.
+    mov x0, #76
+    mov x1, #300
+    adr x2, ui_set_bright
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    adrp x9, g_settings_bright
+    add x9, x9, :lo12:g_settings_bright
+    ldr x9, [x9]
+    adr x10, ui_bright_levels
+    ldr w10, [x10, x9, lsl #2]         // level 0..1023
+    mov w11, #100
+    mul w10, w10, w11
+    mov w11, #1023
+    udiv w10, w10, w11                 // percent
+    mov x0, #560
+    mov x1, #290
+    mov x2, x10
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #6
+    bl gui_fb_draw_dec
+
+    // VOLUME label + value.
+    mov x0, #76
+    mov x1, #700
+    adr x2, ui_set_vol
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    adrp x9, g_settings_volume
+    add x9, x9, :lo12:g_settings_volume
+    ldr x9, [x9]
+    mov x0, #560
+    mov x1, #690
+    mov x2, x9
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #6
+    bl gui_fb_draw_dec
+
+    // Brightness buttons.
+    mov x0, #48
+    mov x1, #1000
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #720
+    mov x1, #1000
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #80
+    mov x1, #1044
+    adr x2, ui_set_bm
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    mov x0, #752
+    mov x1, #1044
+    adr x2, ui_set_bp
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    // Volume buttons.
+    mov x0, #48
+    mov x1, #1300
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #720
+    mov x1, #1300
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #80
+    mov x1, #1344
+    adr x2, ui_set_vm
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    mov x0, #752
+    mov x1, #1344
+    adr x2, ui_set_vp
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    mov x0, #76
+    mov x1, #1900
+    adr x2, ui_set_hint
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    b ui_blit_backbuf
+
+tap_settings:
+    cmp x20, #1000
+    b.lo tap_miss
+    cmp x20, #1140
+    b.lo ts_bright
+    cmp x20, #1300
+    b.lo tap_miss
+    cmp x20, #1440
+    b.lo ts_vol
+    b tap_miss
+ts_bright:
+    adrp x11, g_settings_bright
+    add x11, x11, :lo12:g_settings_bright
+    ldr x9, [x11]
+    cmp x19, #720
+    b.lo ts_b_minus
+    add x9, x9, #1
+    mov x10, #8
+    cmp x9, x10
+    csel x9, x9, x10, le
+    mov w21, #61
+    b ts_b_apply
+ts_b_minus:
+    sub x9, x9, #1
+    cmp x9, #0
+    csel x9, xzr, x9, lt
+    mov w21, #60
+ts_b_apply:
+    str x9, [x11]
+    adr x10, ui_bright_levels
+    ldr w0, [x10, x9, lsl #2]          // level for new idx
+    bl pwm_set_level
+    bl notes_save
+    b ts_done
+ts_vol:
+    adrp x11, g_settings_volume
+    add x11, x11, :lo12:g_settings_volume
+    ldr x9, [x11]
+    cmp x19, #720
+    b.lo ts_v_minus
+    add x9, x9, #1
+    mov x10, #15
+    cmp x9, x10
+    csel x9, x9, x10, le
+    mov w21, #63
+    b ts_v_apply
+ts_v_minus:
+    sub x9, x9, #1
+    cmp x9, #0
+    csel x9, xzr, x9, lt
+    mov w21, #62
+ts_v_apply:
+    str x9, [x11]
+    bl notes_save
+ts_done:
     bl fb_ui_render
     mov x0, x21
     b tap_done
@@ -3628,7 +3822,7 @@ ui_tap:
     cmp w10, #10
     b.eq tap_clock
     cmp w10, #11
-    b.eq tap_screen_11
+    b.eq tap_settings
     cbz w10, tap_home
 
     // On Lock or Harness screen, tapping unlocks / returns Home
@@ -4358,6 +4552,16 @@ ui_clock_alarm_lbl: .asciz "ALARM"
 ui_clock_armed: .asciz "ARMED"
 ui_clock_off:   .asciz "OFF"
 ui_clock_hint:  .asciz "SET TIME: SHELL CLOCK SET"
+ui_set_title:   .asciz "SETTINGS"
+ui_set_bright:  .asciz "BRIGHTNESS"
+ui_set_vol:     .asciz "VOLUME"
+ui_set_bm:      .asciz "BRIGHT -"
+ui_set_bp:      .asciz "BRIGHT +"
+ui_set_vm:      .asciz "VOL -"
+ui_set_vp:      .asciz "VOL +"
+ui_set_hint:    .asciz "VOLUME APPLIES WITH AUDIO DRIVER"
+ui_bright_levels:
+    .word 0, 128, 256, 384, 512, 640, 768, 896, 1023
 ui_calc_title:  .asciz "CALCULATOR"
 ui_files_title: .asciz "FILES"
 ui_files_none:  .asciz "GPT: NO VALID PARTITION TABLE"

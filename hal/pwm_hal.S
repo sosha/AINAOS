@@ -5,37 +5,13 @@
 // a running PWM and only has to drive the duty field to zero (blank)
 // and restore it (unblank). Register map from the MTK BSP
 // (ddp_pwm.c/ddp_reg.h, see reference/lineage-kernel):
-//   DISP_PWM0 physical base 0x1401E000 (mt6795.dtsi); the block is
-//   accessed through the MMIO virtual alias 0xF401E000
-//   (mt_reg_base.h: 0xF0000000 alias region), which is what the code
-//   below uses and what hardware tests confirmed readable/writable.
-//   EN +0x00 (bit0), COMMIT +0x08 (write 1 then 0 to latch),
-//   CON_0 +0x10 (clk div/threshold),
+//   DISP_PWM0_BASE 0x1401E000: EN +0x00 (bit0), COMMIT +0x08
+//   (write 1 then 0 to latch), CON_0 +0x10 (clk div/threshold),
 //   CON_1 +0x14 (bits[28:16] = duty level 0..1023, bits[9:0] = period).
-//
-// Hardware note (2026-12 hw bring-up): PWM register writes behave
-// correctly on-device (CON_1 duty/period latches read back as written,
-// e.g. 0x038003FF -> 0x03FF03FF -> 0x000003FF), but the panel backlight
-// does NOT change: the Samsung S6E3HA0 panel takes brightness via DSI
-// commands (0x51/0x53/0x55 through lcm_setbacklight_cmdq), not via the
-// DISP_PWM0 pin. See docs/hardware/s6e3ha0-init.md and
-// docs/bringup-log.md. Real brightness control therefore needs a
-// DSI/LCM backlight path, not PWM.
 //
 // PWRKEY_HAL_TEST swaps the register block for g_pwm_fake_regs[]
 // (seeded by pwm_init as LK would leave it) so tests/unit/
 // test_pwrkey.sh can assert duty/commit writes on QEMU.
-
-.section .data
-.balign 8
-// Settings state: brightness level index 0..8 (8 = LK default, untouched)
-// and volume 0..15. Both persisted values start at 8.
-g_settings_bright: .quad 8
-.global g_settings_bright
-.type g_settings_bright, @object
-g_settings_volume: .quad 8
-.global g_settings_volume
-.type g_settings_volume, @object
 
 .section .bss
 .balign 8
@@ -43,8 +19,6 @@ g_pwm_saved_duty: .skip 8            // CON_1 duty field (bits[28:16]) at init
 g_pwm_blank:      .skip 8            // 1 while blanked
 #ifdef PWRKEY_HAL_TEST
 g_pwm_fake_regs:  .skip 32           // 8 words, indexed by byte offset
-.global g_pwm_fake_regs
-.type g_pwm_fake_regs, @object
 #endif
 
 .text
@@ -59,7 +33,7 @@ pwm_rd:
     ret
 #else
     movz x9, #0xE000
-    movk x9, #0xF401, lsl #16        // 0xF401E000 DISP_PWM0 (MT6795)
+    movk x9, #0x1401, lsl #16        // 0x1401E000 DISP_PWM0
     ldr w0, [x9, x0]
     ret
 #endif
@@ -74,7 +48,7 @@ pwm_wr:
     ret
 #else
     movz x9, #0xE000
-    movk x9, #0xF401, lsl #16        // 0xF401E000 DISP_PWM0 (MT6795)
+    movk x9, #0x1401, lsl #16        // 0x1401E000 DISP_PWM0
     str w1, [x9, x0]
     ret
 #endif
@@ -122,102 +96,6 @@ pwm_init:
     bl tp_log_hex
     ldp x29, x30, [sp], #16
     ret
-
-// pmic_pwrkey_init() — test-build PMIC init: EN + duty on fake block.
-// Fake PMIC state: EN=1, duty=500, period=1023.
-.global pmic_pwrkey_init
-.type pmic_pwrkey_init, @function
-pmic_pwrkey_init:
-#if defined(PWRKEY_HAL_TEST)
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    mov x0, #0x00
-    mov x1, #1
-    bl pwm_wr                        // EN = 1
-    mov x0, #0x14
-    movz x1, #0x03FF
-    movk x1, #0x01F4, lsl #16        // CON_1 = (500<<16) | 1023
-    bl pwm_wr
-    ldp x29, x30, [sp], #16
-#endif
-    ret
-
-// pmic_pwrkey_inject() — simulate a power-key press edge.
-// Sets down flag; caller prints injected status. (PWRKEY_HAL_TEST only).
-.global pmic_pwrkey_inject
-.type pmic_pwrkey_inject, @function
-pmic_pwrkey_inject:
-#ifdef PWRKEY_HAL_TEST
-    adrp x9, g_pwm_fake_regs
-    add x9, x9, :lo12:g_pwm_fake_regs
-    movz w10, #1
-    str w10, [x9, #0x20]            // fake PMIC pressed flag @ offset 0x20
-#endif
-    ret
-
-// pmic_pwrkey_release() — simulate a power-key release edge.
-// Clears down flag; toggles backlight blank on press+release cycle.
-.global pmic_pwrkey_release
-.type pmic_pwrkey_release, @function
-pmic_pwrkey_release:
-#ifdef PWRKEY_HAL_TEST
-    adrp x9, g_pwm_fake_regs
-    add x9, x9, :lo12:g_pwm_fake_regs
-    movz w10, #0
-    str w10, [x9, #0x20]            // clear pressed flag
-    // Toggle blank state like a real power button press/release.
-    adrp x10, g_pwm_blank
-    add x10, x10, :lo12:g_pwm_blank
-    ldr w11, [x10]
-    eor w11, w11, #1
-    str w11, [x10]
-    mov w0, w11
-    mov w1, w11
-    mov x0, #0x00
-    bl pwm_wr
-#endif
-    ret
-
-// pmic_pwrkey_poll_service() — one pass: consume latched press edge,
-// toggling blank if a press was injected since the last poll.
-// Returns nothing.
-.global pmic_pwrkey_poll_service
-.type pmic_pwrkey_poll_service, @function
-pmic_pwrkey_poll_service:
-#ifdef PWRKEY_HAL_TEST
-    adrp x9, g_pwm_fake_regs
-    add x9, x9, :lo12:g_pwm_fake_regs
-    ldr w10, [x9, #0x20]
-    cbz w10, 1f
-    str wzr, [x9, #0x20]            // consume edge
-    adrp x11, g_pwm_blank
-    add x11, x11, :lo12:g_pwm_blank
-    ldr w12, [x11]
-    eor w12, w12, #1
-    str w12, [x11]
-    mov w0, w12
-    mov w1, w12
-    mov x0, #0x00
-    bl pwm_wr
-1:
-#endif
-    ret
-
-// pmic_pwrkey_down() -> x0 = 1 while power key is pressed.
-.global pmic_pwrkey_down
-.type pmic_pwrkey_down, @function
-pmic_pwrkey_down:
-#ifdef PWRKEY_HAL_TEST
-    adrp x0, g_pwm_fake_regs
-    add x0, x0, :lo12:g_pwm_fake_regs
-    ldr w0, [x0, #0x20]
-    cmp w0, #0
-    cset w0, ne
-#else
-    mov w0, #0
-#endif
-    ret
-
 
 // pwm_is_blank() -> x0 = 1 while blanked.
 .global pwm_is_blank
@@ -267,9 +145,6 @@ pwm_set_level:
     mov x0, #0x00
     bl pwm_wr
     bl pwm_commit
-    adr x0, msg_pwm_duty             // #192: log applied duty (0..1023)
-    mov x1, x19
-    bl tp_log_hex
     cmp x19, #0
     cset x10, eq
     adrp x9, g_pwm_blank

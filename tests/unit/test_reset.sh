@@ -13,8 +13,11 @@
 #   RESTART = 0x1971
 #   SWRST  = 0x1209
 #   count  = 4
+# `poweroff --fallback` exercises platform_poweroff_fallback: the
+# PMIC RTC BBPU pull-low sequence (unlock1/2 + triggers, F32KOB,
+# BBPU=0x4309) is recorded in g_pmic_fake_writes (8 pairs).
 # The syscall SYS_REBOOT/SYS_POWEROFF handlers also fall back to
-# the same routine when the PSCI call returns (refusal).
+# these routines when the PSCI call returns (refusal).
 #
 # No device use; QEMU only.
 set -eu
@@ -37,8 +40,10 @@ make --no-print-directory PLATFORM=qemu resetself >/dev/null \
 elf=build/ainaos.qemu.resetself.elf
 reg=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_reset_fake_regs" {print "0x"$1}')
 cnt=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_reset_fake_count" {print "0x"$1}')
-if [ -z "$reg" ] || [ -z "$cnt" ]; then
-    echo "  FAIL: fake reset symbols missing (reg=$reg cnt=$cnt)"
+pmw=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_pmic_fake_writes" {print "0x"$1}')
+pmc=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_pmic_fake_count" {print "0x"$1}')
+if [ -z "$reg" ] || [ -z "$cnt" ] || [ -z "$pmw" ] || [ -z "$pmc" ]; then
+    echo "  FAIL: fake reset symbols missing (reg=$reg cnt=$cnt pmw=$pmw pmc=$pmc)"
     exit 1
 fi
 
@@ -48,6 +53,10 @@ a0=$reg
 a1=$(printf '0x%08x' $((r+4)))
 a2=$(printf '0x%08x' $((r+8)))
 a3=$(printf '0x%08x' $((r+12)))
+# PMIC write-log pairs (8 bytes each): p0=unlock1 p6=BBPU pull-low
+m=$((16#${pmw#0x}))
+p0=$pmw
+p6=$(printf '0x%08x' $((m+48)))
 
 tmp=$(mktemp -d)
 fifo="$tmp/in.fifo"
@@ -78,6 +87,9 @@ send "peek $a1"
 send "peek $a2"
 send "peek $a3"
 send "peek $cnt"
+send "peek $p0"
+send "peek $p6"
+send "peek $pmc"
 
 exec 4>&- 2>/dev/null || true
 kill "$qpid" 2>/dev/null || true
@@ -87,7 +99,7 @@ grep -qF "reboot: TOPRGU watchdog reset" "$log" \
     && ok "fallback banner printed" || bad "fallback banner missing"
 grep -qF "reboot: fallback returned (no reset)" "$log" \
     && ok "reboot fallback return line printed" || bad "reboot fallback return line missing"
-grep -qF "poweroff: TOPRGU reset fallback (PMIC off map unknown)" "$log" \
+grep -qF "poweroff: PMIC RTC BBPU fallback" "$log" \
     && ok "poweroff fallback banner printed" || bad "poweroff fallback banner missing"
 grep -qF "poweroff: fallback returned (no reset)" "$log" \
     && ok "poweroff fallback return line printed" || bad "poweroff fallback return line missing"
@@ -101,6 +113,12 @@ grep -qF "= 0x0000000000001209" "$log" \
     && ok "SWRST = 0x1209 (word3)" || bad "SWRST word wrong"
 grep -qF "= 0x0000000000000004" "$log" \
     && ok "count = 4" || bad "count word wrong"
+grep -qF "= 0x0000586A00008036" "$log" \
+    && ok "PMIC write0 = unlock1 (0x8036=0x586a)" || bad "PMIC unlock1 pair wrong"
+grep -qF "= 0x0000430900008000" "$log" \
+    && ok "PMIC write6 = BBPU pull-low (0x8000=0x4309)" || bad "PMIC BBPU pair wrong"
+grep -qF "= 0x0000000000000008" "$log" \
+    && ok "PMIC write count = 8" || bad "PMIC write count wrong"
 grep -qF "debug: 1" "$log" \
     && ok "debug gate enabled" || bad "debug gate not enabled"
 

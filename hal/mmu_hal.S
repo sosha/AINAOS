@@ -392,13 +392,9 @@ user_map_fb_surface:
     ret
 .size user_map_fb_surface, . - user_map_fb_surface
 
-// user_map_shm(x0 = task_id, x1 = region_id, x2 = pa, x3 = size_bytes)
-//   -> x0 = VA or 0.
-//   region_id 0: private >2MB slab at USER_BIG_VA (0x4020000000), backed
-//                by a buddy_alloc block pa (must be 2 MB aligned, #168).
-//                pa is recorded in user_task_big_pa[task] for free at exit.
-//   region_id 1: shared 16 MB IPC/weights window at USER_SHM_VA (0x4030000000),
-//                fixed PA USER_SHM_PA passed by sys_shm_map.
+// user_map_shm(x0 = task_id, x1 = region_id, x2 = size_bytes) -> x0 = VA or 0.
+//   region_id 0: private >2MB slab (up to 16 MB) at USER_BIG_VA (0x4020000000)
+//   region_id 1: shared 16 MB IPC/weights window at USER_SHM_VA (0x4030000000)
 .global user_map_shm
 .type user_map_shm, @function
 user_map_shm:

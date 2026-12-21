@@ -52,11 +52,6 @@ g_win_evt_seq:   .zero 4
 g_win_evt_q:
     .zero EVT_COUNT * EVT_SIZE       // {type, x, y, seq} x16
 .balign 16
-// Offscreen window surface: NOBITS section outside .bss so the early
-// boot zero loop does not have to touch 6.9 MB before UART/MMU init.
-// Cleared in win_launch (with caches/MMU live) before the app runs.
-.section .winsurf,"aw",@nobits
-.balign 16
 .global g_win_surface
 g_win_surface:
     .zero WIN_SURF_SIZE              // offscreen window surface (packed)
@@ -99,7 +94,7 @@ win_evt_push:
     str w2, [x12, #8]
     adrp x11, g_win_evt_seq
     add x11, x11, :lo12:g_win_evt_seq
-    ldr w13, [x11]                   // seq temp in w13: x12 holds the slot ptr
+    ldr w13, [x11]                   // seq temp in w13: x12 holds the slot ptr!
     str w13, [x12, #12]
     add w13, w13, #1
     str w13, [x11]
@@ -150,19 +145,6 @@ win_launch:
     cbz x9, 1f
     bl win_close                     // relaunch: close the old app first
 1:
-    // Clear the offscreen surface (kept out of .bss; see boot zero loop).
-    adrp x9, g_win_surface
-    add x9, x9, :lo12:g_win_surface
-    mov x10, #WIN_H
-    mov x11, #(WIN_W * 4 / 16)
-2:
-    stp xzr, xzr, [x9], #16
-    subs x11, x11, #1
-    b.ne 2b
-    mov x11, #(WIN_W * 4 / 16)
-    subs x10, x10, #1
-    b.ne 2b
-
     adr x0, appdemo_blob_start
     adr x9, appdemo_blob_end
     sub x1, x9, x0                   // len
@@ -531,7 +513,16 @@ win_flush_current:
     cbz x22, 8f                      // no FB: not handled
     adrp x23, g_fb_stride
     add x23, x23, :lo12:g_fb_stride
-    ldr w23, [x23]                   // 4-byte global (g_fb_ovl_en follows!)
+    ldr w23, [x23]                     // 4-byte global (g_fb_ovl_en follows!)
+    // TEMP diagnostic: blit geometry actually used on HW (expdb).
+    stp x19, x20, [sp, #-16]!
+    adr x0, msg_win_dbgfb
+    mov x1, x22
+    bl tp_log_hex
+    adr x0, msg_win_dbfs
+    mov x1, x23
+    bl tp_log_hex
+    ldp x19, x20, [sp], #16
     cbz x23, 8f
 
     // Clean the surface cache lines to PoC before reading it at EL1.
@@ -597,3 +588,5 @@ msg_win_exited:  .asciz "win: exited\r\n"
 msg_win_launch_fail: .asciz "win: launch failed\r\n"
 msg_win_pid_log: .asciz "WINPID="
 msg_win_err:     .asciz "WINERR="
+msg_win_dbgfb:   .asciz "WBLITFB="
+msg_win_dbfs:    .asciz "WBLITST="

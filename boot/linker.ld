@@ -7,6 +7,10 @@
 
 ENTRY(_start)
 
+/* .fontdata (Segoe atlases) sits after .bss so its ~2.4 MB cannot push
+ * .rodata/.bss out of ADR (+-1 MB) range of boot code. It must carry the
+ * alloc flag (.section .fontdata,"a" in fb_segoe_hal.S) or ld leaves it
+ * outside every PT_LOAD and QEMU's -kernel loader never loads it. */
 SECTIONS
 {
     . = 0x40080000;
@@ -51,10 +55,16 @@ SECTIONS
         __bss_end = .;
     }
 
-    /* Window compositor surface: NOBITS after .bss so it is not part of
-     * the early boot zero loop (6.9 MB) but still mapped at boot. */
-    .winsurf (NOLOAD) : {
-        *(.winsurf*)
+    /* Segoe glyph atlases (fb_segoe_hal.S): placed last so their ~2.4 MB
+     * does not push .rodata/.bss out of ADR (+-1 MB) range of boot code.
+     * Reached via ADRP only. LMA is packed right after .data (== __bss_start,
+     * which is NOLOAD so the file has no hole): boot/start.S copies the
+     * atlases from LMA to VMA before zeroing .bss, so LK does not inflate
+     * megabytes of zero padding on every boot. */
+    .fontdata : AT(__bss_start) {
+        __fontdata_start = .;
+        *(.fontdata)
+        __fontdata_end = .;
     }
 
     __aina_end = .;

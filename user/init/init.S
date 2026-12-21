@@ -27,6 +27,13 @@
 //      SYS_REBOOT/SYS_POWEROFF (27/28). There is no signal path by design:
 //      requests take effect at service boundaries.
 //
+// AI runtime (#56): independently of the sequential table, init spawns
+// the EL0 LLM daemon ("aiinfer") at startup via SYS_AI_START and
+// respawns it from the orphan reaper if it exits -- the shell/Harness
+// only ever query it over IPC, so a crashed model never wedges the
+// phone or the shell. Future AI services (memory/indexing, tools,
+// permissions) register the same way as detached supervised children.
+//
 // The service table comes from /init.conf (`service <name>` lines, #53)
 // with the compiled-in svc-a..d sequence as the fallback when the file is
 // unavailable or has no service lines. A table entry named "sh" execs the
@@ -291,6 +298,28 @@ conf_start_svc:
     b.le init_exec_fail
 
 init_loop:
+    // AI supervision (#56): ensure the detached aiinfer daemon is
+    // alive -- SYS_AI_START (36) spawns it when none/dead and returns
+    // the live pid otherwise. Runs every loop so a crashed model is
+    // respawned here while the phone keeps running other services.
+    mov x8, #36
+    svc #0
+    cmp x0, #0
+    b.le 1f
+    adrp x9, aiinfer_pid
+    add x9, x9, :lo12:aiinfer_pid
+    ldr x10, [x9]
+    cmp x0, x10
+    b.eq 1f
+    str x0, [x9]
+    mov x28, x0
+    adr x0, msg_init_aiinfer
+    bl u_print
+    mov x0, x28
+    bl u_putdec
+    adr x0, msg_crlf
+    bl u_print
+1:
     cbz x27, 4f
     // svc-c is up and sleeping: give it a moment, then kill it. Init must
     // restart on kill exactly like on crash (acceptance: "Killing a
@@ -813,6 +842,12 @@ msg_init_warn:
     .asciz "INIT: WARN getpid != 1, supervising anyway\r\n"
 msg_init_online:
     .asciz "INIT: pid 1 online\r\n"
+msg_init_aiinfer:
+    .asciz "INIT: aiinfer pid="
+msg_init_aiinfer_fail:
+    .asciz "INIT: aiinfer spawn failed\r\n"
+msg_init_aiinfer_re:
+    .asciz "INIT: aiinfer restarted pid="
 msg_mount_ok:
     .asciz "INIT: mount ok\r\n"
 msg_mount_deferred:
@@ -918,5 +953,7 @@ exec_img_buf:
     .skip 65536
 exec_path_buf:
     .skip 320
+aiinfer_pid:
+    .skip 8                      // supervised AI daemon pid (#56, 0 = none)
 
 #endif

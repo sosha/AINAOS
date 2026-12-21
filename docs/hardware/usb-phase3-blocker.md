@@ -1,11 +1,20 @@
 # USB Phase 3 Blocker Report (#58)
 
-Status: blocked (register map now kernel-sourced — see "Kernel-tree
-update" below — but silicon-unconfirmed, and the EP0/FIFO driver work
-remains). This report records why
-Phase 3 (device-mode CDC-ACM) cannot be advanced from the tree alone,
-and what evidence would unblock it. It supplements
-`docs/hardware/usb-scoping.md` (Phase 1/2 status) and does not replace it.
+Status: EP0 engine, bulk/interrupt endpoints, SPI 73 IRQ handler,
+PERICFG/PHY unlock + HS slew calibration, BC1.2 charger detection,
+Mentor HSDMA DMA, and MT6795 boot-time bring-up implemented and
+QEMU-validated against fake regfiles (`hal/usb_ep0.S`,
+`hal/usb_endpoints.S`, `hal/usb_phy.S`, `hal/usb_bc12.S`,
+`hal/usb_dma.S`, `tests/unit/test_usb_ep0.sh` — 23 cases).
+Remaining: INFRACFG `MT_CG_INFRA_USB(_MCU)` clock bits (absent from
+all local sources — sentinel-disabled mechanism only), the QMU/GPD
+DMA engine (base offset `MUSB_QMUBASE` defined nowhere locally),
+and all silicon confirmation. The register map is kernel-sourced
+(see "Kernel-tree update" below) but silicon-unconfirmed. This
+report records what was missing for Phase 3 (device-mode
+CDC-ACM), what evidence unblocked it, and what remains. It
+supplements `docs/hardware/usb-scoping.md` (Phase 1/2 status) and
+does not replace it.
 
 ## What is done (host-side, QEMU-representable)
 
@@ -32,11 +41,16 @@ validated, but nothing enumerates).
 1. **EP0 control-transfer state machine** — `USB_REQ_*` decode, `SET_ADDRESS`,
    `SET_CONFIGURATION`, `GET_DESCRIPTOR` served from the tables above,
    and the `SET_LINE_CODING` / `GET_LINE_CODING` state.
+   *(Done: `hal/usb_ep0.S`, validated vs the fake regfile; silicon
+   confirmation outstanding.)*
 2. **MUSB CSR/FIFO programming and the endpoint interrupt handler** —
    program the CSR/FIFO window for endpoints 0x81/0x02/0x82 and handle
    endpoint interrupts (GIC SPI 73 — confirmed in kernel DTS and three
    shipped DTBs incl. stock `boot.img`, 2026-12-14; see
    `lineage-kernel.md` §11).
+   *(Done: `hal/usb_endpoints.S` + dispatcher hook in
+   `kernel/irq/irq.S`, validated vs the fake HDRC regfile;
+   silicon confirmation outstanding.)*
 3. **USB PHY clock/reset unlock in PERICFG** (`0x10003000` region per DTB;
    USB0 clock-gate bit recovered from mt_clkmgr.c — see usb-scoping.md Phase 1).
    The register offsets in `docs/hardware/usb-scoping.md` section 1 are
@@ -44,6 +58,11 @@ validated, but nothing enumerates).
    of gap as the charger AUXADC path recorded in
    `docs/hardware/power.md`: the map is unverified, so no code may poke
    those offsets yet.
+   *(Done except INFRACFG clocks: `hal/usb_phy.S` implements the
+   PERI ungate, bit29 reset pulse, and verbatim PHY power-on;
+   validated vs fake PERICFG/PHY cells. The kernel's
+   `MT_CG_INFRA_USB(_MCU)` bits are not in the extracted headers
+   and remain unprogrammed; silicon confirmation outstanding.)*
 
 ## Why no host-side spike is possible
 
@@ -51,6 +70,10 @@ QEMU `virt` has no MUSB device model, so a "QEMU MUSB device-mode
 enumeration spike" on the Phase 2 descriptors cannot be built here.
 The only QEMU-visible USB code is the Phase 1 `musb_probe_selftest`
 (read-only probing of `0x11200000`).
+*(Update: the EP0 logic is instead validated against a fake HDRC
+register block in-kernel — `hal/usb_ep0.S` under `-DUSB_EP0_TEST`,
+driven by `tests/unit/test_usb_ep0.sh`. This validates the
+control-transfer protocol, not hardware behaviour.)*
 
 ## Kernel-tree update (2026-12-13)
 
@@ -83,8 +106,19 @@ now substantially **unblocked on paper** (still silicon-unconfirmed):
 
 ## Next step
 
-A hardware session on the BLU Pure XL (#137) with the confirmed PERICFG
-clock/reset-unlock offsets, then the EP0 state machine and CSR/FIFO
-programming can be implemented on top of the existing descriptor blob.
-Until then, the descriptor blob stays validated-but-inert, and #58
-remains open with the "Not done" list in `docs/hardware/usb-scoping.md`.
+The EP0 state machine (`hal/usb_ep0.S`), bulk/interrupt endpoint
+programming + PIO data plane + SPI 73 IRQ handler
+(`hal/usb_endpoints.S`), PERICFG/PHY unlock + HS slew calibration
+(`hal/usb_phy.S`), BC1.2 detection (`hal/usb_bc12.S`), Mentor
+HSDMA DMA (`hal/usb_dma.S`), and MT6795 boot-time bring-up
+(`usb_boot_init` from `platform_init`) are implemented and
+validated against fake register blocks on QEMU (23 cases in
+`tests/unit/test_usb_ep0.sh`). Remaining for enumeration: silicon
+confirmation of all register paths, the INFRACFG
+`MT_CG_INFRA_USB(_MCU)` bits (absent from all local sources;
+mechanism implemented with sentinel-disabled bits), and the
+QMU/GPD engine base offset (undefined locally) — needing a
+hardware session on the BLU Pure XL (#137) with the confirmed
+offsets. Until then nothing enumerates on silicon, and #58
+remains open with the "Not done" list in
+`docs/hardware/usb-scoping.md`.

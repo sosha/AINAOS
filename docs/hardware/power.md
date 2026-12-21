@@ -71,18 +71,22 @@ To convert a channel reading into millivolts we still need:
    channel), ready = bit15, value = low 12 bits; request registers
    `0x072C` / `0x885C`. WACS2 encoding for indirect access:
    `cmd = (write<<31) | ((adr>>1)<<16) | wdata` to `WACS2_CMD+0xA0`.
-   Still needs silicon confirmation (gap 1) before `battery_mv()` can
-   return real numbers;
+   The stock conversion is in-tree (`pmic_auxadc.c`): BATSNS uses a
+   2:1 divider, `mv = raw * 2 * 3200 / 4096` (12-bit, 3200 mV FS).
+   `battery_mv()` now implements that sequence (BATSNS_EN, MT6331 AP
+   clock config, CLEAR/SET request on MT6332 RQST0, ready poll on
+   ADC0 bit15) and is QEMU-tested via a fake PMIC register file
+   (`tests/unit/test_battery_aux.sh`).
 3. the channel's resistor divider ratio and reference (what the stock
    `fuel gauge`/`battery` HAL uses), which sets the mV scale factor.
    The MT6332 fuel gauge register `FGADC_CON0 = 0x8C28` is identified in
    the kernel tree; the scaling itself is still open.
 
-None of these are in the stock captures we hold, and guessing them would
-produce a plausible-looking but wrong percentage. So `battery_mv()` returns
-`-ENODEV` (`-19`) under `PLATFORM_MT6795` and the shell prints
-`battery: mv=unknown` instead of a number. That is deliberate, not a TODO
-left by accident.
+What remains is silicon confirmation: compare `battery` output
+against stock's reading on the same charge state before trusting
+the percentage. Until then `battery_mv()` returns real AUXADC
+millivolts on MT6795 (or `-ENODEV`/`-ETIMEDOUT` when the conversion
+cannot complete, still printing `battery: mv=unknown` in shell).
 
 **PMIC reset (answers #48's PMIC map, kernel-sourced):** `TOP_RST_MISC`
 MT6331 `0x0166` (SET `0x0168`, CLR `0x016A`), MT6332 `0x80C2` (`0x80C4`);
@@ -97,9 +101,17 @@ is needed. `RTC_BASE = 0x8000` is the historical define (commented out
 at `mt_rtc_hw.h:14`, no active definition in-tree), so BBPU at PWRAP
 address `0x8000` is best-available until silicon confirmation. The
 `hal/reset_hal.S` TOPRGU fallback stays primary until the PWRAP sequence
-is silicon-confirmed (#137); see `lineage-kernel.md` §4.
+is silicon-confirmed (#137); see `lineage-kernel.md` §4. Update
+(2026-12-15): both PWRAP sequences are now implemented in
+`hal/reset_hal.S` (`platform_poweroff_fallback` BBPU pull-low with
+charger-held TOPRGU reset tail; PMIC full-reset second layer in
+`platform_reset_fallback`) and QEMU-tested via `test_reset.sh` fake
+registers; on-silicon poweroff/reboot cycling is the remaining
+acceptance check.
 
-Until then the percentage curve is exercised only with injected voltages.
+Until the silicon comparison above is done, percentages from real
+AUXADC millivolts should be treated as provisional; the curve itself
+is exercised host-side via injected voltages and fake-raw injection.
 
 ## Percentage curve
 

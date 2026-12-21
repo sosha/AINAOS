@@ -52,7 +52,14 @@ g_clock_prev_sod:    .skip 8         // last sampled sod (alarm crossing)
 g_clock_prev_valid:  .skip 8         // 0/1
 .balign 8
 g_notes_persist_buf:
-    .skip 512                        // persistent notes block (#49): magic+ver+crc+4x32B slots, expdb part block 0
+    .skip 512                        // persistent notes block (#49): magic+ver+crc+4x32B slots+settings, expdb part block 0
+.section .data
+.balign 8
+.global g_settings_bright
+g_settings_bright:   .quad 8         // brightness level index 0..8 (8 = LK default, untouched)
+.global g_settings_volume
+g_settings_volume:   .quad 8         // volume 0..15 (stored; applied by audio driver when it lands)
+.section .bss
 
 .equ HIST_MAX, 8
 .equ HIST_LINE, 128
@@ -215,16 +222,16 @@ shell_run:
 #ifdef SHELL_MARKERS
     SHELL_MARK 540, 0xFF00FFFF, msg_mkD   // D yellow: touch_probe done
 #endif
-    // Resident LLM startup inference (#69): start PID daemon & run initial status prompt
-    adr x0, arg_llm_def
-    bl llm_host_query
+    bl pmic_pwrkey_init                  // #46/#47: PMIC power-key enable
+    bl pwm_init                          // #43: save LK backlight duty
+    // The LLM daemon is owned by the AI supervisor task (#56,
+    // kernel/aisvc.S): shell boot must not spawn or wait on it.
+    // Queries resolve the running daemon via llm_wait_daemon.
 #ifdef SHELL_MARKERS
-    SHELL_MARK 620, 0xFFFF00FF, msg_mkE   // E magenta: llm_host_query done
+    SHELL_MARK 620, 0xFFFF00FF, msg_mkE   // E magenta: boot probe+init done
 #endif
 #endif
-#if defined(UART_MT6795)
-    bl pwm_init                          // #43/#192: save LK backlight duty + PWMDUTY log
-#elif defined(PWRKEY_HAL_TEST)
+#if defined(PWRKEY_HAL_TEST) && !defined(UART_MT6795)
     bl pmic_pwrkey_init                  // test build: fake PMIC/PWM state
     bl pwm_init
 #endif
@@ -340,6 +347,12 @@ tp_idle_up:
 tp_idle_done:                           // fall through to the wfi wait below
     bl task_yield                       // let a windowed EL0 app run (#56);
                                         // falls back to idle wfi when none ready
+#endif
+    bl win_poll                         // reap an exited windowed app (#56)
+    bl task_yield                       // let EL0 tasks run while idle; falls
+                                        // back to the idle task's wfi if none ready
+#if defined(UART_MT6795) || defined(PWRKEY_HAL_TEST)
+    bl pmic_pwrkey_poll_service          // #46/#47: blank toggle + long-press
 #endif
     bl win_poll                         // reap an exited windowed app (#56)
     bl task_yield                       // let EL0 tasks run while idle; falls
@@ -654,6 +667,17 @@ shell_execute:
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
     bl clock_check_alarm             // #49: fire alarm banner on crossing
+    // #46/#47: long-press poweroff request (set by the idle poll).
+    adrp x9, g_pwrkey_poweroff_req
+    add x9, x9, :lo12:g_pwrkey_poweroff_req
+    ldrb w9, [x9]
+    cbz w9, 1f
+    strb wzr, [x9]
+    adr x0, msg_pwrkey_poweroff
+    bl uart_puts
+    adr x19, str_empty
+    b do_poweroff
+1:
     mov x19, x0                      // cursor
 
     // Skip leading spaces.
@@ -842,27 +866,9 @@ shell_execute:
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
-    adr x1, cmd_aimem
-    bl str_eq
-    cbnz w0, do_aimem
-
-    adrp x0, shell_cmd
-    add x0, x0, :lo12:shell_cmd
     adr x1, cmd_usbtest
     bl str_eq
     cbnz w0, do_usbtest
-
-    adrp x0, shell_cmd
-    add x0, x0, :lo12:shell_cmd
-    adr x1, cmd_ledtest
-    bl str_eq
-    cbnz w0, do_ledtest
-
-    adrp x0, shell_cmd
-    add x0, x0, :lo12:shell_cmd
-    adr x1, cmd_captest
-    bl str_eq
-    cbnz w0, do_captest
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
@@ -1148,7 +1154,7 @@ do_poweroff:
 do_poweroff_fb:
     adr x0, msg_poweroff_fb
     bl uart_puts
-    bl platform_reset_fallback
+    bl platform_poweroff_fallback
     adr x0, msg_poweroff_fb_ret
     bl uart_puts
     b exec_done
@@ -1924,104 +1930,6 @@ pwrkey_usage:
     bl uart_puts
     b exec_done
 
-// aimem [<key> [<value>]] — memory service query/store (#142).
-// No args: service pid. One arg: query (prints the stored value or
-// "not found"). Two args: store. Backed by the EL0 aimem service
-// (user/memsvc.S) over its SHM mailbox; survives service respawn.
-do_aimem:
-    mov x20, x19                     // args
-    mov x0, x20
-    bl skip_ws
-    ldrb w9, [x0]
-    cbz w9, aimem_status
-    sub sp, sp, #128                 // key[32] @sp, val[96] @sp+32
-    mov x21, sp
-    add x22, sp, #32
-    mov x23, x0                      // cursor at key
-    mov x10, #0
-aimem_copy_key:
-    ldrb w11, [x23, x10]
-    cbz w11, aimem_have_key
-    cmp w11, #0x20
-    b.eq aimem_have_key
-    cmp x10, #31
-    b.hs aimem_have_key
-    strb w11, [x21, x10]
-    add x10, x10, #1
-    b aimem_copy_key
-aimem_have_key:
-    strb wzr, [x21, x10]
-    add x23, x23, x10                // cursor at delimiter
-    ldrb w11, [x23]
-    cbz w11, aimem_query
-    cmp w11, #0x20
-    b.ne aimem_query
-    add x23, x23, #1
-aimem_skip_sp:
-    ldrb w11, [x23]
-    cmp w11, #0x20
-    b.ne aimem_have_val
-    add x23, x23, #1
-    b aimem_skip_sp
-aimem_have_val:
-    cbz w11, aimem_query             // trailing spaces only
-    mov x10, #0
-aimem_copy_val:
-    ldrb w11, [x23, x10]
-    cbz w11, aimem_store
-    cmp x10, #95
-    b.hs aimem_store
-    strb w11, [x22, x10]
-    add x10, x10, #1
-    b aimem_copy_val
-aimem_store:
-    strb wzr, [x22, x10]
-    mov x0, x21
-    mov x1, x22
-    bl memsvc_store
-    mov w24, w0
-    add sp, sp, #128
-    cbz w24, aimem_stored_ok
-    cmp w24, #2
-    b.eq aimem_full
-    adr x0, msg_aimem_err
-    b aimem_print_done
-aimem_stored_ok:
-    adr x0, msg_aimem_stored
-    b aimem_print_done
-aimem_full:
-    adr x0, msg_aimem_full
-aimem_print_done:
-    bl uart_puts
-    b exec_done
-aimem_query:
-    mov x0, x21
-    bl memsvc_query
-    mov x24, x0
-    add sp, sp, #128
-    cmn x24, #1
-    b.eq aimem_notfound
-    adr x0, msg_aimem_valpre
-    bl uart_puts
-    mov x0, x24
-    bl uart_puts
-    adr x0, msg_crlf
-    bl uart_puts
-    b exec_done
-aimem_notfound:
-    adr x0, msg_aimem_notfound
-    bl uart_puts
-    b exec_done
-aimem_status:
-    bl memsvc_ensure
-    adr x0, msg_aimem_pid
-    bl uart_puts
-    bl memsvc_pid
-    bl uart_putdec
-    adr x0, msg_crlf
-    bl uart_puts
-    b exec_done
-
 // usbtest — run the EP0 + bulk-endpoint + PHY selftests against
 // the fake MUSB regfile (USB_EP0_TEST builds only; see
 // hal/usb_ep0.S, hal/usb_endpoints.S, hal/usb_phy.S,
@@ -2038,8 +1946,6 @@ do_usbtest:
     cbnz x0, usbtest_fail
     bl usb_dma_selftest
     cbnz x0, usbtest_fail
-    bl usb_cdc_selftest
-    cbnz x0, usbtest_fail
     adr x0, msg_usbtest_pass
     bl uart_puts
     b exec_done
@@ -2052,55 +1958,6 @@ usbtest_fail:
     bl uart_puts
     b exec_done
 #endif
-
-// ledtest — run the vibrator blink-channel selftest against the
-// fake PMIC regfile (LED_HAL_TEST builds only; see hal/led_hal.S,
-// tests/unit/test_led.sh).
-do_ledtest:
-#ifdef LED_HAL_TEST
-    bl led_selftest
-    cbnz x0, ledtest_fail
-    adr x0, msg_ledtest_pass
-    bl uart_puts
-    b exec_done
-ledtest_fail:
-    adr x0, msg_ledtest_fail
-    bl uart_puts
-    b exec_done
-#else
-    adr x0, msg_ledtest_skip
-    bl uart_puts
-    b exec_done
-#endif
-
-// captest — capability permission-gate selftest (#142). Invokes
-// cap_invoke directly per caller class and verifies:
-//   SYS.INFO class 0 (shell)  -> handler runs (0)
-//   SYS.INFO class 1 (daemon) -> handler runs (ALLOW_ALL policy)
-//   APP.DEMO class 1 (daemon) -> -EPERM (NO_DAEMON policy, no handler)
-// Side effects: SYS.INFO calls +2, deny counter +1, one expdb record.
-// (tests/unit/test_aisvc.sh peeks g_cap_denied to confirm the count.)
-do_captest:
-    adr x0, captest_id_sys
-    mov x1, #0                       // class 0 = shell
-    bl cap_invoke
-    cbnz x0, captest_fail
-    adr x0, captest_id_sys
-    mov x1, #1                       // class 1 = daemon action path
-    bl cap_invoke
-    cbnz x0, captest_fail
-    adr x0, captest_id_app
-    mov x1, #1                       // daemon must not launch apps
-    bl cap_invoke
-    cmn x0, #13                      // -EPERM?
-    b.ne captest_fail
-    adr x0, msg_captest_pass
-    bl uart_puts
-    b exec_done
-captest_fail:
-    adr x0, msg_captest_fail
-    bl uart_puts
-    b exec_done
 
 // clock_check_alarm() — #49 alarm check, called at every
 // shell_execute entry. Fires "ALARM HH:MM" once when the local
@@ -2313,7 +2170,7 @@ do_screen:
     adr x1, arg_settings
     bl str_eq
     mov w21, #11
-    cbnz w0, 1f                         // matched → exit (screen 11)
+    cbnz w0, 1f
     mov x0, x20
     adr x1, arg_diag
     bl str_eq
@@ -2789,6 +2646,10 @@ do_battery:
     adr x1, arg_check
     bl tok_eq
     cbnz w0, bat_check
+    mov x0, x20
+    adr x1, arg_raw
+    bl tok_eq
+    cbnz w0, bat_raw
 
 bat_show:
     bl charger_probe
@@ -2827,6 +2688,22 @@ bat_state_line:
     bl uart_puts
     mov x0, x21
     bl uart_puthex
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+bat_raw:
+    add x0, x20, #3                  // past "raw"
+    bl parse_dec
+    cbz w2, bat_bad
+    mov w21, w0
+    adrp x9, g_bat_fake_raw
+    add x9, x9, :lo12:g_bat_fake_raw
+    str w21, [x9]
+    adr x0, msg_bat_raw_ok
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
     adr x0, msg_crlf
     bl uart_puts
     b exec_done
@@ -3372,7 +3249,7 @@ msg_mkA: .asciz "MKA shell_run+kpd_init done"
 msg_mkB: .asciz "MKB pre REGDUMP"
 msg_mkC: .asciz "MKC post REGDUMP"
 msg_mkD: .asciz "MKD post touch_probe"
-msg_mkE: .asciz "MKE post llm_query"
+msg_mkE: .asciz "MKE post probe+init"
 msg_mkF: .asciz "MKF post render, readline"
 msg_rd_peri: .asciz "REGDUMP PERI_STA="
 msg_rd_tx0:  .asciz "REGDUMP TX0 TOP/BG/CON0: "
@@ -3426,10 +3303,7 @@ msg_help:
            "  poweroff          PSCI SYSTEM_OFF (TOPRGU reset fallback)\r\n" \
            "  clock [set|tz|alarm]  wall clock: show/set time, tz, alarm (#49)\r\n" \
            "  pwrkey [inject|release]  PMIC power button: status/inject (#46)\r\n" \
-           "  aimem [key [value]]  AI memory service: status/query/store (#142)\r\n" \
-           "  usbtest             EP0 selftest vs fake MUSB regs (test builds, #58)\r\n" \
-           "  ledtest             panic blink channel selftest (test builds, #18)\r\n" \
-           "  captest             capability permission-gate selftest (#142)\r\n"
+           "  usbtest             EP0 selftest vs fake MUSB regs (test builds, #58)\r\n"
 cmd_help:     .asciz "help"
 cmd_echo:     .asciz "echo"
 cmd_history:  .asciz "history"
@@ -3448,6 +3322,8 @@ arg_clock_set:   .asciz "set"
 arg_clock_tz:    .asciz "tz"
 arg_clock_alarm: .asciz "alarm"
 arg_clock_off:   .asciz "off"
+arg_pwrkey_inject:  .asciz "inject"
+arg_pwrkey_release: .asciz "release"
 cmd_ui:       .asciz "ui"
 cmd_llm:      .asciz "llm"
 cmd_cap:      .asciz "cap"
@@ -3458,12 +3334,7 @@ cmd_focus:    .asciz "focus"
 cmd_kpd:      .asciz "kpd"
 cmd_clock:    .asciz "clock"
 cmd_pwrkey:   .asciz "pwrkey"
-cmd_aimem:    .asciz "aimem"
 cmd_usbtest:  .asciz "usbtest"
-cmd_ledtest:  .asciz "ledtest"
-cmd_captest:  .asciz "captest"
-captest_id_sys: .asciz "SYS.INFO"
-captest_id_app: .asciz "APP.DEMO"
 str_empty:    .asciz ""
 cmd_touch:    .asciz "touch"
 cmd_harness:  .asciz "harness"
@@ -3498,8 +3369,6 @@ arg_scan:     .asciz "scan"
 arg_check:    .asciz "check"
 arg_poll:     .asciz "poll"
 arg_inject:   .asciz "inject"
-arg_pwrkey_inject:  .asciz "pwrkey-inject"
-arg_pwrkey_release: .asciz "pwrkey-release"
 arg_raw:      .asciz "raw"
 arg_settings: .asciz "settings"
 pwm_bright_levels:
@@ -3536,17 +3405,6 @@ msg_reboot_fb:
 msg_reboot_fb_ret:
     .asciz "reboot: fallback returned (no reset)\r\n"
 msg_usbtest_pass: .asciz "usbtest: PASS\r\n"
-
-msg_pwrkey_injected:   .asciz "pwrkey-injected\r\n"
-msg_pwrkey_released:  .asciz "pwrkey-released\r\n"
-msg_pwrkey_s1:        .asciz "pwrkey-s1\r\n"
-msg_pwrkey_s2:        .asciz "pwrkey-s2\r\n"
-msg_pwrkey_usage:     .asciz "pwrkey-usage\r\n"
-msg_ledtest_pass: .asciz "ledtest: PASS\r\n"
-msg_ledtest_fail: .asciz "ledtest: FAIL\r\n"
-msg_ledtest_skip: .asciz "ledtest: needs LED_HAL_TEST build\r\n"
-msg_captest_pass: .asciz "captest: PASS\r\n"
-msg_captest_fail: .asciz "captest: FAIL\r\n"
 msg_usbtest_fail: .asciz "usbtest: FAIL\r\n"
 msg_usbtest_skip: .asciz "usbtest: needs USB_EP0_TEST build\r\n"
 msg_poweroff:
@@ -3554,7 +3412,7 @@ msg_poweroff:
 msg_poweroff_fail:
     .asciz "poweroff: PSCI refused\r\n"
 msg_poweroff_fb:
-    .asciz "poweroff: TOPRGU reset fallback (PMIC off map unknown)\r\n"
+    .asciz "poweroff: PMIC RTC BBPU fallback\r\n"
 msg_poweroff_fb_ret:
     .asciz "poweroff: fallback returned (no reset)\r\n"
 msg_clock:        .asciz "clock "
@@ -3567,6 +3425,14 @@ msg_clock_alarm_fire:
     .asciz "ALARM "
 msg_clock_usage:
     .asciz "usage: clock [set HH:MM:SS|tz <+/-minutes>|alarm HH:MM|off]\r\n"
+msg_pwrkey_injected: .asciz "pwrkey: injected\r\n"
+msg_pwrkey_released: .asciz "pwrkey: released\r\n"
+msg_pwrkey_s1:    .asciz "pwrkey: down="
+msg_pwrkey_s2:    .asciz " blank="
+msg_pwrkey_usage:
+    .asciz "usage: pwrkey [inject|release]\r\n"
+msg_pwrkey_poweroff:
+    .asciz "poweroff: long-press (PWRKEY)\r\n"
 msg_ui:
     .asciz "ui: fb=0x"
 msg_cap_unk:  .asciz "cap: unknown id\r\n"
@@ -3582,6 +3448,7 @@ msg_tp_xy:     .asciz "touch: xy="
 msg_harness_ok:.asciz "harness: diagnostics\r\n"
 msg_tp_none:   .asciz "touch: none\r\n"
 msg_i2c_usage: .asciz "usage: i2c scan [<bus 0-4>]\r\n"
+msg_bat_raw_ok:  .asciz "battery: raw="
 msg_bat_mv:      .asciz "battery: mv="
 msg_bat_pct:     .asciz " pct="
 msg_bat_state:   .asciz " state="

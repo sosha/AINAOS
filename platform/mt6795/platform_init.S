@@ -90,6 +90,13 @@ platform_init:
     bl board_mm_init
     bl board_irq_init                // x0 = 123 (ignored; start.S re-reads it)
 
+    // USB0 device bring-up (#58): PERI clock ungate + INFRA clocks,
+    // IP reset pulse, PHY power-on + HS slew calibration, EP0 and
+    // bulk endpoints, SPI 73 IRQ route. MT6795-only by construction
+    // (this file is excluded from QEMU builds); body is also
+    // PLATFORM_MT6795-guarded in hal/usb_phy.S.
+    bl usb_boot_init
+
     // Probe LK DTB & active DISP_OVL0 framebuffer and render initial Slab-Metro UI.
     bl fb_lk_probe
     bl fb_ui_render

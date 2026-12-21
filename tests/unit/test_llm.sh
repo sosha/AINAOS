@@ -142,7 +142,7 @@ if [ "$fail" -eq 0 ]; then
             fail=1
         fi
     }
-    sh_expect "LLM: resident daemon pid=2" "shell spawns daemon cleanly as pid=2"
+    sh_expect "LLM: resident daemon pid=" "init-supervised daemon announces on first shell query"
     sh_expect "AINA:OK [ACT:SYS.INFO]"    "shell llm status executes from external AINA-FS weights"
     sh_expect "peek 0x00000000580000E8 = 0x0000000100000000" "daemon loaded external SHM weights (SHM_SRC=1)"
     sh_expect "CAM:UNAVAIL"   "shell llm cam executes with temp=0.6 top-k=4 sampler (#68, retired cap #142)"

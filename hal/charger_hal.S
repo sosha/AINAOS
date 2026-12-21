@@ -11,11 +11,15 @@
 //   [3]   DPM_STAT   [2] PG_STAT   [1] THERM_STAT   [0] VSYS_STAT
 // REG09 is the fault register, REG0A[7:3] the part number (0x18 = bq24192).
 //
-// Battery voltage on MT6795 comes from the MT6397 AUXADC. The PMIC_WRAP
-// window at 0x1000D000 and the AUXADC channel/step offsets are not yet
-// verified against a stock register dump, so battery_mv() returns -ENODEV on
-// silicon rather than inventing a conversion. Open items are tracked in
-// docs/hardware/power.md.
+// Battery voltage on MT6795 comes from the MT6332 AUXADC BATSNS
+// channel (ch0), read through PMIC_WRAP exactly like stock
+// PMIC_IMM_GetOneChannelValue (pmic_auxadc.c): enable ADCIN_BATSNS,
+// AP-user clock config on MT6331, CLEAR/SET request pulse on MT6332
+// RQST0, poll ADC0 bit15 ready, raw = bits[11:0], and
+// mv = raw * 2 * 3200 / 4096 (2:1 divider, 3200 mV full-range).
+// Register map: docs/hardware/lineage-kernel.md (PMIC section) and
+// docs/hardware/power.md. -DBAT_AUXADC_TEST swaps the PWRAP reads/
+// writes for a fake register file so QEMU can drive the sequence.
 //
 // QEMU: virt has no bq24192, so i2c_hal.S routes slaves it does not model to
 // charger_mock_reg_byte(), which serves a scripted REG08/REG09/REG0A plus an
@@ -43,6 +47,15 @@ g_charger_mock_status: .word 0x64     // QEMU: USB host + fast charge + PG
 g_charger_mock_fault:  .word 0
 .global g_battery_mock_mv
 g_battery_mock_mv:     .word 4020
+.global g_bat_fake_raw
+g_bat_fake_raw:        .word 0        // BAT_AUXADC_TEST: scripted ADC0 raw (0xFFFF = never ready)
+#ifdef BAT_AUXADC_TEST
+.section .bss
+.balign 8
+g_bat_fake_regs:
+    .skip 4096                       // 2048 halfwords, index = (adr>>1)&0x1FFF
+#endif
+.section .data
 
 .section .rodata
 .balign 4
@@ -159,14 +172,186 @@ charger_state:
     mov w0, #CHG_ST_CHARGING
     ret
 
+// pmic_rd16/pm ic_wr16 — PWRAP accessors for the AUXADC sequence.
+// Real build: hal/i2c_hal.S pwrap_read16/pwrap_write16 (MT6795).
+// BAT_AUXADC_TEST: fake register file; a write to RQST0_SET (0x885E)
+// with bit0 set latches ADC0 (0x8800) = ready | g_bat_fake_raw[11:0]
+// (raw 0xFFFF = never ready, for the timeout path). Other platforms: -1.
+.type pmic_rd16, @function
+pmic_rd16:
+#ifdef BAT_AUXADC_TEST
+    adrp x9, g_bat_fake_regs
+    add x9, x9, :lo12:g_bat_fake_regs
+    lsr x0, x0, #1
+    and x0, x0, #0x1FFF
+    ldrh w0, [x9, x0, lsl #1]
+    ret
+#elif defined(PLATFORM_MT6795)
+    b pwrap_read16
+#else
+    mov x0, #-1
+    ret
+#endif
+
+.type pmic_wr16, @function
+pmic_wr16:
+#ifdef BAT_AUXADC_TEST
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0                      // adr
+    mov x20, x1                      // val
+    adrp x9, g_bat_fake_regs
+    add x9, x9, :lo12:g_bat_fake_regs
+    lsr x10, x19, #1
+    and x10, x10, #0x1FFF
+    strh w20, [x9, x10, lsl #1]
+    movz x10, #0x885E
+    cmp x19, x10                     // MT6332 RQST0_SET?
+    b.ne 1f
+    tst w20, #1
+    b.eq 1f
+    adrp x9, g_bat_fake_raw
+    add x9, x9, :lo12:g_bat_fake_raw
+    ldr w10, [x9]
+    movz w11, #0xFFFF
+    cmp w10, w11
+    b.eq 2f                          // sentinel: conversion never completes
+    and w10, w10, #0x0FFF
+    movz w11, #0x8000
+    orr w10, w10, w11                // ready bit15 | raw
+    b 3f
+2:
+    and w10, w10, #0x0FFF            // no ready bit: poll will time out
+3:
+    adrp x9, g_bat_fake_regs
+    add x9, x9, :lo12:g_bat_fake_regs
+    mov w11, #0x8800
+    lsr w11, w11, #1
+    and w11, w11, #0x1FFF
+    strh w10, [x9, w11, uxtw #1]
+1:
+    mov x0, #0
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+#elif defined(PLATFORM_MT6795)
+    b pwrap_write16
+#else
+    mov x0, #-1
+    ret
+#endif
+
+// pmic_rmw16(x0 = adr, x1 = mask, x2 = bits) -> x0 = 0 / -1.
+// Read-modify-write one masked field (stock pmic_config_interface).
+.type pmic_rmw16, @function
+pmic_rmw16:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, xzr, [sp, #-16]!
+    mov x19, x0                      // adr
+    mov x20, x1                      // mask
+    mov x21, x2                      // bits
+    bl pmic_rd16
+    cmn x0, #1
+    b.eq 1f
+    bic x0, x0, x20
+    orr x0, x0, x21
+    mov x1, x0
+    mov x0, x19
+    bl pmic_wr16
+1:
+    ldp x21, xzr, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
 // battery_mv() -> x0 = millivolts or -errno.
+// MT6332 AUXADC BATSNS (ch0) via PWRAP, stock sequence:
+// BATSNS_EN -> MT6331 AP clock config -> CLEAR/SET request ->
+// poll ADC0 bit15 -> raw bits[11:0] -> mv = raw*2*3200/4096.
+// QEMU (non-MT6795, non-test): the injectable mock voltage.
 .global battery_mv
 .type battery_mv, @function
 battery_mv:
-#ifdef PLATFORM_MT6795
-    // AUXADC channel and PMIC_WRAP window offsets unverified: report the gap
-    // instead of fabricating a voltage (docs/hardware/power.md).
+#if defined(PLATFORM_MT6795) || defined(BAT_AUXADC_TEST)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+
+    // ADCIN_BATSNS_EN: MT6332 CON10 (0x887C) bit5.
+    mov x0, #0x887C
+    mov x1, #0x20
+    mov x2, #0x20
+    bl pmic_rmw16
+    cbnz x0, bat_mv_fail
+    // AP-user AUXADC clocks on MT6331: ck_aon/md/gps = 0 (CON0 bits15-13).
+    mov x0, #0x0738
+    mov x1, #0xE000
+    mov x2, #0
+    bl pmic_rmw16
+    cbnz x0, bat_mv_fail
+    // Data reuse select = 3 (CON7 bits[2:1]).
+    mov x0, #0x0746
+    mov x1, #0x6
+    mov x2, #0x6
+    bl pmic_rmw16
+    cbnz x0, bat_mv_fail
+
+    // Request: CLEAR pulse (RQST0_CLR bit0 = 1 then 0), then SET.
+    mov x0, #0x8860
+    mov x1, #1
+    mov x2, #1
+    bl pmic_rmw16
+    mov x0, #0x8860
+    mov x1, #1
+    mov x2, #0
+    bl pmic_rmw16
+    mov x0, #0x885E
+    mov x1, #1
+    mov x2, #1
+    bl pmic_rmw16
+    cbnz x0, bat_mv_fail
+    mov x0, #1
+    bl udelay
+
+    // Poll ADC0 (0x8800) ready bit15, ~10 ms bound.
+    mov x19, #10000
+1:
+    mov x0, #0x8800
+    bl pmic_rd16
+    cmn x0, #1
+    b.eq bat_mv_fail
+    tst x0, #0x8000
+    b.ne 2f
+    mov x0, #1
+    bl udelay
+    subs x19, x19, #1
+    b.ne 1b
+    mov x0, #-110                    // -ETIMEDOUT
+    b bat_mv_done
+2:
+    mov x20, x0                      // keep the ready read
+    // CLEAR the request again (stock clears after sampling).
+    mov x0, #0x8860
+    mov x1, #1
+    mov x2, #1
+    bl pmic_rmw16
+    mov x0, #0x8860
+    mov x1, #1
+    mov x2, #0
+    bl pmic_rmw16
+    and x0, x20, #0x0FFF             // raw 12-bit
+    mov w9, #25
+    mul w0, w0, w9
+    lsr w0, w0, #4                   // mv = raw * 2 * 3200 / 4096
+    b bat_mv_done
+bat_mv_fail:
     mov x0, #ENODEV_CHG
+bat_mv_done:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
     ret
 #else
     adrp x9, g_battery_mock_mv
