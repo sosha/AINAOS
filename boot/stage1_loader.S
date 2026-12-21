@@ -240,18 +240,26 @@ load_stage2_from_cache:
     bl uart_puts
     bl fb_ui_render
 #endif
-    // Compute sector count from header payload size (capped at 1 MiB = 2048 sectors)
+    // Compute sector count from header payload size (capped at
+    // 16 MiB = 32768 sectors; the full-kernel stage-2 image with
+    // font atlases + LLM blobs is ~4 MiB, far past the old 1 MiB cap).
     ldr w9, [x20, #S2_OFF_TEXT]
     ldr w10, [x20, #S2_OFF_DATA]
     add x11, x9, x10
     add x11, x11, #(S2_HDR_SIZE + 511)
     lsr x11, x11, #9
-    cmp x11, #2048
+    cmp x11, #32768
     b.hi cache_fail
     cbz x11, cache_fail
 
+    // Read the payload straight to S2_LOAD_ADDR (the 1-sector header
+    // peek above stays in scratch): the old scratch window between
+    // S2_CACHE_SCRATCH and S2_LOAD_ADDR is only 2 MiB, too small to
+    // stage a full-kernel image. stage2_validate_and_load then runs
+    // in place (blob == dst; its copy loop is an identity copy) and
+    // a CRC failure still falls back without ever branching here.
     mov x0, x19
-    mov x1, x20
+    movz x1, #(S2_LOAD_ADDR >> 16), lsl #16
     mov x2, x11
     stp x11, xzr, [sp, #-16]!
     bl mmc_read_block
@@ -264,7 +272,7 @@ load_stage2_from_cache:
     str x9, [x10]
     b cache_fail
 5:
-    mov x0, x20
+    movz x0, #(S2_LOAD_ADDR >> 16), lsl #16
     lsl x1, x11, #9
     movz x2, #(S2_LOAD_ADDR >> 16), lsl #16
     bl stage2_validate_and_load

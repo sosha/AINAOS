@@ -434,6 +434,7 @@ usb_boot_init:
     mov x1, #0xF7
     bl usb_wr8
     bl usb_irq_init
+    bl usb_cdc_init                    // #58: arm EP0 pump + shell bridge
     ldp x29, x30, [sp], #16
 #endif
     ret

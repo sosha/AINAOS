@@ -112,6 +112,21 @@ sourced from the DTB.
   customizations. Still missing for #45: RST GPIO number (generated
   headers), PDT-derived F11 data register (driver assumes `0x12`), and
   the live `config_id`/FW version string (one `dmesg` line in TWRP).
+- **Source-level probe sequence (2026-12, BSP `synaptics_dsx_i2c.c`):**
+  the Lineage BSP's `synaptics_rmi4_probe` (line 2879+) does, in order:
+  SMBus byte-data check → `GPIO_CTP_EINT_PIN` mode=EINT/dir=in/pull-up
+  (`:2899-2902`) → `GPIO_CTP_RST_PIN` mode=GPIO/dir=out/out=1 (`:2904-2906`)
+  → reset + power (`GPIO_CTP_EN_PIN` / `TPD_POWER_SOURCE`, `:2909+`). All
+  these pin macros are DCT-generated (`cust_gpio_usage.h`, undecodable) —
+  so the BSP source *confirms the probe ordering and the reset-high +
+  pull-up pattern* that the stock-kernel disassembly observed (GPIO102
+  reset, GPIO6 EINT, VGP1 power), but the numeric pin values still come
+  from the stock side. Two divergences to record: BSP
+  `tpd_custom_synaptics.h:9` sets `TPD_I2C_BUS 0` (the Gionee template
+  default) whereas the stock BLU runtime observes the TP on I2C2; and
+  the BSP probe powers the TP rail from `VOL_1800` (`:2915`) while stock
+  disassembly saw VGP1 @ 3000 mV. Both are config-dependent; the stock
+  runtime stays authoritative for AINAOS #45.
 - Framebuffer stride/format recorded; base not exposed by stock.
 - Panel confirmed as `gn_smd_s6e3ha0_wqhd`.
 

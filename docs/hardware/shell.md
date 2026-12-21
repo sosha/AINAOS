@@ -57,7 +57,7 @@ In polled mode (RX IRQ not routed, e.g. MT6795) it busy-polls instead of
 | `aimem` | AI memory service (#142): print service pid |
 | `aimem <key>` | Query the aimem service for a key |
 | `aimem <key> <value>` | Store a key/value pair in the aimem service |
-| `usbtest` | MUSB EP0 + bulk + IRQ + PHY/slew + BC1.2 + DMA selftests vs fake regs (test builds, #58) |
+| `usbtest` | MUSB EP0 + bulk + IRQ + PHY/slew + BC1.2 + DMA + CDC bridge selftests vs fake regs (test builds, #58) |
 
 `peek`/`poke` go through `kernel/irq/fault.S`'s guarded load/store, so a bad
 address returns a status instead of panicking. They are also gated behind the

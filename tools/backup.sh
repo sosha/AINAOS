@@ -100,12 +100,33 @@ capture_part() { # capture_part <part> <outfile>
     esac
 }
 
+device_size() { # device_size <part> -> source size in bytes
+    # pgpt/sgpt sizes are exact by construction (our dd counts);
+    # everything else is measured on the device so a short USB
+    # capture is caught by comparison, not by faith in adb's exit code.
+    case "$1" in
+        pgpt)  echo 17408 ;;  # bs=512 count=34
+        sgpt)  echo 16896 ;;  # bs=512 count=33
+        boot0) "$ADB" shell su -c "wc -c < /dev/block/mmcblk0boot0" 2>/dev/null ;;
+        boot1) "$ADB" shell su -c "wc -c < /dev/block/mmcblk0boot1" 2>/dev/null ;;
+        *)     "$ADB" shell su -c "wc -c < /dev/block/by-name/$1" 2>/dev/null ;;
+    esac
+}
+
 echo "backup.sh: capturing to $out"
 for p in $parts; do
     # Reject anything that is not a plain partition name.
     case "$p" in *[!A-Za-z0-9_-]*|'') echo "backup.sh: bad partition name: $p" >&2; exit 1 ;; esac
     echo "  $p ..."
-    capture_part "$p" "$out/$p.img"
+    capture_part "$p" "$out/$p.img" \
+        || { echo "backup.sh: capture failed for $p (adb error)" >&2; exit 1; }
+    want=$(device_size "$p" | tr -d ' \r' || true)
+    case "$want" in
+        *[!0-9]*|'') echo "backup.sh: could not measure device size for $p ('$want')" >&2; exit 1 ;;
+    esac
+    got=$(wc -c < "$out/$p.img" | tr -d ' ')
+    [ "$got" = "$want" ] \
+        || { echo "backup.sh: TRUNCATED capture for $p (device $want bytes, got $got)" >&2; exit 1; }
     record "$out/$p.img"
 done
 

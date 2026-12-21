@@ -41,6 +41,7 @@
 
 .section .bss
 .balign 8
+.global g_usb_ep0_config               // read by hal/usb_cdc.S bulk gate
 g_usb_ep0_config:   .skip 8            // active configuration value
 g_usb_ep0_linecode: .skip 8            // 7-byte CDC line coding state
 #ifdef USB_EP0_TEST
@@ -521,9 +522,9 @@ uw16_not_txcsr:
     b.ne uw16_done
     tst w19, #1
     b.eq uw16_done
-    ldrh w11, [x9, x11, lsl #1]
-    bic w11, w11, #1
-    strh w11, [x9, x11, lsl #1]
+    ldrh w11, [x9, #6]                 // RXCSR cell 3 (x11 held the cell
+    bic w11, w11, #1                   // index but is clobbered by the
+    strh w11, [x9, #6]                 // load; use the fixed offset)
     b uw16_done
 uw16_regs16:
     adrp x9, g_usb_fake_regs
@@ -811,6 +812,10 @@ ep0_setup_done:
     b.eq ep0_get_linecoding
     cmp w22, #0x20
     b.eq ep0_set_linecoding
+    cmp w22, #0x22                     // SET_CONTROL_LINE_STATE (DTR/RTS)
+    b.eq ep0_no_data_ok
+    cmp w22, #0x23                     // SEND_BREAK
+    b.eq ep0_no_data_ok
     b ep0_stall
 
 ep0_get_desc:

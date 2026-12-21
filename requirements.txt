@@ -1,2 +1,6 @@
-# Host-side tool dependencies (logo/font generation, tests/unit/test_logo120.sh).
+# Host-side Python dependencies for the logo/font tooling and tests
+# (tools/make_logo.py, tools/make_logo_charge.py,
+# tools/gen_font_segoe.py, tools/gen_fb_wordmark.py,
+# tests/unit/test_logo120.sh). CI installs the python3-pil apt
+# package instead; either source satisfies `import PIL` (#144).
 Pillow>=9.0

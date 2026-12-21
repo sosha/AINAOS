@@ -204,6 +204,11 @@ path_16550:
 2:
     strb w1, [x2]                    // TX holding reg write
 uart_putc_done:
+    // Tee to the CDC-ACM TX ring when enabled (#58): push is a leaf
+    // preserving w1/x0-x8 (x9-x14 only), so save x30 around the call.
+    stp x29, x30, [sp, #-16]!
+    bl usb_cdc_tx_push
+    ldp x29, x30, [sp], #16
     mov w0, w1
     b fb_console_putc
 
@@ -365,6 +370,8 @@ rx_init_done:
 
 // uart_rx_push(w0 = byte) — append to the ring, dropping if full.
 // Leaf function: only clobbers x9-x15 so callers may keep values in x19+.
+// Global since #58: hal/usb_cdc.S pushes EP2 bulk bytes here.
+.global uart_rx_push
 .type uart_rx_push, @function
 uart_rx_push:
     adrp x9, uart_rx_tail

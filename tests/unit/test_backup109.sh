@@ -29,17 +29,23 @@ case "${1:-}" in
     shell)
         case "$*" in
             *mmcblk0/size*) echo 122142720 ;;
+            *mmcblk0boot*)  echo 4096 ;;
+            *by-name/*)     echo 8192 ;;
             *) echo "uid=0(root) gid=0(root) groups=0(root)" ;;
         esac ;;
     exec-out)
         case "${4:-}" in
             *"/by-name/"*)
                 p=$(printf '%s' "$4" | sed 's/.*by-name\///')
-                yes "stub-$p" | head -c 8192 | tr -d '\n'; echo ;;
-            *mmcblk0boot*) printf 'stub-boot-area' ;;
-            *"count=34"*)  printf 'stub-pgpt' ;;
-            *"count=33"*)  printf 'stub-sgpt' ;;
-            *"/data/nvram"*) printf 'fake-gzip-nvram-data' ;;
+                if [ "${ADB_TRUNCATE:-}" = "boot" ] && [ "$p" = "boot" ]; then
+                    head -c 4096 /dev/zero | tr '\0' 'x'
+                else
+                    head -c 8192 /dev/zero | tr '\0' 'x'
+                fi ;;
+            *mmcblk0boot*)   head -c 4096  /dev/zero | tr '\0' 'b' ;;
+            *"count=34"*)    head -c 17408 /dev/zero | tr '\0' 'p' ;;
+            *"count=33"*)    head -c 16896 /dev/zero | tr '\0' 's' ;;
+            *"/data/nvram"*) printf 'fake-nvram-data' | gzip -c ;;
             *) exit 1 ;;
         esac ;;
     *) exit 1 ;;

@@ -27,6 +27,15 @@ cd "$root"
 
 echo "== test_logo120 =="
 
+# Pillow is an undeclared host dependency (see requirements.txt);
+# skip rather than fail the gate when it is absent (#144). CI
+# installs python3-pil, so CI still runs the real assertions.
+if ! python3 -c 'import PIL' 2>/dev/null; then
+    echo "  SKIP: Pillow (PIL) not installed - see requirements.txt"
+    echo "RESULT: SKIP (test_logo120 requires Pillow)"
+    exit 0
+fi
+
 python3 - <<'PYEOF'
 import importlib.util, struct, sys, zlib
 

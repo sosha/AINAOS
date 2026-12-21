@@ -50,7 +50,13 @@ import struct, sys, zlib
 
 tmp = sys.argv[1]
 blob_path = sys.argv[2]
-parts = [("boot", 1024, 4095), ("cache", 4096, 8191)]
+blob = open(blob_path, "rb").read()
+# Size the disk/partition from the actual blob: the full-kernel
+# stage-2 image outgrew the old fixed 2 MiB cache partition (#145).
+cache_sectors = (len(blob) + 511) // 512
+cache_last = 4096 + cache_sectors - 1
+total_sectors = cache_last + 1024          # slack for backup GPT
+parts = [("boot", 1024, 4095), ("cache", 4096, cache_last)]
 count = len(parts)
 arr = bytearray(count * 128)
 for i, (name, first, last) in enumerate(parts):
@@ -67,9 +73,9 @@ hdr[0:8] = b"EFI PART"
 struct.pack_into("<I", hdr, 8, 0x00010000)
 struct.pack_into("<I", hdr, 12, 92)
 struct.pack_into("<Q", hdr, 24, 1)
-struct.pack_into("<Q", hdr, 32, 8191)
+struct.pack_into("<Q", hdr, 32, total_sectors - 1)
 struct.pack_into("<Q", hdr, 40, 1024)
-struct.pack_into("<Q", hdr, 48, 8190)
+struct.pack_into("<Q", hdr, 48, cache_last)
 struct.pack_into("<Q", hdr, 72, 2)
 struct.pack_into("<I", hdr, 80, count)
 struct.pack_into("<I", hdr, 84, 128)
@@ -83,10 +89,9 @@ struct.pack_into("<I", mbr, 446 + 8, 1)
 struct.pack_into("<I", mbr, 446 + 12, 0xFFFFFFFF)
 mbr[510:512] = b"\x55\xaa"
 
-blob = open(blob_path, "rb").read()
 with open(f"{tmp}/disk_full.bin", "wb") as f:
     f.write(bytes(mbr) + bytes(hdr) + bytes(arr))
-    f.truncate(8192 * 512)
+    f.truncate(total_sectors * 512)
     f.seek(4096 * 512)  # cache first LBA
     f.write(blob)
 print("  built GPT RAM disk (cache@4096 with stage2full blob)")

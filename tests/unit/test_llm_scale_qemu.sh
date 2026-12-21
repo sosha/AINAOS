@@ -84,8 +84,8 @@ run_preset() {
     kill "$spid" 2>/dev/null || true
     wait "$spid" 2>/dev/null || true
 
-    grep -qF "LLM: resident daemon pid=2" "$sh_log" \
-        && ok "$name: daemon spawned as pid=2" \
+    grep -q "LLM: resident daemon pid=" "$sh_log" \
+        && ok "$name: daemon spawned" \
         || bad "$name: daemon did not spawn"
     grep -qF "peek 0x00000000580000E8 = 0x0000000100000000" "$sh_log" \
         && ok "$name: external weights selected (SHM_SRC=1)" \

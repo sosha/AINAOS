@@ -60,6 +60,14 @@ SECTIONS
         __bss_end = .;
     }
 
+    /* TTF rasterizer scratch arenas (fb_ttf.S): ~1.2 MB of buffers that
+     * are fully overwritten before use, so no zero-init (NOLOAD). Placed
+     * after .bss for the same ADR-range reason as .fontdata below;
+     * reached via ADRP only. */
+    .ttfscratch (NOLOAD) : {
+        *(.ttfscratch)
+    }
+
     /* Segoe glyph atlases (fb_segoe_hal.S): placed last so their ~2.4 MB
      * does not push .rodata/.bss out of ADR (+-1 MB) range of boot code.
      * Reached via ADRP only. LMA is packed right after .data (== __bss_start,

@@ -1,6 +1,6 @@
 # LK Disassembly Notes — Issue #7
 
-Source: `reference/firmware/lk.bin` from `STUFF/ROMS/Gionee_E8_0301_T5391.zip`
+Source: `reference/firmware/lk.bin` from `STUFF/ROMS/Gionee_E8_0301_T5807.zip` (sha256 `acce7dee…faa0d`, see `boot-chain-hashes.txt`)
 Extraction tool: `tools/extract_rom.py` — see `docs/hardware/boot-chain-hashes.txt`
 
 Confidence levels:
@@ -71,7 +71,46 @@ Confidence levels:
 
 ---
 
+## r2ghidra disassembly (2026-12-16) — first direct findings
+
+Tool: radare2 6.2.7 + r2ghidra (SLEIGH 6.1.4), raw ARM32 load (`r2 -a arm -b 32 reference/firmware/lk.bin`). **Correction to the source line above: `lk.bin` is 32-bit ARM (AArch32/Thumb-2), not AArch64** — 0x200 is an ARM32 branch vector table (`ea000007`, `ea0084d6`…), 0x400+ is Thumb-2 (`f7xx`/`f8xx` halfwords).
+
+- **Self-relocation stage at file offset 0x224**: decompiled function copies itself from `0x200` to literals `0x41E00000` (dest, `:274`) with end `0x41E42118` (`:278`), then writes `0x41E00020` (`:270`) — i.e. **an early LK stage runs/relocates at RAM `0x41E00000`, ~30 MB above the kernel load addr**. Sizes: end−dest = 0x42118 (≈266 KB) vs file 271128 B — the whole binary. This is a *direct* observation of an LK working window at `0x41E00000..0x41E42118`; it does **not** change the payload contract (LK still hands off at `0x40080000`), but it is a RAM region AINAOS must not clobber before LK finishes (or must treat as scratch *after* handoff).
+- **SVC/CP15 init at 0x224-0x270**: `mrc/mcr p15,0,rX,c1,c0,0` (SCTLR: clear `0xb000|5`, set bit1 = disable alignment/high-vecs, enable A bit), then the copy loop. Consistent with first-stage LK entry code.
+- Vector table at file offset 0x200: 8 ARM32 branches to `0x224` and `0x21564..0x215d4` (exception handlers at the tail of the image).
+
+Open-item progress (see list below): the "blocked without AArch64 disassembler" note is now moot — r2+ r2ghidra handles it.
+
+## ATF / TEE images (`mt6795_{atf,tee}_release_pad.img`) — 2026-12-16 disassembly
+
+Tool: same r2 + r2ghidra setup, raw ARM32 load. Both images are **not ELF** (no header; they're padded raw ARM32 images whose code starts at file offset 0x200, preceded by a vector/jump pad). Disassembly of `mt6795_tee_release_pad.img` (359 872 B, sha256 `d41aeecd…`, `boot-chain-hashes.txt:12`):
+
+- **Entry code at 0x200 is EL3 context-save/restore** — `mrc p15,0,rX,c13,c0,{1..4}` (contextidr/tpidr banked regs), `mrs spsr`, save/restore of `d0-d31` + `fpscr/fpexc/cpacr` (FPU), then per-CPU indexing via `mrc p15,0,r0,c0,c0,5` (MPIDR → Aff0+Aff1*4) into a per-CPU state array. `cps 0x11` (FIQ mode) + `blx 0xbcee`.
+- **Link base ≈ `0x07F00000`** — the literal pool at `0x720-0x77c` is dense with `0x07F1xxxx` (`0x07f12ef0` stack pointers, `0x07f122d8`, `0x07f123e4` …), i.e. TEE RAM is linked at DRAM offset ~0x3F00000. This is **direct** evidence of where the secure monitor lives — AINAOS must not treat `0x07F00000..0x07F58000` (≈352 KB) as free RAM if the stock ATF/TEE stays resident.
+- File layout: first 0x200 bytes are a pad/vector area, code begins at 0x200; the image is **Thumb-2/ARM32 mixed** (vstmia/vldmia NEON sequences).
+- `mt6795_atf_release_pad.img` has the **identical** 0x200 entry code — both are the same ATF build (TEE release includes the ATF monitor).
+
+Open items for the boot chain (now tractable with r2ghidra):
+1. Confirm whether stock hands off with TEE resident (SMC conduit from EL1) or ATF exits after boot — affects whether AINAOS must reserve `0x07F00000`.
+2. Locate the ATF↔LK jump and the PSCI conduit (`smp.md` already notes "whether LK/ATF leaves a PSCI monitor callable from non-secure EL1 is unknown").
+3. ~~Extract the TEE filesystem boundary — `trustzone.bin` container format~~ **SOLVED (2026-12-16, see below).**
+
 ## Open Items Requiring Disassembly (blocked without AArch64 disassembler on x86 host)
+
+### trustzone.bin container — SOLVED (2026-12-16, r2 + python)
+
+`trustzone.bin` (408 064 B, sha256 `ff62cdde…`) is a 2-record MTK container:
+
+| Offset | Record | Payload | Sub-hdr | Image | == scatter file |
+|---|---|---|---|---|---|
+| `0x00000` | `88 16 88 58` hdr, name **`ATF`**, size `0xb600` | `0x200` | `EET KTM ` (0x240 B) | `0x440..0xb800` (0xb3c0 B) | `mt6795_atf_release_pad.img` ✓ byte-identical |
+| `0x0B800` | `88 16 88 58` hdr, name **`TEE`**, size `0x58000` | `0xba00` | `EET KTM ` (0x240 B) | `0xbc40..0x63a00` (0x57dc0 B) | `mt6795_tee_release_pad.img` ✓ byte-identical |
+
+Each record: 0x200-byte `88 16 88 58` MTK record header (same framing as `lk.bin`/`logo.bin`), then a 0x240-byte `EET KTM ` sub-header (fields: `0x240`=hdr size, `0x30010001`=version, `0x1`, image size), then the raw ARM32 image whose first 0x200 bytes are the vector table. **The scatter-file "pad" images are the record payloads with headers stripped** — they carry no extra data. Extraction scripts: `rea-work/trustzone_{split,summary,verify}.py`.
+
+The TEE image is BL32 (secure OS); ATF is BL31 (monitor, per the EL3 disassembly above). `BL33_START_ADDRESS` string (0x7e86) confirms BL31 loads the normal-world payload — the "Kernel is 64Bit" (0x7ebd) / "LK is AArch32" (0x7fd0) strings show BL31 supports both. **Still open: whether TEE stays resident in the AINAOS boot path and which SMC range it claims.**
+
+### Remaining open items
 
 - Exact jump target verification: locate the instruction that branches to `0x40080000`.
 - Exact `fb_base` runtime value (only the format string is known; value is determined at boot).

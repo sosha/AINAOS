@@ -28,6 +28,9 @@ FAULT_SYMTAB := $(BUILD)/symtab.$(PLATFORM).fault.S
 CORE_ELF     := $(BUILD)/ainaos.$(PLATFORM).core.elf
 CORE_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).core.nosym.elf
 CORE_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).core.S
+BUDDY_ELF    := $(BUILD)/ainaos.$(PLATFORM).buddy.elf
+BUDDY_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).buddy.nosym.elf
+BUDDY_SYMTAB := $(BUILD)/symtab.$(PLATFORM).buddy.S
 SOAK_ELF     := $(BUILD)/ainaos.$(PLATFORM).soak.elf
 SOAK_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).soak.nosym.elf
 SOAK_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).soak.S
@@ -192,7 +195,7 @@ ifeq ($(START_MARKERS),1)
     AARCH64_FLAGS += -DSTART_MARKERS
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf coreelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf
+.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf coreelf buddyelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf ledelf
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -250,6 +253,19 @@ $(CORE_ELF): $(PAYLOAD_SRCS) $(LDS) $(CORE_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DCORE_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(CORE_SYMTAB)
 
 coreelf: $(CORE_ELF)
+
+# Buddy allocator self-test image (#168): tests allocation, freeing, and slab layer.
+$(BUDDY_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DBUDDY_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(BUDDY_SYMTAB): $(BUDDY_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(BUDDY_NOSYM) --out $@
+
+$(BUDDY_ELF): $(PAYLOAD_SRCS) $(LDS) $(BUDDY_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DBUDDY_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(BUDDY_SYMTAB)
+
+buddyelf: $(BUDDY_ELF)
 
 # 10-minute tick-stability soak. Opt-in: not part of `make test`.
 $(SOAK_NOSYM): $(PAYLOAD_SRCS) $(LDS)
@@ -379,6 +395,26 @@ $(BATAUX_ELF): $(PAYLOAD_SRCS) $(LDS) $(BATAUX_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DBAT_AUXADC_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(BATAUX_SYMTAB)
 
 batauxelf: $(BATAUX_ELF)
+
+# LED/vibrator blink-channel test image (#18): full payload +
+# hal/led_hal.S with -DLED_HAL_TEST (fake PMIC regfile; CON12 EN
+# writes logged as a transition sequence). Used by
+# tests/unit/test_led.sh (`ledtest` shell command).
+LED_ELF     := $(BUILD)/ainaos.$(PLATFORM).ledelf.elf
+LED_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).ledelf.nosym.elf
+LED_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).ledelf.S
+
+$(LED_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DLED_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(LED_SYMTAB): $(LED_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(LED_NOSYM) --out $@
+
+$(LED_ELF): $(PAYLOAD_SRCS) $(LDS) $(LED_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DLED_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(LED_SYMTAB)
+
+ledelf: $(LED_ELF)
 
 # Power-key/backlight test image (#46): full payload + hal/pwrkey_hal.S
 # and hal/pwm_hal.S with -DPWRKEY_HAL_TEST (fake PMIC status and fake
@@ -811,6 +847,7 @@ help:
 	@echo "  make check      no-C and no-blob gates"
 	@echo "  make faultelf   build the fault self-test image (issue #21)"
 	@echo "  make coreelf    build the timer/scheduler self-test image (#23/#24)"
+	@echo "  make buddyelf   build the buddy allocator self-test image (#168)"
 	@echo "  make scheddemo  build the T1/T2 scheduler demo image (#24)"
 	@echo "  make shellpoll  build the polled-RX shell image (MT6795 fallback)"
 	@echo "  make kernshell  build the EL1 kernel-shell ELF (#53 pre-switch default)"

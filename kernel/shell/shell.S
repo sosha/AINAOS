@@ -21,6 +21,13 @@ shell_line:
 .balign 8
 shell_cmd:
     .skip 32
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+.balign 8
+memcpytest_src:                      // memcpy probe buffers (#158)
+    .skip 1040
+memcpytest_dst:
+    .skip 1040
+#endif
 
 // Command history: 8 entries of 128 bytes, stored as a ring.
 .balign 8
@@ -351,6 +358,8 @@ tp_idle_done:                           // fall through to the wfi wait below
     bl win_poll                         // reap an exited windowed app (#56)
     bl task_yield                       // let EL0 tasks run while idle; falls
                                         // back to the idle task's wfi if none ready
+    bl usb_cdc_service                  // #58: EP0 pump + CDC<->shell bridge
+                                        // (no-op until usb_boot_init enables it)
 #if defined(UART_MT6795) || defined(PWRKEY_HAL_TEST)
     bl pmic_pwrkey_poll_service          // #46/#47: blank toggle + long-press
 #endif
@@ -870,11 +879,63 @@ shell_execute:
     bl str_eq
     cbnz w0, do_aimem
 
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_memwipe
+    bl str_eq
+    cbnz w0, do_memwipe
+#endif
+
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
     adr x1, cmd_usbtest
     bl str_eq
     cbnz w0, do_usbtest
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_ledtest
+    bl str_eq
+    cbnz w0, do_ledtest
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_captest
+    bl str_eq
+    cbnz w0, do_captest
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_fonttest
+    bl str_eq
+    cbnz w0, do_fonttest
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_utf8test
+    bl str_eq
+    cbnz w0, do_utf8test
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_wraptest
+    bl str_eq
+    cbnz w0, do_wraptest
+
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_truncatetest
+    bl str_eq
+    cbnz w0, do_truncatetest
+
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_memcpytest
+    bl str_eq
+    cbnz w0, do_memcpytest
+#endif
 
     adrp x0, shell_cmd
     add x0, x0, :lo12:shell_cmd
@@ -2034,6 +2095,40 @@ aimem_status:
     bl uart_puts
     b exec_done
 
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+// memwipe — TEST ONLY (#142 persistence): simulate cold-reboot SHM
+// loss for the memory service. Zeroes the mailbox magic + table,
+// clears the load-once flag, and kills the daemon (no yields in
+// between, so the supervisor ensure loop cannot interleave a
+// relaunch with a half-wiped table; the next aimem access relaunches
+// the daemon and reloads /memsvc.bin via memsvc_persist_load).
+do_memwipe:
+    bl memsvc_pid
+    mov x20, x0                        // daemon pid (may be -1)
+    movz x9, #0x5880, lsl #16          // MB_PA (0x58800000)
+    str wzr, [x9]                      // MB_MAGIC = 0
+    add x9, x9, #0x1000                // MB_TABLE
+    mov x10, #9216                     // 73728 bytes / 8
+    mov x11, xzr
+mw_loop:
+    cbz x10, mw_cleared
+    str x11, [x9], #8
+    sub x10, x10, #1
+    b mw_loop
+mw_cleared:
+    adrp x9, g_memsvc_persist_loaded
+    add x9, x9, :lo12:g_memsvc_persist_loaded
+    str xzr, [x9]                      // allow reload on next ensure
+    cmn x20, #1
+    b.eq mw_print
+    mov x0, x20
+    bl task_kill
+mw_print:
+    adr x0, msg_memwipe_ok
+    bl uart_puts
+    b exec_done
+#endif
+
 // usbtest — run the EP0 + bulk-endpoint + PHY selftests against
 // the fake MUSB regfile (USB_EP0_TEST builds only; see
 // hal/usb_ep0.S, hal/usb_endpoints.S, hal/usb_phy.S,
@@ -2050,6 +2145,8 @@ do_usbtest:
     cbnz x0, usbtest_fail
     bl usb_dma_selftest
     cbnz x0, usbtest_fail
+    bl usb_cdc_selftest
+    cbnz x0, usbtest_fail
     adr x0, msg_usbtest_pass
     bl uart_puts
     b exec_done
@@ -2062,6 +2159,771 @@ usbtest_fail:
     bl uart_puts
     b exec_done
 #endif
+
+// ledtest — run the vibrator blink-channel selftest against the
+// fake PMIC regfile (LED_HAL_TEST builds only; see hal/led_hal.S,
+// tests/unit/test_led.sh).
+do_ledtest:
+#ifdef LED_HAL_TEST
+    bl led_selftest
+    cbnz x0, ledtest_fail
+    adr x0, msg_ledtest_pass
+    bl uart_puts
+    b exec_done
+ledtest_fail:
+    adr x0, msg_ledtest_fail
+    bl uart_puts
+    b exec_done
+#else
+    adr x0, msg_ledtest_skip
+    bl uart_puts
+    b exec_done
+#endif
+
+// captest — capability permission-gate selftest (#142). Invokes
+// cap_invoke directly per caller class and verifies:
+//   SYS.INFO class 0 (shell)  -> handler runs (0)
+//   SYS.INFO class 1 (daemon) -> handler runs (ALLOW_ALL policy)
+//   APP.DEMO class 1 (daemon) -> -EPERM (NO_DAEMON policy, no handler)
+// Side effects: SYS.INFO calls +2, deny counter +1, one expdb record.
+// (tests/unit/test_aisvc.sh peeks g_cap_denied to confirm the count.)
+do_captest:
+    adr x0, captest_id_sys
+    mov x1, #0                       // class 0 = shell
+    bl cap_invoke
+    cbnz x0, captest_fail
+    adr x0, captest_id_sys
+    mov x1, #1                       // class 1 = daemon action path
+    bl cap_invoke
+    cbnz x0, captest_fail
+    adr x0, captest_id_app
+    mov x1, #1                       // daemon must not launch apps
+    bl cap_invoke
+    cmn x0, #13                      // -EPERM?
+    b.ne captest_fail
+    adr x0, msg_captest_pass
+    bl uart_puts
+    b exec_done
+captest_fail:
+    adr x0, msg_captest_fail
+    bl uart_puts
+    b exec_done
+
+// fonttest — asm TTF rasterizer probe (#125 font replacement): renders
+// 'A' at 48px and '8' at 176px via fb_ttf_render and prints metrics +
+// alpha CRC32 per case. Expected lines are pinned in
+// tests/unit/test_font_ttf.sh against the libschrift C reference
+// (same subset font, -ffp-contract=off).
+do_fonttest:
+    mov w0, #'A'
+    mov w1, #48
+    bl ft_one
+    cbnz x0, fonttest_fail
+    mov w0, #'8'
+    mov w1, #176
+    bl ft_one
+    cbnz x0, fonttest_fail
+    mov w0, #'2'
+    mov w1, #117
+    bl ft_one
+    cbnz x0, fonttest_fail
+    // kern probe (#151): fb_ttf_kern('A','V',48) milli-px, signed print.
+    mov w0, #'A'
+    bl fb_ttf_lookup
+    str x0, [sp, #-16]!              // left glyph
+    mov w0, #'V'
+    bl fb_ttf_lookup
+    mov w1, w0                      // right glyph
+    ldr x0, [sp], #16               // left glyph
+    mov w2, #48
+    bl fb_ttf_kern                  // d0 = kern px (-140u * 48/2048 = -3.28125)
+    adrp x9, tf_1000
+    ldr d1, [x9, :lo12:tf_1000]
+    fmul d0, d0, d1
+    fcvtzs x19, d0                  // milli-px (-3281 expected)
+    adr x0, msg_ft_kern
+    bl uart_puts
+    cmp x19, #0
+    b.ge 1f
+    mov w1, #45                     // '-'
+    bl uart_putc
+    neg x19, x19
+1:
+    mov x0, x19
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    cmp x19, #0
+    b.ge 1f
+    mov w1, #45
+    bl uart_putc
+    neg x19, x19
+1:
+    mov x0, x19
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    // measure probes (#150): widths for corpus at AA size 48
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    adrp x19, measure_table
+    add x19, x19, :lo12:measure_table
+    mov w20, wzr
+mz_loop:
+    cmp w20, #6
+    b.hs mz_lh
+    ldr x0, [x19], #8
+    mov w1, #48
+    bl fb_text_width_aa
+    mov x21, x0
+    adr x0, msg_mz
+    bl uart_puts
+    mov x0, x20
+    bl uart_putdec
+    adr x0, msg_mz_eq
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    add w20, w20, #1
+    b mz_loop
+mz_lh:
+    mov w0, #48
+    bl fb_line_height_aa
+    mov x21, x0
+    adr x0, msg_mz_lh1
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    mov w0, #3
+    bl fb_line_height
+    mov x21, x0
+    adr x0, msg_mz_lh2
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    adrp x0, measure_str0
+    add x0, x0, :lo12:measure_str0
+    mov w1, #3
+    bl fb_text_width
+    mov x21, x0
+    adr x0, msg_mz_cw
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    adr x0, msg_fonttest_pass
+    bl uart_puts
+    b exec_done
+fonttest_fail:
+    adr x0, msg_fonttest_fail
+    bl uart_puts
+    b exec_done
+
+// ft_one(w0 = codepoint, w1 = px) -> x0 = 0 ok / -1 fail (prints line)
+.type ft_one, @function
+ft_one:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    mov w19, w0                      // cp
+    mov w20, w1                      // px
+    adrp x9, g_ttf_badlines
+    add x9, x9, :lo12:g_ttf_badlines
+    str wzr, [x9]                    // bad-line counter = 0
+    mov w0, w19
+    bl fb_ttf_lookup
+    cmn x0, #1
+    b.ne ft_lk_ok
+    adr x0, msg_ft_fail_lk
+    bl uart_puts
+    b ft_fail
+ft_lk_ok:
+    mov w21, w0                      // glyph
+    adrp x2, ttf_img
+    add x2, x2, :lo12:ttf_img
+    mov x3, #(256 * 256)
+    mov w0, w19
+    mov w1, w20
+    bl fb_ttf_render
+    cmn x0, #1
+    b.ne ft_rd_ok
+    adr x0, msg_ft_fail_rd
+    bl uart_puts
+    b ft_fail
+ft_rd_ok:
+    adr x0, msg_ft_cp
+    bl uart_puts
+    mov x0, x19
+    bl uart_putdec
+    adr x0, msg_ft_px
+    bl uart_puts
+    mov x0, x20
+    bl uart_putdec
+    adr x0, msg_ft_glyph
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_ft_advm
+    bl uart_puts
+    adrp x9, g_ttf_advance
+    add x9, x9, :lo12:g_ttf_advance
+    ldr d0, [x9]
+    adrp x9, tf_1000
+    ldr d1, [x9, :lo12:tf_1000]
+    fmul d0, d0, d1
+    fcvtzs x0, d0
+    bl uart_putdec
+    adr x0, msg_ft_w
+    bl uart_puts
+    adrp x9, g_ttf_w
+    add x9, x9, :lo12:g_ttf_w
+    ldr w0, [x9]
+    bl uart_putdec
+    adr x0, msg_ft_h
+    bl uart_puts
+    adrp x9, g_ttf_h
+    add x9, x9, :lo12:g_ttf_h
+    ldr w0, [x9]
+    bl uart_putdec
+    adr x0, msg_ft_b
+    bl uart_puts
+    adrp x9, g_ttf_bearing
+    add x9, x9, :lo12:g_ttf_bearing
+    ldr w0, [x9]
+    bl uart_putdec
+    adr x0, msg_ft_top
+    bl uart_puts
+    adrp x9, g_ttf_top
+    add x9, x9, :lo12:g_ttf_top
+    ldr w0, [x9]
+    bl uart_putdec
+    adr x0, msg_ft_crc
+    bl uart_puts
+    adrp x9, g_ttf_w
+    add x9, x9, :lo12:g_ttf_w
+    ldr w23, [x9]
+    adrp x9, g_ttf_h
+    add x9, x9, :lo12:g_ttf_h
+    ldr w24, [x9]
+    mul x23, x23, x24
+    mov x0, #-1
+    adrp x1, ttf_img
+    add x1, x1, :lo12:ttf_img
+    mov x2, x23
+    bl gpt_crc32
+    mvn w0, w0
+    bl uart_puthex_min
+    adr x0, msg_ft_bad
+    bl uart_puts
+    adrp x9, g_ttf_badlines
+    add x9, x9, :lo12:g_ttf_badlines
+    ldr w0, [x9]
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    mov x0, xzr
+    b ft_ret
+ft_fail:
+    mov x0, #-1
+ft_ret:
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+// memcpytest — memcpy size/alignment probe (#158): for each
+// (len, soff, doff) case: poison dst with 0xA5, copy src[soff..] to
+// dst[doff..], verify bytes, return==dst, and poison head/tail
+// untouched. Prints "memcpytest: PASS" or a FAIL detail line.
+.type do_memcpytest, @function
+do_memcpytest:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    adrp x19, memcpytest_src
+    add x19, x19, :lo12:memcpytest_src
+    adrp x20, memcpytest_dst
+    add x20, x20, :lo12:memcpytest_dst
+    mov x9, xzr                      // fill src: byte[i] = i*37+11
+mt_fill:
+    cmp x9, #1040
+    b.hs mt_filled
+    mov x10, x9
+    mov x11, #37
+    mul x10, x10, x11
+    add x10, x10, #11
+    strb w10, [x19, x9]
+    add x9, x9, #1
+    b mt_fill
+mt_filled:
+    adrp x21, memcpytest_cases
+    add x21, x21, :lo12:memcpytest_cases
+    mov w22, wzr                     // case idx
+mt_case:
+    cmp w22, #24
+    b.hs mt_pass
+    ldr w23, [x21, #0]               // len
+    ldr w24, [x21, #4]               // soff
+    ldr w25, [x21, #8]               // doff
+    add x21, x21, #12
+    add w22, w22, #1
+    mov x9, xzr                      // poison dst 0xA5
+mt_poison:
+    cmp x9, #1040
+    b.hs mt_poisoned
+    mov w10, #0xA5
+    strb w10, [x20, x9]
+    add x9, x9, #1
+    b mt_poison
+mt_poisoned:
+    add x0, x20, x25                 // dst
+    add x1, x19, x24                 // src
+    mov x2, x23                      // len
+    mov x26, x0                      // expected return
+    bl memcpy
+    cmp x0, x26
+    b.ne mt_fail_ret
+    mov x9, xzr                      // verify copied bytes
+mt_verify:
+    cmp x9, x23
+    b.hs mt_vdone
+    add x10, x24, x9
+    ldrb w11, [x19, x10]
+    add x10, x25, x9
+    ldrb w12, [x20, x10]
+    cmp w11, w12
+    b.ne mt_fail_data
+    add x9, x9, #1
+    b mt_verify
+mt_vdone:
+    add x9, x25, x23                 // tail byte must stay poisoned
+    cmp x9, #1040
+    b.hs mt_headchk
+    ldrb w11, [x20, x9]
+    cmp w11, #0xA5
+    b.ne mt_fail_tail
+mt_headchk:
+    cbz w25, mt_case                 // head byte (doff-1) if doff>0
+    sub x9, x25, #1
+    ldrb w11, [x20, x9]
+    cmp w11, #0xA5
+    b.ne mt_fail_tail
+    b mt_case
+mt_fail_ret:
+    mov w27, #1
+    b mt_fail_print
+mt_fail_data:
+    mov w27, #2
+    b mt_fail_print
+mt_fail_tail:
+    mov w27, #3
+mt_fail_print:
+    adr x0, msg_mt_fail
+    bl uart_puts
+    mov x0, x27
+    bl uart_putdec
+    adr x0, msg_mt_len
+    bl uart_puts
+    mov x0, x23
+    bl uart_putdec
+    adr x0, msg_mt_soff
+    bl uart_puts
+    mov x0, x24
+    bl uart_putdec
+    adr x0, msg_mt_doff
+    bl uart_puts
+    mov x0, x25
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b mt_pop
+mt_pass:
+    adr x0, msg_mt_pass
+    bl uart_puts
+mt_pop:
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    b exec_done
+#endif
+
+// utf8test — UTF-8 decoder + draw probe (#154): decode table
+// (valid/invalid/overlong/truncated) then draw "é" via the UTF-8
+// text path and read back a known solid core pixel (fb must be set
+// by a prior `ui <addr>`). Prints PASS or FAIL detail.
+.type do_utf8test, @function
+do_utf8test:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    adrp x19, utf8test_table
+    add x19, x19, :lo12:utf8test_table
+    mov w20, wzr                     // case idx
+ut_case:
+    cmp w20, #8
+    b.hs ut_draw
+    ldr x21, [x19, #0]               // str ptr
+    ldr w22, [x19, #8]               // expected cp
+    ldr w23, [x19, #12]              // expected advance
+    add x19, x19, #16
+    add w20, w20, #1
+    mov x0, x21
+    bl ttf_utf8_decode
+    mov w25, w1                      // got cp (w1; w0 holds next-ptr low)
+    mov x24, x0
+    sub x24, x24, x21                // got advance
+    cmp w25, w22
+    b.ne ut_fail
+    cmp x24, x23
+    b.ne ut_fail
+    b ut_case
+ut_draw:
+    mov x0, #100
+    mov x1, #100
+    adrp x2, utf8_str_e9
+    add x2, x2, :lo12:utf8_str_e9
+    mov w3, #0xFFFF
+    movk w3, #0xFFFF, lsl #16        // fg white
+    mov w4, #48                      // size px (em 44)
+    bl fb_draw_text_aa
+    adrp x9, g_fb_base
+    add x9, x9, :lo12:g_fb_base
+    ldr x9, [x9]
+    cbz x9, ut_fail_draw
+    adrp x10, g_fb_stride
+    add x10, x10, :lo12:g_fb_stride
+    ldr w10, [x10]                   // 32-bit stride global
+    mov x11, #123
+    mul x11, x11, x10
+    add x11, x11, x9
+    mov x12, #104
+    add x11, x11, x12, lsl #2        // &fb[123][104] (é core, see test)
+    ldr w11, [x11]
+    mov w12, #0xFFFF
+    movk w12, #0xFFFF, lsl #16
+    cmp w11, w12
+    b.ne ut_fail_draw
+    adr x0, msg_ut_pass
+    bl uart_puts
+    b ut_pop
+ut_fail:
+    adr x0, msg_ut_fail
+    bl uart_puts
+    sub w0, w20, #1
+    bl uart_putdec
+    adr x0, msg_ut_len               // " cp="
+    bl uart_puts
+    mov x0, x25
+    bl uart_putdec
+    adr x0, msg_ut_adv
+    bl uart_puts
+    mov x0, x24
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b ut_pop
+ut_fail_draw:
+    adr x0, msg_ut_faildraw
+    bl uart_puts
+ut_pop:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    b exec_done
+
+// wraptest — wrapped-text probe (#152): clears a black region,
+// draws 3 corpus strings via fb_draw_text_wrapped_aa (x=100,
+// size=48, max_px=200), prints per-case line counts, and scans
+// each line band: no white pixel at/after x=304 (overflow), at
+// least one white pixel inside (drawn). fb must be set (`ui`).
+.type do_wraptest, @function
+do_wraptest:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    adrp x19, g_fb_base
+    add x19, x19, :lo12:g_fb_base
+    ldr x19, [x19]
+    cbz x19, wt_fail_draw
+    adrp x20, g_fb_stride
+    add x20, x20, :lo12:g_fb_stride
+    ldr w20, [x20]                   // 32-bit stride global
+    mov x0, #80
+    mov x1, #80
+    mov x2, #640
+    mov x3, #900
+    mov w4, #0xFF00
+    movk w4, #0xFF00, lsl #16        // 0xFF000000 black
+    bl fb_rect
+    adrp x21, wraptest_table
+    add x21, x21, :lo12:wraptest_table
+    mov w22, wzr                     // case idx
+wt_case:
+    cmp w22, #3
+    b.hs wt_pass
+    ldr x23, [x21, #0]               // str
+    ldr w24, [x21, #8]               // y
+    ldr w25, [x21, #12]              // expected lines
+    add x21, x21, #20
+    mov x0, #100
+    mov x1, x24
+    mov x2, x23
+    mov w3, #0xFFFF
+    movk w3, #0xFFFF, lsl #16        // fg white
+    mov w4, #48
+    mov w5, #200                     // max_px
+    bl fb_draw_text_wrapped_aa
+    mov x26, x0                      // lines drawn
+    adr x0, msg_wt_case
+    bl uart_puts
+    mov x0, x22
+    bl uart_putdec
+    adr x0, msg_wt_lines             // " lines="
+    bl uart_puts
+    mov x0, x26
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    cmp x26, x25
+    b.ne wt_lines_fail
+    mov w14, #0xFFFF
+    movk w14, #0xFFFF, lsl #16       // white
+    mov x27, xzr                     // line idx
+wt_line:
+    cmp x27, x26
+    b.hs wt_nextcase
+    mov x13, #48
+    mul x13, x27, x13
+    add x13, x24, x13                // band top y
+    mov x28, xzr                     // found-in flag
+    mov x15, xzr                     // row rel
+wt_row:
+    cmp x15, #48
+    b.hs wt_rowdone
+    add x9, x13, x15
+    mul x9, x9, x20
+    add x9, x9, x19                  // row ptr
+    mov x10, #100
+wt_col:
+    cmp x10, #364
+    b.hs wt_nextrow
+    ldr w11, [x9, x10, lsl #2]
+    cmp w11, w14
+    b.ne wt_colnext
+    cmp x10, #304
+    b.hs wt_overflow
+    mov x28, #1
+wt_colnext:
+    add x10, x10, #1
+    b wt_col
+wt_nextrow:
+    add x15, x15, #1
+    b wt_row
+wt_rowdone:
+    cbnz x28, wt_lineok
+    b wt_empty_fail
+wt_lineok:
+    add x27, x27, #1
+    b wt_line
+wt_nextcase:
+    add w22, w22, #1
+    b wt_case
+wt_pass:
+    adr x0, msg_wt_pass
+    bl uart_puts
+    b wt_pop
+wt_lines_fail:
+    mov w15, #1
+    b wt_failprint
+wt_overflow:
+    mov w15, #2
+    b wt_failprint
+wt_empty_fail:
+    mov w15, #3
+    b wt_failprint
+wt_failprint:
+    adr x0, msg_wt_fail
+    bl uart_puts
+    mov x0, x22
+    bl uart_putdec
+    adr x0, msg_wt_stage             // " stage="
+    bl uart_puts
+    mov x0, x15
+    bl uart_putdec
+    adr x0, msg_ut_len
+    bl uart_puts
+    mov x0, x27
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    b wt_pop
+wt_fail_draw:
+    adr x0, msg_wt_faildraw
+    bl uart_puts
+wt_pop:
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    b exec_done
+
+// truncatetest — text truncation + tab stops probe (#155):
+//   trunc0: fb_draw_truncated(pangram, size=48, max_px=200) must
+//           return a width in (0, 200]
+//   trunc1: width("a\tb") - width("b") must be 8*spacew (one tab
+//           stop; pen 0-jump lands on the first multiple), ±8 px
+//           floor slack
+//   trunc2: width("a\t\tb") - width("a\tb") must also be 8*spacew
+//           (second stop), ±8 px
+// Prints measured widths; FAILs if any relation is violated.
+.type do_truncatetest, @function
+do_truncatetest:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+
+    adrp x19, g_fb_base
+    add x19, x19, :lo12:g_fb_base
+    ldr x19, [x19]
+    cbz x19, tt_fail_draw
+
+    mov x0, #80
+    mov x1, #80
+    mov x2, #640
+    mov x3, #400
+    mov w4, #0xFF00
+    movk w4, #0xFF00, lsl #16
+    bl fb_rect
+
+    // trunc0: fb_draw_truncated(pangram) width within (0, 200]
+    mov x0, #100
+    mov x1, #100
+    adrp x2, wrap_str0
+    add x2, x2, :lo12:wrap_str0
+    mov w3, #0xFFFF
+    movk w3, #0xFFFF, lsl #16        // white
+    mov w4, #48
+    mov w5, #200
+    bl fb_draw_truncated
+    mov x20, x0
+    adr x0, msg_tt_case0
+    bl uart_puts
+    mov x0, x20
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    cbz x20, tt_fail                 // no width drawn
+    cmp x20, #200
+    b.gt tt_fail                     // exceeds max_px
+
+    // tabw_approx = 8 * width(" ") at 48
+    adrp x0, tt_sp_str
+    add x0, x0, :lo12:tt_sp_str
+    mov w1, #48
+    bl fb_text_width_aa
+    lsl x25, x0, #3                  // 8 * spacew (floored spacew)
+
+    // w_b = width("b")
+    adrp x0, tt_b_str
+    add x0, x0, :lo12:tt_b_str
+    mov w1, #48
+    bl fb_text_width_aa
+    mov x26, x0
+
+    // trunc1: w1 = width("a\tb"); |(w1 - w_b) - tabw| <= 8
+    adrp x0, tt_tab_str1
+    add x0, x0, :lo12:tt_tab_str1
+    mov w1, #48
+    bl fb_text_width_aa
+    mov x21, x0
+    adr x0, msg_tt_case1
+    bl uart_puts
+    mov x0, x21
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    sub x23, x21, x26                // w1 - w_b
+    sub x24, x23, x25                // vs tabw
+    cmp x24, #8
+    b.gt tt_fail
+    cmp x24, #-8
+    b.lt tt_fail
+
+    // trunc2: w2 = width("a\t\tb"); |(w2 - w1) - tabw| <= 8
+    adrp x0, tt_tab_str2
+    add x0, x0, :lo12:tt_tab_str2
+    mov w1, #48
+    bl fb_text_width_aa
+    mov x22, x0
+    adr x0, msg_tt_case2
+    bl uart_puts
+    mov x0, x22
+    bl uart_putdec
+    adr x0, msg_crlf
+    bl uart_puts
+    sub x23, x22, x21                // w2 - w1
+    sub x24, x23, x25
+    cmp x24, #8
+    b.gt tt_fail
+    cmp x24, #-8
+    b.lt tt_fail
+
+    adr x0, msg_tt_case3
+    bl uart_puts
+    adr x0, msg_tt_pass
+    bl uart_puts
+    b tt_pop
+
+tt_fail:
+    adr x0, msg_tt_fail
+    bl uart_puts
+    b tt_pop
+
+tt_fail_draw:
+    adr x0, msg_tt_faildraw
+    bl uart_puts
+
+tt_pop:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    b exec_done
 
 // clock_check_alarm() — #49 alarm check, called at every
 // shell_execute entry. Fires "ALARM HH:MM" once when the local
@@ -3408,7 +4270,9 @@ msg_help:
            "  clock [set|tz|alarm]  wall clock: show/set time, tz, alarm (#49)\r\n" \
            "  pwrkey [inject|release]  PMIC power button: status/inject (#46)\r\n" \
            "  aimem [key [value]]  AI memory service: status/query/store (#142)\r\n" \
-           "  usbtest             EP0 selftest vs fake MUSB regs (test builds, #58)\r\n"
+           "  usbtest             EP0 selftest vs fake MUSB regs (test builds, #58)\r\n" \
+           "  ledtest             panic blink channel selftest (test builds, #18)\r\n" \
+           "  captest             capability permission-gate selftest (#142)\r\n"
 cmd_help:     .asciz "help"
 cmd_echo:     .asciz "echo"
 cmd_history:  .asciz "history"
@@ -3440,7 +4304,21 @@ cmd_kpd:      .asciz "kpd"
 cmd_clock:    .asciz "clock"
 cmd_pwrkey:   .asciz "pwrkey"
 cmd_aimem:    .asciz "aimem"
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+cmd_memwipe:  .asciz "memwipe"
+#endif
 cmd_usbtest:  .asciz "usbtest"
+cmd_ledtest:  .asciz "ledtest"
+cmd_captest:  .asciz "captest"
+cmd_fonttest: .asciz "fonttest"
+cmd_utf8test: .asciz "utf8test"
+cmd_wraptest: .asciz "wraptest"
+cmd_truncatetest: .asciz "truncatetest"
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+cmd_memcpytest: .asciz "memcpytest"
+#endif
+captest_id_sys: .asciz "SYS.INFO"
+captest_id_app: .asciz "APP.DEMO"
 str_empty:    .asciz ""
 cmd_touch:    .asciz "touch"
 cmd_harness:  .asciz "harness"
@@ -3511,6 +4389,140 @@ msg_reboot_fb:
 msg_reboot_fb_ret:
     .asciz "reboot: fallback returned (no reset)\r\n"
 msg_usbtest_pass: .asciz "usbtest: PASS\r\n"
+msg_ledtest_pass: .asciz "ledtest: PASS\r\n"
+msg_ledtest_fail: .asciz "ledtest: FAIL\r\n"
+msg_ledtest_skip: .asciz "ledtest: needs LED_HAL_TEST build\r\n"
+msg_captest_pass: .asciz "captest: PASS\r\n"
+msg_captest_fail: .asciz "captest: FAIL\r\n"
+msg_fonttest_pass: .asciz "fonttest: PASS\r\n"
+msg_fonttest_fail: .asciz "fonttest: FAIL\r\n"
+msg_ft_cp:    .asciz "fonttest cp="
+msg_ft_bad:   .asciz " bad="
+msg_ft_kern:  .asciz "kern AV@48="
+msg_ut_pass:  .asciz "utf8test: PASS\r\n"
+msg_ut_fail:  .asciz "utf8test: FAIL case="
+msg_ut_faildraw: .asciz "utf8test: FAIL draw\r\n"
+msg_ut_len:   .asciz " cp="
+msg_wt_case:  .asciz "wrap"
+msg_wt_pass:  .asciz "wraptest: PASS\r\n"
+msg_wt_fail:  .asciz "wraptest: FAIL case="
+msg_wt_faildraw: .asciz "wraptest: FAIL draw\r\n"
+msg_wt_lines: .asciz " lines="
+msg_wt_stage: .asciz " stage="
+msg_tt_case0: .asciz "trunc0 w="
+msg_tt_case1: .asciz "trunc1 tabw1 w="
+msg_tt_case2: .asciz "trunc2 tabw2 w="
+msg_tt_case3: .asciz "trunc3 fits\r\n"
+msg_tt_pass:  .asciz "truncatetest: PASS\r\n"
+msg_tt_fail:  .asciz "truncatetest: FAIL\r\n"
+msg_tt_faildraw: .asciz "truncatetest: FAIL draw\r\n"
+tt_sp_str:    .asciz " "
+tt_b_str:     .asciz "b"
+tt_tab_str1:  .byte 0x61, 0x09, 0x62, 0
+tt_tab_str2:  .byte 0x61, 0x09, 0x09, 0x62, 0
+wrap_str0:    .asciz "the quick brown fox jumps over the lazy dog"
+wrap_str1:    .asciz "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+wrap_str2:    .byte 0x6F, 0x6E, 0x65, 0x20, 0x74, 0x77, 0x6F, 0x0A
+    .byte 0x74, 0x68, 0x72, 0x65, 0x65, 0x20, 0x66, 0x6F
+    .byte 0x75, 0x72, 0x20, 0x66, 0x69, 0x76, 0x65, 0x20
+    .byte 0x73, 0x69, 0x78, 0
+.balign 8
+wraptest_table:                      // {ptr, y, exp_lines, pad} (#152)
+    .quad wrap_str0
+    .word 100, 5, 0
+    .quad wrap_str1
+    .word 400, 5, 0
+    .quad wrap_str2
+    .word 700, 3, 0
+msg_mz:       .asciz "measure"
+msg_mz_eq:    .asciz "="
+msg_mz_lh1:   .asciz "lineh aa48="
+msg_mz_lh2:   .asciz "lineh classic3="
+msg_mz_cw:    .asciz "width classic3 Hello="
+measure_str0: .asciz "Hello"
+measure_str1: .asciz "AVATo"
+measure_str2: .byte 0xC3, 0xA9, 0x63, 0x6F, 0x6C, 0x65, 0
+measure_str3: .asciz "mwifi"
+measure_str4: .asciz "0123456789"
+measure_str5: .byte 0
+.balign 8
+measure_table:
+    .quad measure_str0
+    .quad measure_str1
+    .quad measure_str2
+    .quad measure_str3
+    .quad measure_str4
+    .quad measure_str5
+msg_ut_adv:   .asciz " adv="
+utf8_str_a:    .byte 0x41, 0
+utf8_str_e9:   .byte 0xC3, 0xA9, 0
+utf8_str_e8:   .byte 0xC3, 0xA8, 0
+utf8_str_euro: .byte 0xE2, 0x82, 0xAC, 0
+utf8_str_emoji:.byte 0xF0, 0x9F, 0x98, 0x80, 0
+utf8_str_stray:.byte 0x80, 0
+utf8_str_trunc:.byte 0xC3, 0
+utf8_str_over: .byte 0xC0, 0xAF, 0
+.balign 8
+utf8test_table:                      // {ptr, exp_cp, exp_adv} x8 (#154)
+    .quad utf8_str_a
+    .word 65, 1
+    .quad utf8_str_e9
+    .word 233, 2
+    .quad utf8_str_e8
+    .word 232, 2
+    .quad utf8_str_euro
+    .word 32, 3
+    .quad utf8_str_emoji
+    .word 32, 4
+    .quad utf8_str_stray
+    .word 32, 1
+    .quad utf8_str_trunc
+    .word 32, 1
+    .quad utf8_str_over
+    .word 32, 1
+msg_ft_px:    .asciz " px="
+msg_ft_glyph: .asciz " glyph="
+msg_ft_advm:  .asciz " advm="
+msg_ft_w:     .asciz " w="
+msg_ft_h:     .asciz " h="
+msg_ft_b:     .asciz " b="
+msg_ft_top:   .asciz " top="
+msg_ft_crc:   .asciz " crc="
+msg_ft_fail_lk: .asciz "fonttest: FAIL_LOOKUP\r\n"
+msg_ft_fail_rd: .asciz "fonttest: FAIL_RENDER\r\n"
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+msg_mt_pass:  .asciz "memcpytest: PASS\r\n"
+msg_mt_fail:  .asciz "memcpytest: FAIL stage="
+msg_mt_len:   .asciz " len="
+msg_mt_soff:  .asciz " soff="
+msg_mt_doff:  .asciz " doff="
+.balign 4
+memcpytest_cases:                    // (len, soff, doff) x24 (#158)
+    .word 0, 0, 0
+    .word 1, 0, 0
+    .word 1, 1, 3
+    .word 2, 0, 1
+    .word 3, 3, 0
+    .word 4, 0, 4
+    .word 7, 5, 2
+    .word 8, 0, 0
+    .word 15, 1, 1
+    .word 16, 0, 0
+    .word 17, 2, 6
+    .word 31, 0, 3
+    .word 32, 4, 4
+    .word 33, 7, 1
+    .word 63, 0, 0
+    .word 64, 1, 5
+    .word 65, 3, 3
+    .word 100, 0, 7
+    .word 255, 5, 0
+    .word 256, 0, 0
+    .word 511, 2, 2
+    .word 512, 0, 1
+    .word 1000, 7, 0
+    .word 1024, 0, 0
+#endif
 msg_usbtest_fail: .asciz "usbtest: FAIL\r\n"
 msg_usbtest_skip: .asciz "usbtest: needs USB_EP0_TEST build\r\n"
 msg_poweroff:
@@ -3545,6 +4557,9 @@ msg_aimem_notfound: .asciz "aimem: not found\r\n"
 msg_aimem_stored: .asciz "aimem: stored\r\n"
 msg_aimem_full:   .asciz "aimem: table full\r\n"
 msg_aimem_err:    .asciz "aimem: error\r\n"
+#if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
+msg_memwipe_ok:   .asciz "memwipe: ok\r\n"
+#endif
 msg_ui:
     .asciz "ui: fb=0x"
 msg_cap_unk:  .asciz "cap: unknown id\r\n"
