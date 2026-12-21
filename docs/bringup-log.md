@@ -1519,3 +1519,13 @@ session: live backup.sh run + fastboot boot round-trip (#137).
 - **Action**: Re-applied f2ea5f1 after 58bffe6 revert; 9 files changed, 1083 insertions, 100 deletions
 - **Status**: Code complete and pushed to origin main; device restored to stock; boot loop known but cannot flash per user instruction
 
+
+## 2026-12-21 — #142 Symbol Fixes (build linkage)
+
+- **Missing symbols fixed** (were referenced but never defined in f2ea5f1):
+- **kernel/cap.S**: added g_cap_denied counter (quad 0 in .bss)
+- **user/memsvc.S**: added __memsvc_blob_start label at section start, __memsvc_blob_end at section end
+- **kernel/shell/shell.S**: added msg_aimem_err/stored/full/valpre/notfound/pid strings and arg_pwrkey_inject/release + msg_pwrkey_injected/released/s1/s2/usage strings
+- **Makefile**: kernshell link now passes -DPWRKEY_HAL_TEST
+- **Remaining** (pre-existing, never implemented in f2ea5f1): pmic_pwrkey_inject/release/poll_service/down in hal/pwm_hal.S
+
