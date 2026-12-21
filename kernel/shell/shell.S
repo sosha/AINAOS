@@ -2234,6 +2234,19 @@ do_screen:
     mov x0, x19
     bl skip_ws
     mov x20, x0
+    // Strip trailing CR/LF so str_eq matches exact words (UART line endings).
+    mov x0, x20
+   1:
+    ldrb w9, [x0]
+    cbz w9, 2f
+    cmp w9, #0x0D
+    beq 2f
+    cmp w9, #0x0A
+    beq 2f
+    add x0, x0, #1
+    b 1b
+2:
+    mov x20, x0
     adr x1, arg_home
     bl str_eq
     mov w21, #6                      // Phase 3: home = Lumen HOME (diagnostics = 0)
@@ -2287,11 +2300,11 @@ do_screen:
     adr x1, arg_settings
     bl str_eq
     mov w21, #11
-    cbnz w0, 1f
+    cbz w0, 1f                          // matched: skip diag check, go to exit
     adr x1, arg_diag
     bl str_eq
     mov w21, #0
-    cbz w0, tap_bad
+    cbnz w0, tap_bad                    // diag also no match → bad
 1:
     mov w0, w21
     bl ui_set_screen

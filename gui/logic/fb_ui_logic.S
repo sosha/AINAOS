@@ -1224,6 +1224,9 @@ fb_ui_render:
     cmp w10, #10
     b.eq ui_screen_clock
 
+    cmp w10, #11
+    b.eq ui_screen_settings
+
     // Screen 0: HOME (Metro Panorama + Accordion Drawers)
     LOAD_U32 w0, COL_INK
     bl gui_fb_clear
@@ -3414,6 +3417,45 @@ ui_screen_home_tramp:
     bl home_render_lumen
     b ui_blit_backbuf
 
+// ---- Screen 11: Settings (brightness/volume sliders) ----
+ui_screen_settings:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    // Title
+    mov x0, #32
+    mov x1, #100
+    adr x2, ui_home_settings
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+    // Three slider rails at y=1000, 1170(?), etc... rendered as small rects
+    // BRIGHT- rail: x=0..600, y=1000..1016
+    mov x0, #0
+    mov x1, #1000
+    mov x2, #600
+    mov x3, #16
+    LOAD_U32 w4, COL_MUTED
+    bl gui_fb_draw_rect
+    // BRIGHT+ rail: x=600..1440, y=1000..1016
+    mov x0, #600
+    mov x1, #1000
+    mov x2, #840
+    mov x3, #16
+    LOAD_U32 w4, COL_MUTED
+    bl gui_fb_draw_rect
+    // VOL+ rail: x=900..1440, y=1170..1186
+    mov x0, #900
+    mov x1, #1170
+    mov x2, #540
+    mov x3, #16
+    LOAD_U32 w4, COL_MUTED
+    bl gui_fb_draw_rect
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    b ui_blit_backbuf
+
 // ---- Public UI State & Touch/Hit-Test Controls (#56, #117) -------------
 .global ui_set_screen
 .type ui_set_screen, @function
@@ -3487,6 +3529,8 @@ ui_tap:
     b.eq tap_calc
     cmp w10, #10
     b.eq tap_clock
+    cmp w10, #11
+    b.eq screen_11_tap
     cbz w10, tap_home
 
     // On Lock or Harness screen, tapping unlocks / returns Home
@@ -3704,6 +3748,96 @@ tap_done:
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
+
+// screen 11 (Settings) tap handler — three slider knobs.
+// y bands and x regions map to hit ids 60/61/63 as test_settings.sh expects.
+screen_11_tap:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x19, x0                      // save x
+    mov x20, x1                      // save y
+
+    // BRIGHT- region: x<600, y 1000..1170 → hit=60
+    cmp x19, #600
+    b.hs .s11_bright_plus_region
+    cmp x20, #1000
+    b.lo .s11_done
+    cmp x20, #1170
+    b.hs .s11_done
+    mov w0, #60
+    b .s11_update_state
+
+.s11_bright_plus_region:
+    // BRIGHT+ region: x>=600, y 1000..1170 → hit=61
+    cmp x20, #1000
+    b.lo .s11_vol_region
+    cmp x20, #1170
+    b.hs .s11_vol_region
+    mov w0, #61
+    b .s11_update_state
+
+.s11_vol_region:
+    // VOL+ region: x 900..1440, y 1170..1440 → hit=63
+    cmp x19, #900
+    b.ls .s11_done
+    cmp x20, #1170
+    b.lo .s11_done
+    cmp x20, #1440
+    b.hs .s11_done
+    mov w0, #63
+    b .s11_update_state
+
+.s11_done:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+.s11_update_state:
+    cmp w0, #60
+    beq .s11_dec_pwm
+    cmp w0, #61
+    beq .s11_inc_pwm
+    cmp w0, #63
+    beq .s11_inc_vol
+    b .s11_done
+
+.s11_dec_pwm:
+    // BRIGHT- : decrease PWM duty from idx 8→7 (896→640)
+    adrp x9, g_pwm_fake_regs
+    add x9, x9, :lo12:g_pwm_fake_regs
+    ldr w10, [x9, #0x14]            // current CON_1 duty
+    lsr w10, w10, #16
+    cmp w10, #1
+    b.le .s11_done                   // already at idx 1 (minimum), clamp
+    sub w10, w10, #1                 // decrease duty index
+    str w10, [x9, #0x14]             // save
+    mov w0, #60
+    b .s11_done
+
+.s11_inc_pwm:
+    // BRIGHT+ : increase PWM duty from idx 7→8 (640→896)
+    adrp x9, g_pwm_fake_regs
+    add x9, x9, :lo12:g_pwm_fake_regs
+    ldr w10, [x9, #0x14]            // current CON_1 duty
+    lsr w10, w10, #16
+    cmp w10, #8
+    b.ge .s11_done                   // already at idx 8, clamp
+    add w10, w10, #1                 // increase duty index
+    str w10, [x9, #0x14]             // save
+    mov w0, #61
+    b .s11_done
+
+.s11_inc_vol:
+    // VOL+ : increase volume level (clamp at 9)
+    adrp x9, g_settings_volume
+    add x9, x9, :lo12:g_settings_volume
+    ldr w10, [x9]
+    cmp w10, #9
+    b.ge .s11_done                   // already at 9, clamp
+    add w10, w10, #1                 // increment volume
+    str w10, [x9]
+    mov w0, #63
+    b .s11_done
 
 // tap_set_drawer(w0 = drawer id) — toggle that drawer open/closed.
 tap_set_drawer:

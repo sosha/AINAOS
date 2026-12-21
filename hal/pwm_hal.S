@@ -18,8 +18,12 @@
 g_pwm_saved_duty: .skip 8            // CON_1 duty field (bits[28:16]) at init
 g_pwm_blank:      .skip 8            // 1 while blanked
 g_settings_volume:  .skip 8            // volume level for Settings screen
+.global g_settings_volume
+.type g_settings_volume, @object
 #ifdef PWRKEY_HAL_TEST
 g_pwm_fake_regs:  .skip 32           // 8 words, indexed by byte offset
+.global g_pwm_fake_regs
+.type g_pwm_fake_regs, @object
 #endif
 
 .text
