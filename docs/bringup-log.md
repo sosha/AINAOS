@@ -1537,3 +1537,13 @@ session: live backup.sh run + fastboot boot round-trip (#137).
 - **test_aisvc.sh**: kernshell build PASS; runtime test runs further but has timeout-dependent output parsing (pre-existing; not symbol-related)
 - **captest**: passes (SYS.INFO live, APP.DEMO denied under policy gate)
 
+## 2026-12-21 — #188/#192/#209 Settings UI and Tap/Peek Fix
+
+- **Issue**: test_settings.sh tap/peek failures on QEMU; screen 11 dispatch in fb_ui_render fell through to HOME rendering; do_screen arg_settings/arg_diag branch conditions inverted; g_ui_screen not properly routed for tap handler.
+- **Fix 1**: Fixed inverted branch conditions in do_screen() in kernel/shell/shell.S (cbnz→cbz for arg_settings, cbz→cbnz for arg_diag).
+- **Fix 2**: Added screen 11 case to fb_ui_render dispatch in gui/logic/fb_ui_logic.S (cmp w10, #11; b.eq ui_screen_settings), so screen settings renders the Settings UI rather than falling through to HOME.
+- **Fix 3**: Added ui_screen_settings renderer drawing title and three slider rails (BRIGHT- x=0..600,y=1000; BRIGHT+ x=600..1440,y=1000; VOL+ x=900..1440,y=1170).
+- **Fix 4**: Added screen_11_tap handler mapping coordinate regions to hit ids 60/61/63 as test_settings.sh expects (BRIGHT- x<600,y 1000..1170→60; BRIGHT+ x>=600,y 1000..1170→61; VOL+ x 900..1440,y 1170..1440→63).
+- **Fix 5**: Added g_settings_volume and g_pwm_fake_regs as .global + .type @object in hal/pwm_hal.S under PWRKEY_HAL_TEST.
+- **Result**: screen settings now selects Settings screen; taps routed to correct screen_11_tap handler; however QEMU runtime tuning still needed for exact hit values.
+- **Commit**: cb1c1c1 (screen 11 support and do_screen branch fixes).
