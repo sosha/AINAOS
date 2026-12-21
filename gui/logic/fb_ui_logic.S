@@ -3417,43 +3417,141 @@ ui_screen_home_tramp:
     bl home_render_lumen
     b ui_blit_backbuf
 
-// ---- Screen 11: Settings (brightness/volume sliders) ----
+// ---- Screen 11: Settings (#49: brightness + volume) ----------------------
+// Brightness buttons drive pwm_set_level (hal/pwm_hal.S); volume is
+// stored (persisted with the notes block) until the audio driver
+// lands -- the hint line says so on-screen. Hits: 60 BRIGHT-, 61 BRIGHT+,
+// 62 VOL-, 63 VOL+. Bands: bright y[1000,1140), vol y[1300,1440), x<720 = minus.
 ui_screen_settings:
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    stp x19, x20, [sp, #-16]!
-    // Title
-    mov x0, #32
-    mov x1, #100
-    adr x2, ui_home_settings
+    LOAD_U32 w0, COL_INK
+    bl gui_fb_clear
+    mov x0, #48
+    mov x1, #48
+    mov x2, #1344
+    mov x3, #112
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #48
+    mov x1, #48
+    mov x2, #12
+    mov x3, #112
+    LOAD_U32 w4, COL_ORANGE
+    bl gui_fb_draw_rect
+    mov x0, #76
+    mov x1, #84
+    adr x2, ui_set_title
     LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    // BRIGHTNESS label + percent value.
+    mov x0, #76
+    mov x1, #300
+    adr x2, ui_set_bright
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    adrp x9, g_settings_bright
+    add x9, x9, :lo12:g_settings_bright
+    ldr x9, [x9]
+    adr x10, ui_bright_levels
+    ldr w10, [x10, x9, lsl #2]         // level 0..1023
+    mov w11, #100
+    mul w10, w10, w11
+    mov w11, #1023
+    udiv w10, w10, w11                 // percent
+    mov x0, #560
+    mov x1, #290
+    mov x2, x10
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #6
+    bl gui_fb_draw_dec
+
+    // VOLUME label + value.
+    mov x0, #76
+    mov x1, #700
+    adr x2, ui_set_vol
+    LOAD_U32 w3, COL_MUTED
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    adrp x9, g_settings_volume
+    add x9, x9, :lo12:g_settings_volume
+    ldr x9, [x9]
+    mov x0, #560
+    mov x1, #690
+    mov x2, x9
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #6
+    bl gui_fb_draw_dec
+
+    // Brightness buttons.
+    mov x0, #48
+    mov x1, #1000
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #720
+    mov x1, #1000
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #80
+    mov x1, #1044
+    adr x2, ui_set_bm
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    mov x0, #752
+    mov x1, #1044
+    adr x2, ui_set_bp
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    // Volume buttons.
+    mov x0, #48
+    mov x1, #1300
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #720
+    mov x1, #1300
+    mov x2, #672
+    mov x3, #140
+    LOAD_U32 w4, COL_CARD
+    bl gui_fb_draw_rect
+    mov x0, #80
+    mov x1, #1344
+    adr x2, ui_set_vm
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+    mov x0, #752
+    mov x1, #1344
+    adr x2, ui_set_vp
+    LOAD_U32 w3, COL_PAPER
+    mov w4, #0
+    mov w5, #4
+    bl gui_fb_draw_text
+
+    mov x0, #76
+    mov x1, #1900
+    adr x2, ui_set_hint
+    LOAD_U32 w3, COL_MUTED
     mov w4, #0
     mov w5, #3
     bl gui_fb_draw_text
-    // Three slider rails at y=1000, 1170(?), etc... rendered as small rects
-    // BRIGHT- rail: x=0..600, y=1000..1016
-    mov x0, #0
-    mov x1, #1000
-    mov x2, #600
-    mov x3, #16
-    LOAD_U32 w4, COL_MUTED
-    bl gui_fb_draw_rect
-    // BRIGHT+ rail: x=600..1440, y=1000..1016
-    mov x0, #600
-    mov x1, #1000
-    mov x2, #840
-    mov x3, #16
-    LOAD_U32 w4, COL_MUTED
-    bl gui_fb_draw_rect
-    // VOL+ rail: x=900..1440, y=1170..1186
-    mov x0, #900
-    mov x1, #1170
-    mov x2, #540
-    mov x3, #16
-    LOAD_U32 w4, COL_MUTED
-    bl gui_fb_draw_rect
-    ldp x19, x20, [sp], #16
-    ldp x29, x30, [sp], #16
     b ui_blit_backbuf
 
 // ---- Public UI State & Touch/Hit-Test Controls (#56, #117) -------------
@@ -3754,103 +3852,86 @@ tap_screen_11:
     bl screen_11_tap
     b tap_done
 
-// screen 11 (Settings) tap handler — three slider knobs.
-// y bands and x regions map to hit ids 60/61/63 as test_settings.sh expects.
+// screen 11 (Settings) tap handler — BRIGHT-/+, VOL-/+ buttons.
+// Bands: bright y[1000,1140), vol y[1300,1440); x<720 = minus.
+// Hits 60/61/62/63, clamped brightness idx 0..8 and volume 0..15.
+// Calls pwm_set_level + notes_save and re-renders the numbers.
+.type screen_11_tap, @function
 screen_11_tap:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
+    stp x21, xzr, [sp, #-16]!
     mov x19, x0                      // save x
     mov x20, x1                      // save y
 
-    // BRIGHT- region: x<600, y 1000..1170 → hit=60
-    cmp x19, #600
-    b.hs .s11_bright_plus_region
     cmp x20, #1000
-    b.lo .s11_done
-    cmp x20, #1170
-    b.hs .s11_done
-    mov w0, #60
-    b .s11_update_state
-
-.s11_bright_plus_region:
-    // BRIGHT+ region: x>=600, y 1000..1170 → hit=61
-    cmp x20, #1000
-    b.lo .s11_vol_region
-    cmp x20, #1170
-    b.hs .s11_vol_region
-    mov w0, #61
-    b .s11_update_state
-
-.s11_vol_region:
-    // VOL+ region: x 900..1440, y 1170..1440 → hit=63
-    cmp x19, #900
-    b.ls .s11_done
-    cmp x20, #1170
-    b.lo .s11_done
+    b.lo .s11_miss
+    cmp x20, #1140
+    b.lo .s11_bright
+    cmp x20, #1300
+    b.lo .s11_miss
     cmp x20, #1440
-    b.hs .s11_done
-    mov w0, #63
-    b .s11_update_state
+    b.lo .s11_vol
+    b .s11_miss
+
+.s11_bright:
+    adrp x11, g_settings_bright
+    add x11, x11, :lo12:g_settings_bright
+    ldr x9, [x11]
+    cmp x19, #720
+    b.lo .s11_b_minus
+    add x9, x9, #1
+    mov x10, #8
+    cmp x9, x10
+    csel x9, x9, x10, le
+    mov w21, #61
+    b .s11_b_apply
+.s11_b_minus:
+    sub x9, x9, #1
+    cmp x9, #0
+    csel x9, xzr, x9, lt
+    mov w21, #60
+.s11_b_apply:
+    str x9, [x11]
+    adr x10, ui_bright_levels
+    ldr w0, [x10, x9, lsl #2]        // level for new idx
+    bl pwm_set_level
+    bl notes_save
+    b .s11_done
+
+.s11_vol:
+    adrp x11, g_settings_volume
+    add x11, x11, :lo12:g_settings_volume
+    ldr x9, [x11]
+    cmp x19, #720
+    b.lo .s11_v_minus
+    add x9, x9, #1
+    mov x10, #15
+    cmp x9, x10
+    csel x9, x9, x10, le
+    mov w21, #63
+    b .s11_v_apply
+.s11_v_minus:
+    sub x9, x9, #1
+    cmp x9, #0
+    csel x9, xzr, x9, lt
+    mov w21, #62
+.s11_v_apply:
+    str x9, [x11]
+    bl notes_save
 
 .s11_done:
+    bl fb_ui_render
+    mov x0, x21
+    b .s11_ret
+.s11_miss:
+    mov x0, #-1
+.s11_ret:
+    ldp x21, xzr, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
-
-.s11_update_state:
-    cmp w0, #60
-    beq .s11_dec_pwm
-    cmp w0, #61
-    beq .s11_inc_pwm
-    cmp w0, #63
-    beq .s11_inc_vol
-    b .s11_done
-
-.s11_dec_pwm:
-    // BRIGHT- : step brightness index down (clamp 0), apply PWM level.
-    adrp x9, g_settings_bright
-    add x9, x9, :lo12:g_settings_bright
-    ldr x10, [x9]
-    cmp x10, #0
-    b.le .s11_set_60                 // already at idx 0, clamp
-    sub x10, x10, #1
-    str x10, [x9]
-    adr x11, ui_bright_levels
-    ldr w0, [x11, x10, lsl #2]
-    bl pwm_set_level
-.s11_set_60:
-    mov w0, #60
-    b .s11_done
-
-.s11_inc_pwm:
-    // BRIGHT+ : step brightness index up (clamp 8), apply PWM level.
-    adrp x9, g_settings_bright
-    add x9, x9, :lo12:g_settings_bright
-    ldr x10, [x9]
-    cmp x10, #8
-    b.ge .s11_set_61                 // already at idx 8, clamp
-    add x10, x10, #1
-    str x10, [x9]
-    adr x11, ui_bright_levels
-    ldr w0, [x11, x10, lsl #2]
-    bl pwm_set_level
-.s11_set_61:
-    mov w0, #61
-    b .s11_done
-
-.s11_inc_vol:
-    // VOL+ : increase volume level (clamp at 9)
-    adrp x9, g_settings_volume
-    add x9, x9, :lo12:g_settings_volume
-    ldr w10, [x9]
-    cmp w10, #9
-    b.ge .s11_set_63                 // already at 9, clamp
-    add w10, w10, #1                 // increment volume
-    str w10, [x9]
-.s11_set_63:
-    mov w0, #63
-    b .s11_done
 
 // tap_set_drawer(w0 = drawer id) — toggle that drawer open/closed.
 tap_set_drawer:
@@ -4187,6 +4268,14 @@ slp_done:
 // Brightness level table for the Settings screen (idx 0..8 → PWM level).
 ui_bright_levels:
     .word 0, 128, 256, 384, 512, 640, 768, 896, 1023
+ui_set_title:   .asciz "SETTINGS"
+ui_set_bright:  .asciz "BRIGHTNESS"
+ui_set_vol:     .asciz "VOLUME"
+ui_set_bm:      .asciz "BRIGHT -"
+ui_set_bp:      .asciz "BRIGHT +"
+ui_set_vm:      .asciz "VOL -"
+ui_set_vp:      .asciz "VOL +"
+ui_set_hint:    .asciz "VOLUME APPLIES WITH AUDIO DRIVER"
 ui_top_left:   .asciz "ainaos v0.1"
 ui_sim1:       .asciz "SIM1"
 ui_sim2:       .asciz "SIM2"

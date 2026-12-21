@@ -254,6 +254,9 @@ pwm_set_level:
     mov x0, #0x00
     bl pwm_wr
     bl pwm_commit
+    adr x0, msg_pwm_duty             // #192: log applied duty (0..1023)
+    mov x1, x19
+    bl tp_log_hex
     cmp x19, #0
     cset x10, eq
     adrp x9, g_pwm_blank

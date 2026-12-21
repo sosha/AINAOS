@@ -41,6 +41,13 @@ KSHELL_ELF     := $(BUILD)/ainaos.$(PLATFORM).kshell.elf
 KSHELL_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).kshell.nosym.elf
 KSHELL_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).kshell.S
 KSHELL_FLAT    := $(BUILD)/ainaos.$(PLATFORM).kshell.bin
+# QEMU kernshell tests use the fake PMIC/PWM block; the MT6795 hardware
+# image must drive the real DISP_PWM0 registers (pwrself defines this itself).
+ifeq ($(PLATFORM),qemu)
+KSHELL_TEST_FLAGS := -DPWRKEY_HAL_TEST
+else
+KSHELL_TEST_FLAGS :=
+endif
 IRQ_ELF      := $(BUILD)/ainaos.$(PLATFORM).irqself.elf
 IRQ_NOSYM    := $(BUILD)/ainaos.$(PLATFORM).irqself.nosym.elf
 IRQ_SYMTAB   := $(BUILD)/symtab.$(PLATFORM).irqself.S
@@ -290,13 +297,13 @@ shellpoll: $(POLL_ELF)
 # build this target explicitly now that the default boot is init+EL0 sh.
 $(KSHELL_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(KSHELL_SYMTAB) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
-	$(CC) $(AARCH64_FLAGS) -DPWRKEY_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(KSHELL_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) $(KSHELL_TEST_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(KSHELL_SYMTAB)
 
 $(KSHELL_SYMTAB): $(KSHELL_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(KSHELL_NOSYM) --out $@
 
 $(KSHELL_ELF): $(PAYLOAD_SRCS) $(LDS) $(KSHELL_SYMTAB) $(APPDEMO_AINA)
-	$(CC) $(AARCH64_FLAGS) -DPWRKEY_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(KSHELL_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) $(KSHELL_TEST_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(KSHELL_SYMTAB)
 
 kernshell: $(KSHELL_ELF)
 
