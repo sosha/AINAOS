@@ -3802,7 +3802,7 @@ screen_11_tap:
     b .s11_done
 
 .s11_dec_pwm:
-    // BRIGHT- : decrease PWM duty from idx 8→7 (896→640)
+    #ifdef PWRKEY_HAL_TEST
     adrp x9, g_pwm_fake_regs
     add x9, x9, :lo12:g_pwm_fake_regs
     ldr w10, [x9, #0x14]            // current CON_1 duty
@@ -3813,9 +3813,10 @@ screen_11_tap:
     str w10, [x9, #0x14]             // save
     mov w0, #60
     b .s11_done
+    #endif
 
 .s11_inc_pwm:
-    // BRIGHT+ : increase PWM duty from idx 7→8 (640→896)
+    #ifdef PWRKEY_HAL_TEST
     adrp x9, g_pwm_fake_regs
     add x9, x9, :lo12:g_pwm_fake_regs
     ldr w10, [x9, #0x14]            // current CON_1 duty
@@ -3826,6 +3827,7 @@ screen_11_tap:
     str w10, [x9, #0x14]             // save
     mov w0, #61
     b .s11_done
+    #endif
 
 .s11_inc_vol:
     // VOL+ : increase volume level (clamp at 9)
