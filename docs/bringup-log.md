@@ -1512,3 +1512,10 @@ session: live backup.sh run + fastboot boot round-trip (#137).
 - **Pwrself target** added to Makefile:493-500 builds uild/ainaos.qemu.pwrself.elf with -DPWRKEY_HAL_TEST.
 - **hal/pwm_hal.S**: g_settings_volume + g_pwm_fake_regs symbols verified present; pmic_pwrkey_init() added.
 - **Next**: Tune tap hit values (60/61/63 expected) and verify Settings screen rendering.
+
+## 2026-12-21 — #142 Cap Policy Gate Reapplied
+
+- **Commit**: 9a15382 (Reapply #142 cap: retire stub caps, add caller-class policy gate)
+- **Action**: Re-applied f2ea5f1 after 58bffe6 revert; 9 files changed, 1083 insertions, 100 deletions
+- **Status**: Code complete and pushed to origin main; device restored to stock; boot loop known but cannot flash per user instruction
+
