@@ -1555,4 +1555,11 @@ session: live backup.sh run + fastboot boot round-trip (#137).
 - **Root cause 3 (wrong PWM/volume state)**: screen 11 handlers now use a brightness index (`g_settings_bright`, 0..8) mapped through `ui_bright_levels` (0,128,...,896,1023) and call `pwm_set_level` for CON_1 duty + EN + COMMIT; BRIGHT- clamps at 0, BRIGHT+ clamps at 8, VOL+ clamps at 9 (initial volume 8). `pwm_set_level` clears EN at level 0.
 - **Root cause 4 (`screen diagnostics`)**: `do_screen` was missing `mov x0, x20` before the `arg_diag` `str_eq`, so the comparison used a stale x0.
 - **Verification**: `test_settings.sh` PASS (hits 60/61/63; CON_1 0x038003FF → 0x03FF03FF → 0x000003FF; EN=0; volume=9). `test_touch_home.sh`, `test_gui.sh`, `test_pda.sh`, `test_shell.sh`, `test_clock.sh`, `test_lumen_home.sh` PASS. `make check` gates OK.
-- **Note**: `test_fb.sh` has pre-existing pixel-layout failures on the base commit (not caused by these changes); `test_aisvc.sh` grep patterns were corrected in commit 942b1f0 but its QEMU timing still needs tuning.
+- **Note**: `test_fb.sh` has pre-existing pixel-layout failures on the base commit (not caused by these changes).
+
+## 2026-12-21 — #209/#142 AI service crash respawn PASS
+
+- **Root cause**: `el0_fault` (kernel/el0.S) killed a faulting EL0 task and called `task_yield` with IRQs masked (hardware masks DAIF on exception entry). `task_yield` resumes the next EL1 task via `ret` (not `eret`), so the shell resumed with DAIF.I set: UART/timer IRQs never fired and the shell hung at `wfi` after the crash (next `aimem` query timed out).
+- **Fix**: `msr daifclr, #2` in `el0_fault` before `task_exit`/`task_yield`, mirroring what `el0_svc` already does.
+- **Test harness**: `test_aisvc.sh` now waits for the shell prompt (the old wait for a nonexistent boot-time `AISVC: aimem pid=` could never succeed) and counts `blue` lines instead of exact `^blue$` (UART output is CRLF).
+- **Verification**: `test_aisvc.sh` PASS (captest permission gate, retired stubs, denied counter, aimem store/query/miss, AISTART denial, post-crash table survives respawn); `test_fault.sh` and `test_el0.sh` PASS.

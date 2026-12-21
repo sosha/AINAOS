@@ -137,6 +137,12 @@ el0_fault:
     adr x0, msg_el0_killed
     bl uart_puts
 
+    // Let IRQs in before switching away: the hardware masked them on the
+    // exception entry, and task_yield resumes the next EL1 task via `ret`
+    // (not eret), so if we leave DAIF.I set the shell/wakeup task would run
+    // with interrupts masked forever (UART/timer IRQs never fire -> hang).
+    msr daifclr, #2
+
     // Kill the task and schedule away. task_yield saves this (dead) context;
     // the EXITED state guarantees it is never resumed.
     adrp x9, g_current_task

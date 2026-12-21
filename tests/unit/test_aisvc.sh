@@ -74,7 +74,6 @@ send() {
     return 1
 }
 
-wait_for 'aimem pid' 500 && ok "supervisor spawned aimem" || bad "aimem spawn line missing"
 wait_for 'AINAOS> ' 100 || true
 
 send "debug on" || true
@@ -96,10 +95,10 @@ send "aimem AISTART" || true
 # the respawned entry may still be coming up on the first attempt.
 send "aimem CRASH x" || true
 sleep 2
-n0=$(grep -oF '^blue$' "$log" | wc -l)
+n0=$(grep -oF 'blue' "$log" | wc -l | tr -d ' ')
 for i in 1 2 3 4 5; do
     send "aimem color" || true
-    n1=$(grep -oF '^blue$' "$log" | wc -l)
+    n1=$(grep -oF 'blue' "$log" | wc -l | tr -d ' ')
     [ "$n1" -gt "$n0" ] && break || true
     sleep 1
 done
@@ -129,7 +128,7 @@ grep -qF "DENIED" "$log" \
 n=$(grep -oF 'aimem pid' "$log" | wc -l)
 [ "$n" -ge 1 ] \
     && ok "aimem status available (pid lines=$n)" || bad "aimem pid line missing"
-c=$(grep -oF '^blue$' "$log" | wc -l)
+c=$(grep -oF 'blue' "$log" | wc -l | tr -d ' ')
 [ "$c" -ge 2 ] \
     && ok "table survived crash (post-crash query answered)" || bad "post-crash query failed (count=$c)"
 
