@@ -1,4 +1,4 @@
-/ gui/logic/fb_ui_logic.S — Diagnostic console capture & Slab-Metro tile dashboard (#38 / docs/gui-spec.md).
+// gui/logic/fb_ui_logic.S Diagnostic console capture & Slab-Metro tile dashboard (#38 / docs/gui-spec.md).
 // Phase 2: logic only. All framebuffer access goes through the gui_fb_*
 // bridge wrappers (gui/bridge/fb_hw_bridge.S); geometry comes from
 // gui_fb_init (fb_info), never from geometry immediates.

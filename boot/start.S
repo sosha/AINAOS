@@ -1,4 +1,4 @@
-// boot/start.S — AINAOS stage-1 entry point (AArch64, bare metal)
+// boot/start.S - AINAOS stage-1 entry point (AArch64, bare metal)
 // Linked at 0x40080000 by boot/linker.ld.
 
 .section .text.boot
@@ -211,6 +211,9 @@ bl mmu_dump
 // Initialize the buddy/slab physical allocator (#168): identity-mapped
 // 64 MiB arena at 0x5C000000, orders 4 KiB..64 MiB, IRQ-safe lock.
 bl mm_init
+#ifdef BUDDY_SELFTEST
+bl buddy_selftest
+#endif
 #ifdef MM_SELFTEST
 bl mm_selftest
 #endif

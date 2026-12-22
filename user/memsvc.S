@@ -1,4 +1,4 @@
-/ user/memsvc.S — Resident memory & indexing service (#142).
+// user/memsvc.S Resident memory & indexing service (#142).
 //
 // A detached EL0 service (like the LLM daemon, user/llm_daemon.S):
 // the blob in .memsvc.entry runs as its own EL0 task, supervised by

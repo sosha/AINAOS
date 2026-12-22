@@ -1,4 +1,4 @@
-/ kernel/shell/shell.S — AINAOS interactive shell (issue #26).
+// kernel/shell/shell.S AINAOS interactive shell (issue #26).
 //
 // Runs as a kernel task (task 1). Input arrives through the UART RX ring
 // (hal/uart_hal.S, issue #22); when the ring is empty the task parks in wfi
