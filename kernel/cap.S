@@ -1,4 +1,4 @@
-// kernel/cap.S — Uniform Device & OS Capability Registry (#56, #117, #69).
+// kernel/cap.S â€” Uniform Device & OS Capability Registry (#56, #117, #69).
 //
 // Provides a single table-driven capability descriptor registry shared by the
 // background LLM action harness and the interactive Slab-Metro GUI.
@@ -9,27 +9,23 @@
 .equ CAP_PROMPT_OFF,  24
 .equ CAP_HANDLER_OFF, 32
 .equ CAP_CALLS_OFF,   40
-.equ CAP_SIZE,        48
-.equ CAP_COUNT,       7
+    .equ CAP_SIZE,        56
+    .equ CAP_COUNT,       2
+    .equ CAP_POLICY_OFF,  48
+    .equ CAP_POLICY_ALLOW_ALL,   0   // any caller class may invoke
+    .equ CAP_POLICY_NO_DAEMON,   1   // deny class 1 (LLM-decided actions)
+    .equ CAP_POLICY_SHELL_ONLY, 2   // allow class 0 (shell user) only
 
 .section .data
 .balign 8
 .global g_cap_table
-g_cap_table:
-    // Entry 0: SYS.INFO
-    .quad cap_id_sys,   cap_nm_sys,   cap_st_live, cap_pr_sys,   cap_fn_sys,   0
-    // Entry 1: CAM.OPEN
-    .quad cap_id_cam,   cap_nm_cam,   cap_st_stub, cap_pr_cam,   cap_fn_stub,  0
-    // Entry 2: NET.STAT
-    .quad cap_id_net,   cap_nm_net,   cap_st_stub, cap_pr_net,   cap_fn_stub,  0
-    // Entry 3: TEL.IDLE
-    .quad cap_id_tel,   cap_nm_tel,   cap_st_stub, cap_pr_tel,   cap_fn_stub,  0
-    // Entry 4: SEC.SCAN
-    .quad cap_id_sec,   cap_nm_sec,   cap_st_stub, cap_pr_sec,   cap_fn_stub,  0
-    // Entry 5: AUDIO.BEEP
-    .quad cap_id_aud,   cap_nm_aud,   cap_st_stub, cap_pr_aud,   cap_fn_stub,  0
-    // Entry 6: APP.DEMO (#56 windowed EL0 demo app, kernel/win.S)
-    .quad cap_id_app,   cap_nm_app,   cap_st_live, cap_pr_app,   cap_fn_app,   0
+    // Entry 0: SYS.INFO -- telemetry read; all caller classes allowed.
+    .quad cap_id_sys,   cap_nm_sys,   cap_st_live, cap_pr_sys,   cap_fn_sys,   0, CAP_POLICY_ALLOW_ALL
+    // Entry 1: APP.DEMO -- user-launched windowed app (#56, kernel/win.S).
+    // NO_DAEMON: the LLM action path must not launch apps autonomously;
+    // shell (0) and GUI tile tap (2) still launch. (#142 permission gate;
+    // state gate at cap_invoke ensures LIVE only.)
+    .quad cap_id_app,   cap_nm_app,   cap_st_live, cap_pr_app,   cap_fn_app,   0, CAP_POLICY_NO_DAEMON
 
 .section .bss
 .balign 8
@@ -175,73 +171,9 @@ cap_fn_app:
 
 // cap_fn_app(x0 = cap_entry_ptr) -> launch the windowed EL0 demo app
 // (kernel/win.S); result string in g_cap_last_msg.
-cap_fn_app:
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    stp x19, x20, [sp, #-16]!
-    stp x21, xzr, [sp, #-16]!
-    bl win_launch
-    mov x20, x0                      // pid (>0) or -errno
-    adrp x21, g_cap_last_msg
-    add x21, x21, :lo12:g_cap_last_msg
-    mov x0, x21
-    cmp x20, #0
-    b.gt 1f
-    adr x1, msg_cap_app_err
-    bl cap_append
-    mov x21, x0
-    neg x1, x20
-    mov x0, x21
-    bl cap_append_dec
-    b 2f
-1:
-    adr x1, msg_cap_app_ok
-    bl cap_append
-    mov x21, x0
-    mov x1, x20
-    mov x0, x21
-    bl cap_append_dec
-2:
-    mov x0, x20                      // propagate win_launch result (pid / -errno)
-    ldp x21, xzr, [sp], #16
-    ldp x19, x20, [sp], #16
-    ldp x29, x30, [sp], #16
-    ret
 
 // cap_fn_app(x0 = cap_entry_ptr) -> launch the windowed EL0 demo app
 // (kernel/win.S); result string in g_cap_last_msg.
-cap_fn_app:
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    stp x19, x20, [sp, #-16]!
-    stp x21, xzr, [sp, #-16]!
-    bl win_launch
-    mov x20, x0                      // pid (>0) or -errno
-    adrp x21, g_cap_last_msg
-    add x21, x21, :lo12:g_cap_last_msg
-    mov x0, x21
-    cmp x20, #0
-    b.gt 1f
-    adr x1, msg_cap_app_err
-    bl cap_append
-    mov x21, x0
-    neg x1, x20
-    mov x0, x21
-    bl cap_append_dec
-    b 2f
-1:
-    adr x1, msg_cap_app_ok
-    bl cap_append
-    mov x21, x0
-    mov x1, x20
-    mov x0, x21
-    bl cap_append_dec
-2:
-    mov x0, x20                      // propagate win_launch result (pid / -errno)
-    ldp x21, xzr, [sp], #16
-    ldp x19, x20, [sp], #16
-    ldp x29, x30, [sp], #16
-    ret
 
 // cap_invoke(x0 = action_id_cstr) -> x0 = 0 on match, -1 if unknown
 .global cap_invoke
@@ -369,7 +301,7 @@ cap_get_last:
     add x0, x0, :lo12:g_cap_last_msg
     ret
 
-// cap_dump() — prints all registered capabilities to UART
+// cap_dump() â€” prints all registered capabilities to UART
 .global cap_dump
 .type cap_dump, @function
 cap_dump:
@@ -438,13 +370,6 @@ cap_id_app:  .asciz "APP.DEMO"
 cap_nm_app:  .asciz "Windowed Demo App"
 cap_pr_app:  .asciz "appdemo"
 
-cap_id_app:  .asciz "APP.DEMO"
-cap_nm_app:  .asciz "Windowed Demo App"
-cap_pr_app:  .asciz "appdemo"
-
-cap_id_app:  .asciz "APP.DEMO"
-cap_nm_app:  .asciz "Windowed Demo App"
-cap_pr_app:  .asciz "appdemo"
 
 cap_st_live: .asciz "LIVE"
 

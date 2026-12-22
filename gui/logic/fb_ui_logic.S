@@ -1,4 +1,4 @@
-// gui/logic/fb_ui_logic.S — Diagnostic console capture & Slab-Metro tile dashboard (#38 / docs/gui-spec.md).
+// gui/logic/fb_ui_logic.S â€” Diagnostic console capture & Slab-Metro tile dashboard (#38 / docs/gui-spec.md).
 // Phase 2: logic only. All framebuffer access goes through the gui_fb_*
 // bridge wrappers (gui/bridge/fb_hw_bridge.S); geometry comes from
 // gui_fb_init (fb_info), never from geometry immediates.
@@ -126,7 +126,7 @@ g_ui_fb_stride:
 .section .text
 .align 4
 
-// con_advance_row — helper macro/internal for fb_console_putc (clobbers x9-x15)
+// con_advance_row â€” helper macro/internal for fb_console_putc (clobbers x9-x15)
 .type con_newline, @function
 con_newline:
     adrp x9, g_con_cur_row
@@ -180,7 +180,7 @@ con_newline:
     str w12, [x11]
     ret
 
-// fb_console_putc(w0 = ch) — capture character into diagnostic console ring.
+// fb_console_putc(w0 = ch) â€” capture character into diagnostic console ring.
 // Handles \r, \n, \b, \t, ANSI \033[K (clear to EOL) and \033[3Xm SGR colors (#42).
 // Strict leaf contract: preserves x1-x8 and x19-x30; clobbers only x0, x9-x15.
 .global fb_console_putc
@@ -377,7 +377,7 @@ con_plain:
     str w10, [x9]
     ret
 
-// ui_kv_hex(x0 = x, x1 = y, x2 = label, x3 = val, w4 = digits) — draw "LABEL" + hex in COL_INK
+// ui_kv_hex(x0 = x, x1 = y, x2 = label, x3 = val, w4 = digits) â€” draw "LABEL" + hex in COL_INK
 .type ui_kv_hex, @function
 ui_kv_hex:
     stp x29, x30, [sp, #-16]!
@@ -466,7 +466,7 @@ ui_kv_dec_p:
     ldp x29, x30, [sp], #16
     ret
 
-// ui_kv_dec(x0 = x, x1 = y, x2 = label, x3 = val) — draw "LABEL" + dec in COL_INK
+// ui_kv_dec(x0 = x, x1 = y, x2 = label, x3 = val) â€” draw "LABEL" + dec in COL_INK
 .type ui_kv_dec, @function
 ui_kv_dec:
     stp x29, x30, [sp, #-16]!
@@ -494,7 +494,7 @@ ui_kv_dec:
     ret
 
 // ui_tile_icon(x0=x, x1=y, x2=w, x3=h, w4=fill, w5=icon_id,
-//              w6=icon_col, x7=label) — WP7 tile: fill, centred icon, label.
+//              w6=icon_col, x7=label) â€” WP7 tile: fill, centred icon, label.
 ui_tile_icon:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
@@ -545,7 +545,7 @@ ui_tile_icon:
     ret
 
 // ui_tile_app(x0=x, x1=y, x2=w, x3=h, w4=fill, w5=icon_id (-1 = none),
-//             w6=icon_col, x7=label, w8=label_col) — HOME/START tile (#138).
+//             w6=icon_col, x7=label, w8=label_col) â€” HOME/START tile (#138).
 // Sibling of ui_tile_icon (Diagnostics uses that one unchanged): flat fill,
 // optional centred 4x icon, hairline border on non-blue fills, and a
 // lower-left label in the caller's colour (white cards take ink labels,
@@ -708,7 +708,7 @@ icon_snap:
     .zero (28 * 28 * 4)
 .section .text
 
-// gui_fb_draw_icon(x0=x, x1=y, x2=icon_id, w3=col) — 2px monochrome geometric icons
+// gui_fb_draw_icon(x0=x, x1=y, x2=icon_id, w3=col) â€” 2px monochrome geometric icons
 // Preserves x19-x30.
 .global gui_fb_draw_icon
 .type gui_fb_draw_icon, @function
@@ -1150,7 +1150,7 @@ icon_done:
     ldp x29, x30, [sp], #16
     ret
 
-// fb_ui_render() — Render Slab-Metro diagnostic dashboard (double-buffered) and flush.
+// fb_ui_render() â€” Render Slab-Metro diagnostic dashboard (double-buffered) and flush.
 .global fb_ui_render
 .type fb_ui_render, @function
 fb_ui_render:
@@ -3352,7 +3352,7 @@ files_invalid:
     bl gui_fb_draw_text
     b ui_blit_backbuf
 
-// ---- Screen 5: START — clean-blue Metro HOME (#138, under #125) --------
+// ---- Screen 5: START â€” clean-blue Metro HOME (#138, under #125) --------
 // Additive sibling of screen 0: cool-white canvas, blue live tiles (AINA +
 // Phone/Messages/People), white app cards, hairline status rule. No debug
 // content (no console, counters, build string). The screen-0 Diagnostics
@@ -3439,7 +3439,7 @@ hs_batt_done:
 
     // AINA live tile (cols 0-3, rows 0-1): blue anchor tile. Secondary
     // line is the live assistant action when the LLM SHM is up, else the
-    // static invitation — never mailbox addresses or tok/s.
+    // static invitation â€” never mailbox addresses or tok/s.
     mov x0, #10
     mov x1, #100
     mov x2, #944
@@ -3655,142 +3655,6 @@ ui_screen_home_tramp:
     bl home_render_lumen
     b ui_blit_backbuf
 
-// ---- Screen 11: Settings (#49: brightness + volume) ----------------------
-// Brightness buttons drive pwm_set_level (hal/pwm_hal.S); volume is
-// stored (persisted with the notes block) until the audio driver
-// lands -- the hint line says so on-screen. Hits: 60 BRIGHT-, 61 BRIGHT+,
-// 62 VOL-, 63 VOL+. Bands: bright y[1000,1140), vol y[1300,1440), x<720 = minus.
-ui_screen_settings:
-    LOAD_U32 w0, COL_INK
-    bl gui_fb_clear
-    mov x0, #48
-    mov x1, #48
-    mov x2, #1344
-    mov x3, #112
-    LOAD_U32 w4, COL_CARD
-    bl gui_fb_draw_rect
-    mov x0, #48
-    mov x1, #48
-    mov x2, #12
-    mov x3, #112
-    LOAD_U32 w4, COL_ORANGE
-    bl gui_fb_draw_rect
-    mov x0, #76
-    mov x1, #84
-    adr x2, ui_set_title
-    LOAD_U32 w3, COL_PAPER
-    mov w4, #0
-    mov w5, #4
-    bl gui_fb_draw_text
-
-    // BRIGHTNESS label + percent value.
-    mov x0, #76
-    mov x1, #300
-    adr x2, ui_set_bright
-    LOAD_U32 w3, COL_MUTED
-    mov w4, #0
-    mov w5, #4
-    bl gui_fb_draw_text
-    adrp x9, g_settings_bright
-    add x9, x9, :lo12:g_settings_bright
-    ldr x9, [x9]
-    adr x10, ui_bright_levels
-    ldr w10, [x10, x9, lsl #2]         // level 0..1023
-    mov w11, #100
-    mul w10, w10, w11
-    mov w11, #1023
-    udiv w10, w10, w11                 // percent
-    mov x0, #560
-    mov x1, #290
-    mov x2, x10
-    LOAD_U32 w3, COL_PAPER
-    mov w4, #0
-    mov w5, #6
-    bl gui_fb_draw_dec
-
-    // VOLUME label + value.
-    mov x0, #76
-    mov x1, #700
-    adr x2, ui_set_vol
-    LOAD_U32 w3, COL_MUTED
-    mov w4, #0
-    mov w5, #4
-    bl gui_fb_draw_text
-    adrp x9, g_settings_volume
-    add x9, x9, :lo12:g_settings_volume
-    ldr x9, [x9]
-    mov x0, #560
-    mov x1, #690
-    mov x2, x9
-    LOAD_U32 w3, COL_PAPER
-    mov w4, #0
-    mov w5, #6
-    bl gui_fb_draw_dec
-
-    // Brightness buttons.
-    mov x0, #48
-    mov x1, #1000
-    mov x2, #672
-    mov x3, #140
-    LOAD_U32 w4, COL_CARD
-    bl gui_fb_draw_rect
-    mov x0, #720
-    mov x1, #1000
-    mov x2, #672
-    mov x3, #140
-    LOAD_U32 w4, COL_CARD
-    bl gui_fb_draw_rect
-    mov x0, #80
-    mov x1, #1044
-    adr x2, ui_set_bm
-    LOAD_U32 w3, COL_PAPER
-    mov w4, #0
-    mov w5, #4
-    bl gui_fb_draw_text
-    mov x0, #752
-    mov x1, #1044
-    adr x2, ui_set_bp
-    LOAD_U32 w3, COL_PAPER
-    mov w4, #0
-    mov w5, #4
-    bl gui_fb_draw_text
-
-    // Volume buttons.
-    mov x0, #48
-    mov x1, #1300
-    mov x2, #672
-    mov x3, #140
-    LOAD_U32 w4, COL_CARD
-    bl gui_fb_draw_rect
-    mov x0, #720
-    mov x1, #1300
-    mov x2, #672
-    mov x3, #140
-    LOAD_U32 w4, COL_CARD
-    bl gui_fb_draw_rect
-    mov x0, #80
-    mov x1, #1344
-    adr x2, ui_set_vm
-    LOAD_U32 w3, COL_PAPER
-    mov w4, #0
-    mov w5, #4
-    bl gui_fb_draw_text
-    mov x0, #752
-    mov x1, #1344
-    adr x2, ui_set_vp
-    LOAD_U32 w3, COL_PAPER
-    mov w4, #0
-    mov w5, #4
-    bl gui_fb_draw_text
-
-    mov x0, #76
-    mov x1, #1900
-    adr x2, ui_set_hint
-    LOAD_U32 w3, COL_MUTED
-    mov w4, #0
-    mov w5, #3
-    bl gui_fb_draw_text
-    b ui_blit_backbuf
 
 // ---- Public UI State & Touch/Hit-Test Controls (#56, #117) -------------
 .global ui_set_screen
@@ -4090,7 +3954,7 @@ tap_screen_11:
     bl screen_11_tap
     b tap_done
 
-// screen 11 (Settings) tap handler — BRIGHT-/+, VOL-/+ buttons.
+// screen 11 (Settings) tap handler â€” BRIGHT-/+, VOL-/+ buttons.
 // Bands: bright y[1000,1140), vol y[1300,1440); x<720 = minus.
 // Hits 60/61/62/63, clamped brightness idx 0..8 and volume 0..15.
 // Calls pwm_set_level + notes_save and re-renders the numbers.
@@ -4171,7 +4035,7 @@ screen_11_tap:
     ldp x29, x30, [sp], #16
     ret
 
-// tap_set_drawer(w0 = drawer id) — toggle that drawer open/closed.
+// tap_set_drawer(w0 = drawer id) â€” toggle that drawer open/closed.
 tap_set_drawer:
     adrp x9, g_ui_drawer
     add x9, x9, :lo12:g_ui_drawer
@@ -4503,7 +4367,7 @@ slp_done:
     ret
 .section .rodata
 .balign 4
-// Brightness level table for the Settings screen (idx 0..8 → PWM level).
+// Brightness level table for the Settings screen (idx 0..8 â†’ PWM level).
 ui_bright_levels:
     .word 0, 128, 256, 384, 512, 640, 768, 896, 1023
 ui_set_title:   .asciz "SETTINGS"
@@ -4596,16 +4460,6 @@ ui_clock_alarm_lbl: .asciz "ALARM"
 ui_clock_armed: .asciz "ARMED"
 ui_clock_off:   .asciz "OFF"
 ui_clock_hint:  .asciz "SET TIME: SHELL CLOCK SET"
-ui_set_title:   .asciz "SETTINGS"
-ui_set_bright:  .asciz "BRIGHTNESS"
-ui_set_vol:     .asciz "VOLUME"
-ui_set_bm:      .asciz "BRIGHT -"
-ui_set_bp:      .asciz "BRIGHT +"
-ui_set_vm:      .asciz "VOL -"
-ui_set_vp:      .asciz "VOL +"
-ui_set_hint:    .asciz "VOLUME APPLIES WITH AUDIO DRIVER"
-ui_bright_levels:
-    .word 0, 128, 256, 384, 512, 640, 768, 896, 1023
 ui_calc_title:  .asciz "CALCULATOR"
 ui_files_title: .asciz "FILES"
 ui_files_none:  .asciz "GPT: NO VALID PARTITION TABLE"
