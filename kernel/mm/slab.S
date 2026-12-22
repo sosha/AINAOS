@@ -126,6 +126,69 @@ kc_ret:
     ret
 .size kmem_cache_create, . - kmem_cache_create
 
+
+// ---------------------------------------------------------------------------
+// slab_get_stats(x0 = out pointer, 4 x u64):
+//   [0] caches_active   [1] objects_total
+//   [2] objects_used    [3] slab_bytes (buddy memory owned by caches)
+// ---------------------------------------------------------------------------
+.global slab_get_stats
+.type slab_get_stats, @function
+slab_get_stats:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    mov x19, x0                       // out buffer
+    bl mm_lock_acquire
+    adrp x20, g_slab_caches
+    add x20, x20, :lo12:g_slab_caches
+    mov x9, #0                        // slot index
+    mov x21, #0                       // caches active
+    mov x22, #0                       // objects total
+    mov x23, #0                       // objects used
+    mov x24, #0                       // slab bytes
+sgs_loop:
+    cmp x9, #SLAB_MAX_CACHES
+    b.hs sgs_done
+    mov x10, #SLAB_CACHE_SIZE
+    mul x10, x9, x10
+    add x10, x20, x10                 // cache ptr
+    ldr x11, [x10, #0]                // base
+    cbz x11, sgs_next
+    add x21, x21, #1
+    ldr x11, [x10, #40]               // capacity
+    add x22, x22, x11
+    ldr x12, [x10, #24]               // free_head
+    mov x13, #0                       // free count
+sgs_free_walk:
+    cbz x12, sgs_free_done
+    ldr x12, [x12, #8]                // next free chunk
+    add x13, x13, #1
+    b sgs_free_walk
+sgs_free_done:
+    sub x11, x11, x13                 // used = capacity - free
+    add x23, x23, x11
+    ldr x11, [x10, #8]                // slab_size
+    add x24, x24, x11
+sgs_next:
+    add x9, x9, #1
+    b sgs_loop
+sgs_done:
+    str x21, [x19, #0]
+    str x22, [x19, #8]
+    str x23, [x19, #16]
+    str x24, [x19, #24]
+    bl mm_lock_release
+    mov x0, #0
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size slab_get_stats, . - slab_get_stats
+
 // kmem_alloc(x0 = cache) -> x0 = object pointer or 0.
 .global kmem_alloc
 .type kmem_alloc, @function

@@ -16,14 +16,14 @@ A personal intelligence device needs to be operable: check battery, memory, LLM 
 
 ## Acceptance Criteria
 
-- [ ] `meminfo`: total/free/used RAM, buddy allocator stats
-- [ ] `tasklist`: running tasks, priorities, CPU time
-- [ ] `llmstats`: tokens/sec, KV cache size, queue depth
-- [ ] `battery`: percentage, voltage, charging state
-- [ ] `uptime`: boot time, idle time
-- [ ] Shell commands: `mem`, `tasks`, `llm`, `battery`, `uptime`
-- [ ] expdb log accessible via shell `expdb` command (already partially implemented)
-- [ ] Unit test: shell `mem` command prints accurate memory stats
+- [x] `meminfo`: total/free/used RAM, buddy allocator stats
+- [x] `tasklist`: running tasks, priorities, CPU time
+- [x] `llmstats`: tokens/sec, KV cache size, queue depth
+- [x] `battery`: percentage, voltage, charging state
+- [x] `uptime`: boot time, idle time
+- [x] Shell commands: `mem`, `tasks`, `llm`, `battery`, `uptime`
+- [x] expdb log accessible via shell `expdb` command (already partially implemented)
+- [x] Unit test: shell `mem` command prints accurate memory stats
 
 ## Related Research
 

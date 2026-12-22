@@ -997,12 +997,90 @@ shell_execute:
     bl str_eq
     cbnz w0, do_stage2
 
+    adrp x0, shell_cmd
+    add x0, x0, :lo12:shell_cmd
+    adr x1, cmd_proc
+    bl str_eq
+    cbnz w0, do_proc
+
     b do_unknown
 
 do_help:
     adr x0, msg_help
     bl uart_puts
     b exec_done
+
+// `proc [name]`: /proc-style diagnostics front-end (#181).
+do_proc:
+    mov x0, x19
+    bl skip_ws
+    mov x20, x0
+    ldrb w9, [x20]
+    cbz w9, do_proc_list
+
+    mov x0, x20
+    adr x1, proc_meminfo
+    bl str_eq
+    cbnz w0, do_proc_mem
+    mov x0, x20
+    adr x1, proc_mem
+    bl str_eq
+    cbnz w0, do_proc_mem
+    mov x0, x20
+    adr x1, proc_tasklist
+    bl str_eq
+    cbnz w0, do_proc_tasks
+    mov x0, x20
+    adr x1, proc_tasks
+    bl str_eq
+    cbnz w0, do_proc_tasks
+    mov x0, x20
+    adr x1, proc_llmstats
+    bl str_eq
+    cbnz w0, do_proc_llm
+    mov x0, x20
+    adr x1, proc_battery
+    bl str_eq
+    cbnz w0, do_proc_bat
+    mov x0, x20
+    adr x1, proc_uptime
+    bl str_eq
+    cbnz w0, do_proc_uptimes
+    mov x0, x20
+    adr x1, proc_expdb
+    bl str_eq
+    cbnz w0, do_proc_expdb
+
+    adr x0, msg_proc_unknown
+    bl uart_puts
+    mov x0, x20
+    bl uart_puts
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+
+do_proc_list:
+    adr x0, msg_proc_list
+    bl uart_puts
+    b exec_done
+do_proc_mem:
+    bl tele_meminfo
+    b exec_done
+do_proc_tasks:
+    bl task_dump
+    b exec_done
+do_proc_llm:
+    bl tele_llmstats
+    b exec_done
+do_proc_bat:
+    adr x19, proc_empty
+    b bat_show
+do_proc_uptimes:
+    bl tele_uptime
+    b exec_done
+do_proc_expdb:
+    adr x19, proc_empty
+    b do_expdb
 
 do_echo:
     mov x0, x19
@@ -1071,16 +1149,7 @@ d_show:
     b exec_done
 
 do_uptime:
-    adr x0, msg_uptime
-    bl uart_puts
-    bl timer_uptime_ms
-    bl uart_putdec
-    adr x0, msg_ticks
-    bl uart_puts
-    bl timer_tick_count
-    bl uart_putdec
-    adr x0, msg_crlf
-    bl uart_puts
+    bl tele_uptime
     b exec_done
 
 do_tasks:
@@ -1099,18 +1168,7 @@ do_irq:
     b exec_done
 
 do_mem:
-    adr x0, msg_mem
-    bl uart_puts
-    adrp x0, __bss_start
-    add x0, x0, :lo12:__bss_start
-    bl uart_puthex
-    adr x0, msg_mem_bss
-    bl uart_puts
-    adrp x0, __bss_end
-    add x0, x0, :lo12:__bss_end
-    bl uart_puthex
-    adr x0, msg_crlf
-    bl uart_puts
+    bl tele_meminfo
     b exec_done
 
 do_peek:
@@ -1278,6 +1336,30 @@ do_llm:
     cbnz w9, 12f
     adr x0, arg_llm_def
 12:
+    // "llm stats": print LLM daemon telemetry from SHM (#181).
+    ldrb w9, [x0, #0]
+    cmp w9, #'s'
+    b.ne llm_stats_no
+    ldrb w9, [x0, #1]
+    cmp w9, #'t'
+    b.ne llm_stats_no
+    ldrb w9, [x0, #2]
+    cmp w9, #'a'
+    b.ne llm_stats_no
+    ldrb w9, [x0, #3]
+    cmp w9, #'t'
+    b.ne llm_stats_no
+    ldrb w9, [x0, #4]
+    cmp w9, #'s'
+    b.ne llm_stats_no
+    ldrb w9, [x0, #5]
+    cbz w9, llm_stats_go
+    cmp w9, #0x20
+    b.ne llm_stats_no
+llm_stats_go:
+    bl tele_llmstats
+    b exec_done
+llm_stats_no:
 #if defined(PLATFORM_MT6795) || defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
     // "llm load <path>": load weights from AINA-FS into the SHM external
     // window (+1MB); daemon selects them per-request when the header
@@ -4237,16 +4319,18 @@ msg_help:
            "  help              this text\r\n" \
            "  echo <text>       print text\r\n" \
            "  history           previous commands\r\n" \
-           "  uptime            ms since boot and ticks\r\n" \
-           "  tasks             task table (state, stack usage)\r\n" \
+           "  uptime            ms since boot, ticks, idle time\r\n" \
+           "  tasks             task table (state, priority, cpu, stack)\r\n" \
            "  irq               interrupt count\r\n" \
-           "  mem               bss start/end addresses\r\n" \
+           "  mem               memory diagnostics (MemTotal/Free/Used, buddy, slab)\r\n" \
+           "  proc [name]       /proc-style diagnostics: meminfo|tasklist|llmstats|battery|uptime|expdb\r\n" \
            "  peek <hex>        read 64-bit word (guarded)\r\n" \
            "  poke <hex> <hex>  write 64-bit word (guarded)\r\n" \
            "  debug [on|off]    enable/disable peek and poke\r\n" \
            "  ui [hex]          render Slab-Metro dashboard\r\n" \
            "  llm [prompt]      run resident NEON LLM inference\r\n" \
            "  llm bench [n]     benchmark tok/s, n tokens (default 32)\r\n" \
+           "  llm stats         LLM telemetry (tok/s, queue depth, KV cache)\r\n" \
            "  cap [id]          list or invoke capability registry\r\n" \
            "  tap <x> <y>       simulate touch hit-test on UI\r\n" \
            "  screen <mode>     home | start | diagnostics | lock | harness | console | demo\r\n" \
@@ -4329,6 +4413,16 @@ cmd_gpt:      .asciz "gpt"
 cmd_part:     .asciz "part"
 cmd_expdb:    .asciz "expdb"
 cmd_expdbdump: .asciz "expdbdump"
+cmd_proc:     .asciz "proc"
+proc_meminfo: .asciz "meminfo"
+proc_mem:     .asciz "mem"
+proc_tasklist:.asciz "tasklist"
+proc_tasks:   .asciz "tasks"
+proc_llmstats:.asciz "llmstats"
+proc_battery: .asciz "battery"
+proc_uptime:  .asciz "uptime"
+proc_expdb:   .asciz "expdb"
+proc_empty:   .asciz ""
 cmd_stage2:   .asciz "stage2"
 arg_llm_def:  .asciz "status"
 msg_llm_load_ok:    .asciz "llm: loaded "
@@ -4368,6 +4462,8 @@ arg_find:     .asciz "find"
 msg_uptime:   .asciz "uptime: "
 msg_ticks:    .asciz " ms ticks="
 msg_irq:      .asciz "irq: "
+msg_proc_list: .asciz "proc: meminfo tasklist llmstats battery uptime expdb\r\n"
+msg_proc_unknown: .asciz "proc: unknown entry: "
 msg_mem:      .asciz "mem: bss_start=0x"
 msg_mem_bss:  .asciz " bss_end=0x"
 msg_badhex:   .asciz "bad hex\r\n"

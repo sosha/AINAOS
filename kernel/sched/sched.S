@@ -359,6 +359,7 @@ task_create:
     bl sched_alloc_slot
     cmp x0, #0
     b.lt create_fail
+    bl tele_task_reset              // clear per-task telemetry (#181)
     mov x3, x0
     mov x5, x1
     cbnz x20, 1f
@@ -448,6 +449,7 @@ task_create_user:
     bl sched_alloc_slot
     cmp x0, #0
     b.lt create_user_fail
+    bl tele_task_reset              // clear per-task telemetry (#181)
     mov x22, x0
     mov x24, x1
     cbnz x20, user_slot_found
@@ -827,6 +829,18 @@ dump_loop:
     bl task_state_name
     bl uart_puts
 
+    adr x0, msg_prio
+    bl uart_puts
+    mov x0, x20
+    bl tele_task_prio
+    bl uart_putdec
+
+    adr x0, msg_cpu
+    bl uart_puts
+    mov x0, x20
+    bl tele_task_ticks
+    bl uart_putdec
+
     adr x0, msg_sp
     bl uart_puts
 
@@ -939,7 +953,11 @@ sched_init:
 
 .section .rodata
 msg_task_hdr:
-    .asciz "Tasks (id state sp top used):\r\n"
+    .asciz "Tasks (id state prio cpu sp top used):\r\n"
+msg_prio:
+    .asciz " prio="
+msg_cpu:
+    .asciz " cpu="
 msg_task:
     .asciz "task "
 msg_space:

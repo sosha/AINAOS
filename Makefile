@@ -313,7 +313,7 @@ shellpoll: $(POLL_ELF)
 # build this target explicitly now that the default boot is init+EL0 sh.
 $(KSHELL_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
-	$(CC) $(AARCH64_FLAGS) $(KSHELL_TEST_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(KSHELL_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) $(KSHELL_TEST_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(KSHELL_SYMTAB): $(KSHELL_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(KSHELL_NOSYM) --out $@

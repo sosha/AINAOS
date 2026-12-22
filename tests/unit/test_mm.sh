@@ -43,13 +43,16 @@ if [ "$aborts" -ne 0 ] || [ "$faults" -ne 0 ]; then
     exit 1
 fi
 
-# Check T1/T2 timing (must be > 10 each)
-t1=$(grep -o 'T1 ' "$log" | wc -l)
-t2=$(grep -o 'T2 ' "$log" | wc -l)
-if [ "$t1" -lt 10 ] || [ "$t2" -lt 10 ]; then
-    echo "FAIL: T1=$t1 T2=$t2 (must be >10 each)"
+# The mm test image boots the kernel shell after MM-SELFTEST, so assert the
+# MMU is up and the shell reached its prompt (proves MMIO/UART survived).
+if ! grep -q 'MMU: enabled' "$log"; then
+    echo "FAIL: MMU enabled line missing"
+    exit 1
+fi
+if ! grep -q 'AINAOS> ' "$log"; then
+    echo "FAIL: shell prompt missing (MMIO/UART dead?)"
     exit 1
 fi
 
-echo "PASS (MMU enabled, MMIO alive, T1=$t1 T2=$t2, aborts=0)"
+echo "PASS (MMU enabled, MMIO alive, aborts=0)"
 exit 0

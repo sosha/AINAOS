@@ -32,6 +32,7 @@
 .equ SHM_BENCH,      0xF0            // u32 bench request: 0=normal; else generate N continuation
                                     // tokens with no yields/EOS-stop, then auto-clear (#70)
 .equ SHM_GEN_LEN,    0xF4            // u32 continuation tokens generated this request (#68)
+.equ SHM_KV_BYTES,   0xF8            // u32 KV cache footprint in bytes (#181)
 .equ SHM_GEN,        0x100           // char[64] generated continuation bytes, NUL-terminated (#68)
 .equ SHM_EXT_OFF,    0x100000        // +1 MB inside USER_SHM_VA / PA 0x58100000
 
@@ -73,11 +74,24 @@ llm_daemon_entry:
     // Publish READY state in SHM
     str wzr, [x20, #SHM_REQ_CNT]
     str wzr, [x20, #SHM_ACK_SEQ]
+    str wzr, [x20, #SHM_KV_BYTES]
     mov w9, #1
     str w9,  [x20, #SHM_STATUS]
     movz w9, #0x4E41
     movk w9, #0x4149, lsl #16        // "AINA"
     str w9,  [x20, #SHM_MAGIC]
+    // Seed KV cache footprint from the embedded model header (#181) so
+    // telemetry is valid before the first request (refreshed per request
+    // in weights_selected when external weights are active).
+    adrp x9, llm_model_blob
+    add x9, x9, :lo12:llm_model_blob
+    ldr w10, [x9, #0x00]             // DIM
+    ldr w11, [x9, #0x08]             // LAYERS
+    ldr w12, [x9, #0x14]             // MAX_SEQ
+    mul w10, w10, w11
+    mul w10, w10, w12
+    lsl w10, w10, #3                 // * 4 bytes * 2 (K and V)
+    str w10, [x20, #SHM_KV_BYTES]
     dsb ish
 
 daemon_loop:
@@ -142,6 +156,15 @@ use_emb_weights:
     add x22, x22, :lo12:llm_model_blob
     str wzr, [x20, #SHM_SRC]
 weights_selected:
+    // Publish KV cache footprint for telemetry (#181):
+    // LAYERS * MAX_SEQ * DIM floats * 4 bytes * 2 (K and V).
+    ldr w9, [x22, #0x00]             // DIM
+    ldr w10, [x22, #0x08]            // LAYERS
+    ldr w11, [x22, #0x14]            // MAX_SEQ
+    mul w9, w9, w10
+    mul w9, w9, w11
+    lsl w9, w9, #3                   // * 4 bytes * 2
+    str w9, [x20, #SHM_KV_BYTES]
     // Bench request (#70): SHM_BENCH != 0 = generate that many continuation
     // tokens yield-free for a pure-compute tok/s measure. One-shot: clear it
     // now so later normal queries are unaffected. Kept on the stack frame

@@ -39,6 +39,13 @@ mm_free_heads:
     .zero 15 * 8                       // orders 0..14
 mm_order_map:
     .zero MM_PAGE_COUNT                // 16384 bytes, 8-byte multiple
+    .balign 8
+.global g_mm_alloc_count
+g_mm_alloc_count:
+    .zero 8                            // successful buddy_alloc calls
+.global g_mm_free_count
+g_mm_free_count:
+    .zero 8                            // successful buddy_free calls
 
 .section .text
 .align 4
@@ -81,6 +88,10 @@ mm_init:
     adrp x9, mm_lock_word
     add x9, x9, :lo12:mm_lock_word
     str xzr, [x9]
+    adrp x9, g_mm_alloc_count
+    add x9, x9, :lo12:g_mm_alloc_count
+    str xzr, [x9]
+    str xzr, [x9, #8]                  // g_mm_free_count follows immediately
     adrp x9, mm_free_heads
     add x9, x9, :lo12:mm_free_heads
     mov x10, #0
@@ -184,6 +195,11 @@ ba_done_split:
     add x14, x19, #1
     orr w14, w14, #0x80
     strb w14, [x13, x11]               // map[block first page] = (order+1)|0x80
+    adrp x14, g_mm_alloc_count
+    add x14, x14, :lo12:g_mm_alloc_count
+    ldr x15, [x14]
+    add x15, x15, #1
+    str x15, [x14]
     mov x22, x21                       // result
     bl mm_lock_release
     mov x0, x22
@@ -292,6 +308,11 @@ bf_link_done:
     sub x11, x11, x12
     add w14, w20, #1
     strb w14, [x13, x11]               // map[first page] = order+1 (free)
+    adrp x14, g_mm_free_count
+    add x14, x14, :lo12:g_mm_free_count
+    ldr x15, [x14]
+    add x15, x15, #1
+    str x15, [x14]
     bl mm_lock_release
     mov x0, #0
     b bf_ret
@@ -305,6 +326,108 @@ bf_ret:
     ldp x29, x30, [sp], #16
     ret
 .size buddy_free, . - buddy_free
+
+
+// ---------------------------------------------------------------------------
+// buddy_get_stats(x0 = out pointer, 24 x u64):
+//   [0]  total_bytes       [1]  free_bytes       [2]  used_bytes
+//   [3]  free_blocks       [4]  allocated_blocks [5]  largest_free_order
+//   [6]  alloc_count       [7]  free_count
+//   [8..22] free_blocks_by_order[0..14]          [23] reserved (0)
+// Safe to call with IRQs enabled; takes the allocator spinlock.
+// ---------------------------------------------------------------------------
+.global buddy_get_stats
+.type buddy_get_stats, @function
+buddy_get_stats:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    mov x19, x0                        // out buffer
+    bl mm_lock_acquire
+    adrp x20, mm_free_heads
+    add x20, x20, :lo12:mm_free_heads
+    mov x9, #0                         // order = 0
+    mov x21, #0                        // free_blocks total
+    mov x22, #0                        // free_bytes total
+    mov x23, #0                        // largest free order (0 if none)
+    mov x24, #0                        // any free block seen flag
+bgs_order_loop:
+    cmp x9, #15
+    b.hs bgs_order_done
+    ldr x10, [x20, x9, lsl #3]         // head[order]
+    mov x11, #0                        // blocks at this order
+    mov x12, x10
+bgs_walk:
+    cbz x12, bgs_walk_done
+    ldr x12, [x12]                     // next
+    add x11, x11, #1
+    b bgs_walk
+bgs_walk_done:
+    add x10, x9, #8                    // index 8 + order
+    add x10, x19, x10, lsl #3
+    str x11, [x10]                     // free_blocks_by_order[order]
+    add x21, x21, x11
+    cbz x11, bgs_no_largest
+    mov x23, x9
+    mov x24, #1
+bgs_no_largest:
+    // bytes = blocks * (4096 << order) = blocks << (12 + order)
+    add x13, x9, #12
+    lsl x14, x11, x13
+    add x22, x22, x14
+    add x9, x9, #1
+    b bgs_order_loop
+bgs_order_done:
+    // Count allocated blocks by scanning the order map for the 0x80 tag.
+    adrp x10, mm_order_map
+    add x10, x10, :lo12:mm_order_map
+    mov x11, #0                        // index
+    mov x25, #0                        // allocated block count
+bgs_map_loop:
+    cmp x11, #MM_PAGE_COUNT
+    b.hs bgs_map_done
+    ldrb w12, [x10, x11]
+    tst w12, #0x80
+    b.eq bgs_map_next
+    add x25, x25, #1
+bgs_map_next:
+    add x11, x11, #1
+    b bgs_map_loop
+bgs_map_done:
+    // total = 64 MiB; used = total - free
+    movz x26, #0x0400, lsl #16         // 0x4000000 = 64 MiB
+    sub x9, x26, x22                   // used
+    str x26, [x19, #0]
+    str x22, [x19, #8]
+    str x9,  [x19, #16]
+    str x21, [x19, #24]
+    str x25, [x19, #32]
+    cbz x24, bgs_no_free
+    str x23, [x19, #40]
+    b bgs_counts
+bgs_no_free:
+    mov x9, #0
+    str x9, [x19, #40]
+bgs_counts:
+    adrp x10, g_mm_alloc_count
+    add x10, x10, :lo12:g_mm_alloc_count
+    ldr x11, [x10]
+    ldr x12, [x10, #8]
+    str x11, [x19, #48]
+    str x12, [x19, #56]
+    str xzr, [x19, #184]               // [23] reserved
+    bl mm_lock_release
+    mov x0, #0
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size buddy_get_stats, . - buddy_get_stats
 
 // ---------------------------------------------------------------------------
 // buddy_init() — compatibility alias for mm_init().

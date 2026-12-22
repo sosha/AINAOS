@@ -99,6 +99,7 @@ irq_handler:
     // the next compare value drops the line before we signal the GIC.
     bl timer_rearm
     bl timer_tick                    // g_tick_counter++
+    bl tele_tick                     // per-task/idle CPU accounting (#181)
     bl sched_wake                    // SLEEPING -> READY when its tick is due
     b 1f
 2:

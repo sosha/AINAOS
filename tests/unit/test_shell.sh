@@ -115,7 +115,7 @@ check() {
 
 check "AINAOS> "
 check "commands:"
-check "uptime            ms since boot and ticks"
+check "uptime            ms since boot, ticks, idle time"
 check "hello-aina"
 check "unknown command: nosuchcmd"
 
@@ -126,7 +126,7 @@ else
     fail=1
 fi
 
-if grep -qF "Tasks (id state sp top used):" "$log"; then
+if grep -qF "Tasks (id state prio cpu sp top used):" "$log"; then
     echo "  ok: tasks header"
 else
     echo "  MISSING: tasks header"
