@@ -1,4 +1,4 @@
-// kernel/shell/shell.S — AINAOS interactive shell (issue #26).
+/ kernel/shell/shell.S — AINAOS interactive shell (issue #26).
 //
 // Runs as a kernel task (task 1). Input arrives through the UART RX ring
 // (hal/uart_hal.S, issue #22); when the ring is empty the task parks in wfi
@@ -4551,12 +4551,6 @@ msg_pwrkey_usage:
     .asciz "usage: pwrkey [inject|release]\r\n"
 msg_pwrkey_poweroff:
     .asciz "poweroff: long-press (PWRKEY)\r\n"
-msg_aimem_pid:    .asciz "aimem: pid="
-msg_aimem_valpre: .asciz "aimem: "
-msg_aimem_notfound: .asciz "aimem: not found\r\n"
-msg_aimem_stored: .asciz "aimem: stored\r\n"
-msg_aimem_full:   .asciz "aimem: table full\r\n"
-msg_aimem_err:    .asciz "aimem: error\r\n"
 #if defined(FSRAM_SELFTEST) || defined(AFS_SELFTEST)
 msg_memwipe_ok:   .asciz "memwipe: ok\r\n"
 #endif

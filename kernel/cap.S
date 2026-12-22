@@ -1,4 +1,4 @@
-// kernel/cap.S â€” Uniform Device & OS Capability Registry (#56, #117, #69).
+// kernel/cap.S — Uniform Device & OS Capability Registry (#56, #117, #69).
 //
 // Provides a single table-driven capability descriptor registry shared by the
 // background LLM action harness and the interactive Slab-Metro GUI.
@@ -9,19 +9,23 @@
 .equ CAP_PROMPT_OFF,  24
 .equ CAP_HANDLER_OFF, 32
 .equ CAP_CALLS_OFF,   40
-    .equ CAP_SIZE,        56
-    .equ CAP_COUNT,       2
-    .equ CAP_POLICY_OFF,  48
-    .equ CAP_POLICY_ALLOW_ALL,   0   // any caller class may invoke
-    .equ CAP_POLICY_NO_DAEMON,   1   // deny class 1 (LLM-decided actions)
-    .equ CAP_POLICY_SHELL_ONLY, 2   // allow class 0 (shell user) only
+.equ CAP_POLICY_OFF,  48
+.equ CAP_SIZE,        56
+.equ CAP_COUNT,       2
+
+// Per-capability caller policy (#142): cap_invoke x1 = caller class
+// (0=shell keyboard, 1=daemon action path, 2=GUI tap, 3=other).
+.equ CAP_POLICY_ALLOW_ALL,   0   // any caller class may invoke
+.equ CAP_POLICY_NO_DAEMON,   1   // deny class 1 (LLM-decided actions)
+.equ CAP_POLICY_SHELL_ONLY, 2   // allow class 0 (shell user) only
 
 .section .data
 .balign 8
 .global g_cap_table
-    // Entry 0: SYS.INFO -- telemetry read; all caller classes allowed.
+g_cap_table:
+    // Entry 0: SYS.INFO — telemetry read; all caller classes allowed.
     .quad cap_id_sys,   cap_nm_sys,   cap_st_live, cap_pr_sys,   cap_fn_sys,   0, CAP_POLICY_ALLOW_ALL
-    // Entry 1: APP.DEMO -- user-launched windowed app (#56, kernel/win.S).
+    // Entry 1: APP.DEMO — user-launched windowed app (#56, kernel/win.S).
     // NO_DAEMON: the LLM action path must not launch apps autonomously;
     // shell (0) and GUI tile tap (2) still launch. (#142 permission gate;
     // state gate at cap_invoke ensures LIVE only.)
@@ -169,12 +173,6 @@ cap_fn_app:
     ldp x29, x30, [sp], #16
     ret
 
-// cap_fn_app(x0 = cap_entry_ptr) -> launch the windowed EL0 demo app
-// (kernel/win.S); result string in g_cap_last_msg.
-
-// cap_fn_app(x0 = cap_entry_ptr) -> launch the windowed EL0 demo app
-// (kernel/win.S); result string in g_cap_last_msg.
-
 // cap_invoke(x0 = action_id_cstr) -> x0 = 0 on match, -1 if unknown
 .global cap_invoke
 .type cap_invoke, @function
@@ -301,7 +299,7 @@ cap_get_last:
     add x0, x0, :lo12:g_cap_last_msg
     ret
 
-// cap_dump() â€” prints all registered capabilities to UART
+// cap_dump() — prints all registered capabilities to UART
 .global cap_dump
 .type cap_dump, @function
 cap_dump:
@@ -369,7 +367,6 @@ cap_pr_sys:  .asciz "status"
 cap_id_app:  .asciz "APP.DEMO"
 cap_nm_app:  .asciz "Windowed Demo App"
 cap_pr_app:  .asciz "appdemo"
-
 
 cap_st_live: .asciz "LIVE"
 
