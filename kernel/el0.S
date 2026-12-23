@@ -82,14 +82,14 @@
 .align 4
 
 // ------------------------------------------------------------
-// page_table_walk(ttbr0_base=x0, va=x1)
+// el0_page_table_walk(ttbr0_base=x0, va=x1)
 //   -> x0 = pointer to L3 PTE (or 0 if an upper table is missing)
 //   -> x1 = L3 PTE value (0 if missing)
 //   -> x2 = level reached (0, 1, 2, or 3)
 // ------------------------------------------------------------
-.global page_table_walk
-.type page_table_walk, @function
-page_table_walk:
+.global el0_page_table_walk
+.type el0_page_table_walk, @function
+el0_page_table_walk:
     and x9, x0, #PT_ADDR_MASK
     cbz x9, ptw_missing
 
@@ -148,7 +148,7 @@ ptw_missing:
     mov x1, #0
     mov x2, #0
     ret
-.size page_table_walk, . - page_table_walk
+.size el0_page_table_walk, . - el0_page_table_walk
 
 // ------------------------------------------------------------
 // page_out(victim_frame=x0) -> x0 (freed PA or 0 on failure)
@@ -331,7 +331,7 @@ pi_check_va:
     mrs x22, ttbr0_el1
     mov x0, x22
     mov x1, x21
-    bl page_table_walk
+    bl el0_page_table_walk
     mov x23, x0                        // pte_ptr
     mov x24, x1                        // pte_val
 
@@ -372,8 +372,11 @@ pi_have_page:
 
 pi_zero_page:
     mov x0, x25
-    mov x1, #0x1000
-    bl memzero
+    add x1, x25, #0x1000
+1:
+    stp xzr, xzr, [x0], #16
+    cmp x0, x1
+    b.lo 1b
 
 pi_map_page:
     cbz x23, pi_use_mapper
@@ -542,7 +545,7 @@ ef_check_va_range:
 
     mrs x0, ttbr0_el1
     and x1, x20, #PT_ADDR_MASK
-    bl page_table_walk
+    bl el0_page_table_walk
     cbz x0, ef_try_page_in
     tst x1, #PTE_VALID
     b.ne ef_kill_task
@@ -703,4 +706,12 @@ el0_setup_done:
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
+
+// QEMU-only fallback stubs so page_in/page_out can link when
+// fs/ainafs/ainafs.S is filtered out (PLATFORM != mt6795).
+.gweak g_swap_ready, g_swap_inode, afs_write_file, afs_read_file
+g_swap_ready:    .zero 8
+g_swap_inode:    .zero 8
+afs_write_file: ret
+afs_read_file:  ret
 #endif

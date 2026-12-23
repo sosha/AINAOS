@@ -613,11 +613,7 @@ mmelf: $(MM_ELF)
 # Power-button self-test image (#188/#192): QEMU/virt only, builds a
 # kernel with the fake PMIC/PWM register block so test_settings.sh can
 # exercise the Settings screen (brightness/volume taps, pwm_set_level).
-$(BUILD)/ainaos.qemu.pwrself.elf: $(PAYLOAD_SRCS) $(LDS)
-	@mkdir -p $(BUILD)
-	$(CC) $(AARCH64_FLAGS) -DPWRKEY_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SYMTAB)
-
-pwrself: $(BUILD)/ainaos.qemu.pwrself.elf
+# (Target handled by the parameterized $(PWR_ELF)/$(PWR_SYMTAB) rules above.)
 
 # MMC fault-injection image (#103): real MSDC driver + fake MMIO. The
 # -DMMC_SELFTEST build swaps mmc_reg_read/write for a scripted register
