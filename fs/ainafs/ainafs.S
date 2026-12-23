@@ -384,13 +384,13 @@ pi_map_page:
     orr x10, x10, #PTE_SH_INNER
     orr x10, x10, #PTE_AP_EL0_RW
     orr x10, x10, #PTE_NG
-    orr x10, x10, #PTE_ATTR_WB
+    // PTE_ATTR_WB = (0 << 2) == 0: AttrIndx=0 selects MAIR attr 0 (Normal WB).
+    // ORR-immediate cannot encode #0 (and ORing 0 is a no-op), so skip it.
     lsr x9, x20, #26
     and x9, x9, #0x3F
     cmp x9, #ESR_EC_IABORT_EL0
     b.eq pi_store_pte
-    movz x11, #1, lsl #54
-    orr x10, x10, x11
+    orr x10, x10, #PTE_UXN      // Data abort: mark UXN (EL0 execute-never)
 pi_store_pte:
     orr x10, x25, x10
     str x10, [x23]
