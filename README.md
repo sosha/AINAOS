@@ -1,13 +1,9 @@
 # AINAOS
 
-> **Direction change (2026-11-28).** The goal is no longer a Halium / postmarketOS /
-> Lineage port. AINAOS is now **a small OS written in AArch64 assembly that boots
-> and runs on the phone**. The old Linux work in `blu-xl/` is frozen reference.
+AINAOS is now **a small OS written in AArch64 assembly that boots and runs on the phone**.
+
 > Read **`PLAN.md`** for the step-by-step plan, verified addresses, and safety rules.
 >
-> What changes in practice: we keep the stock boot chain (BROM → preloader → LK),
-> replace only the `boot` partition payload, and build the kernel, drivers,
-> filesystem, shell and userland in assembly. No Linux kernel, no C in the runtime.
 
 Target device: **BLU Pure XL** (MediaTek MT6795 Helio X10), a 2015 flagship that
 Android abandoned. It is the tuition device: cheap, fully documented here, and
