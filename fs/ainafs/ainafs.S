@@ -624,7 +624,7 @@ afs_free_block:
 
     ldrb w9, [x26, x24]
     mov w10, #1
-    lsl w10, w10, x25
+    lsl w10, w10, w25
     mvn w10, w10
     and w9, w9, w10
     strb w9, [x26, x24]
