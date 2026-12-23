@@ -1,5 +1,6 @@
-// kernel/el0.S — EL0 synchronous-exception entry and the EL0 self-test setup.
-// Issue #51 [P6-01].
+// kernel/el0.S — EL0 synchronous-exception entry, demand-paging page_in(),
+// clock-hand eviction page_out(), rewritten el0_fault, and EL0 self-test setup.
+// Issue #51 [P6-01] / #178.
 
 // Vector slot 8 (synchronous exception from a lower EL, AArch64) points here.
 // The hardware has already banked the user context in ELR_EL1/SPSR_EL1/SP_EL0
@@ -9,7 +10,6 @@
 // +0   x0..x29 (pairs)     +240 x30
 // +248 ELR_EL1             +256 SPSR_EL1
 // +264 SP_EL0              +272 ESR_EL1
-//
 .equ F_X0,   0
 .equ F_X1,   8
 .equ F_X30,  240
@@ -19,25 +19,424 @@
 .equ F_ESR,  272
 .equ F_SIZE, 288
 
-// ASID constants
-.equ ASID_SHIFT, 48
+// ASID constants (TTBR0_EL1[55:48] with TCR_EL1.A1 = 1)
+.equ ASID_SHIFT,  48
+.equ ASID_MASK,   0xFF
 .equ ASID_KERNEL, 0x00
 
-// Page table walk constants
-.equ PT_L0_SHIFT, 39
-.equ PT_L1_SHIFT, 30
-.equ PT_L2_SHIFT, 21
-.equ PT_L3_SHIFT, 12
-.equ PT_INDEX_MASK, 0x1FF  // 9 bits per level
+// Page table walk constants (39-bit VA, 4 KiB granule)
+.equ PT_L0_SHIFT,   39
+.equ PT_L1_SHIFT,   30
+.equ PT_L2_SHIFT,   21
+.equ PT_L3_SHIFT,   12
+.equ PT_INDEX_MASK, 0x1FF
+.equ PT_ADDR_MASK,  0x0000FFFFFFFFF000
+
+// ARMv8-A PTE / descriptor flags
+.equ PTE_VALID,     (1 << 0)
+.equ PTE_TABLE,     (1 << 1)
+.equ PTE_PAGE,      (1 << 1)
+.equ PTE_AF,        (1 << 10)
+.equ PTE_SH_INNER,  (3 << 8)
+.equ PTE_AP_EL0_RW, (1 << 6)
+.equ PTE_NG,        (1 << 11)
+.equ PTE_PXN,       (1 << 53)
+.equ PTE_UXN,       (1 << 54)
+.equ PTE_ATTR_WB,   (0 << 2)         // MAIR attr 0 (Normal WB)
+
+// ESR_EL1 exception classes and fault status codes
+.equ ESR_EC_IABORT_EL0, 0x20
+.equ ESR_EC_DABORT_EL0, 0x24
+.equ ESR_EC_SVC_EL0,    0x15
+.equ ESR_FSC_MASK,      0x3F
+.equ ESR_FSC_TRANS_L0,  0x04
+.equ ESR_FSC_TRANS_L1,  0x05
+.equ ESR_FSC_TRANS_L2,  0x06
+.equ ESR_FSC_TRANS_L3,  0x07
+.equ ESR_FSC_PERM_L3,   0x0F
+
+// User VA bounds (TTBR0 split)
+.equ USER_VA_MIN, 0x0000004000000000
+.equ USER_VA_MAX, 0x0000008000000000
+
+// Per-page metadata constants (must match kernel/mm/buddy.S)
+.equ MM_BASE,          0x5C000000
+.equ MM_PAGE_COUNT,    0x4000
+.equ PF_SIZE,          32
+.equ PF_OFF_PA,        0
+.equ PF_OFF_REF,       8
+.equ PF_OFF_FLAGS,     9
+.equ PF_OFF_SWAP_OFF,  12
+.equ PF_OFF_INODE,     16
+.equ PF_OFF_FILE_OFF,  20
+.equ PF_OFF_CLOCK_NXT, 24
+
+.equ PF_PRESENT,       (1 << 0)
+.equ PF_ACCESSED,      (1 << 1)
+.equ PF_DIRTY,         (1 << 2)
+.equ PF_SWAPPED,       (1 << 3)
+.equ PF_FILE_BACKED,   (1 << 4)
+.equ PF_CLOCK_NONE,    0xFFFF
 
 .section .text
 .align 4
 
+// ------------------------------------------------------------
+// page_table_walk(ttbr0_base=x0, va=x1)
+//   -> x0 = pointer to L3 PTE (or 0 if an upper table is missing)
+//   -> x1 = L3 PTE value (0 if missing)
+//   -> x2 = level reached (0, 1, 2, or 3)
+// ------------------------------------------------------------
+.global page_table_walk
+.type page_table_walk, @function
+page_table_walk:
+    and x9, x0, #PT_ADDR_MASK
+    cbz x9, ptw_missing
+
+    // L0
+    lsr x10, x1, #PT_L0_SHIFT
+    and x10, x10, #PT_INDEX_MASK
+    add x11, x9, x10, lsl #3
+    ldr x12, [x11]
+    tst x12, #PTE_VALID
+    b.eq ptw_missing_l0
+    and x9, x12, #PT_ADDR_MASK
+
+    // L1
+    lsr x10, x1, #PT_L1_SHIFT
+    and x10, x10, #PT_INDEX_MASK
+    add x11, x9, x10, lsl #3
+    ldr x12, [x11]
+    tst x12, #PTE_VALID
+    b.eq ptw_missing_l1
+    and x9, x12, #PT_ADDR_MASK
+
+    // L2
+    lsr x10, x1, #PT_L2_SHIFT
+    and x10, x10, #PT_INDEX_MASK
+    add x11, x9, x10, lsl #3
+    ldr x12, [x11]
+    tst x12, #PTE_VALID
+    b.eq ptw_missing_l2
+    and x9, x12, #PT_ADDR_MASK
+
+    // L3
+    lsr x10, x1, #PT_L3_SHIFT
+    and x10, x10, #PT_INDEX_MASK
+    add x0, x9, x10, lsl #3
+    ldr x1, [x0]
+    mov x2, #3
+    ret
+
+ptw_missing_l0:
+    mov x0, #0
+    mov x1, #0
+    mov x2, #0
+    ret
+ptw_missing_l1:
+    mov x0, #0
+    mov x1, #0
+    mov x2, #1
+    ret
+ptw_missing_l2:
+    mov x0, #0
+    mov x1, #0
+    mov x2, #2
+    ret
+ptw_missing:
+    mov x0, #0
+    mov x1, #0
+    mov x2, #0
+    ret
+.size page_table_walk, . - page_table_walk
+
+// ------------------------------------------------------------
+// page_out(victim_frame=x0) -> x0 (freed PA or 0 on failure)
+//   Clock-hand eviction over mm_clock_head circular list:
+//   - Scans frames; skips PF_ACCESSED (clears bit, advances hand).
+//   - Evicts first non-accessed frame.
+//   - If PF_DIRTY and swap ready, writes 4 KiB page via afs_write_file.
+//   - Unlinks from clock ring, clears flags, frees PA via buddy_free.
+// ------------------------------------------------------------
+.global page_out
+.type page_out, @function
+page_out:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+
+    mov x19, x0                        // optional hint/start index
+
+    bl mm_lock_acquire
+
+    adrp x20, mm_clock_head
+    add x20, x20, :lo12:mm_clock_head
+    ldr x21, [x20, #8]                 // clock_count
+    cbz x21, po_unlock_fail
+
+    ldr x9, [x20]
+    and w22, w9, #0xFFFF               // cur_idx = head
+    mov w23, #PF_CLOCK_NONE
+    cmp w22, w23
+    b.eq po_unlock_fail
+
+    cmp x19, #MM_PAGE_COUNT
+    b.hs po_init_scan
+    mov w22, w19
+
+po_init_scan:
+    adrp x24, mm_page_frames
+    add x24, x24, :lo12:mm_page_frames
+    lsl x25, x21, #1                   // bound: up to 2*count clock sweeps
+    cbz x25, po_unlock_fail
+
+po_scan_loop:
+    mov x10, #PF_SIZE
+    madd x26, x22, x10, x24            // &frames[cur_idx]
+    ldrh w11, [x26, #PF_OFF_CLOCK_NXT]
+    cmp w11, w23
+    b.eq po_advance_fallback
+
+    ldrb w12, [x26, #PF_OFF_FLAGS]
+    tst w12, #PF_ACCESSED
+    b.eq po_victim_found
+
+    // Second-chance: clear PF_ACCESSED and advance clock hand.
+    bic w12, w12, #PF_ACCESSED
+    strb w12, [x26, #PF_OFF_FLAGS]
+    str w11, [x20]
+    mov w22, w11
+    subs x25, x25, #1
+    b.ne po_scan_loop
+
+po_victim_found:
+    str w11, [x20]
+    mov w0, w22
+    bl mm_clock_remove
+
+    adrp x24, mm_page_frames
+    add x24, x24, :lo12:mm_page_frames
+    mov x10, #PF_SIZE
+    madd x26, x22, x10, x24
+    ldr x19, [x26, #PF_OFF_PA]         // victim PA
+    ldrb w12, [x26, #PF_OFF_FLAGS]
+
+    tst w12, #PF_DIRTY
+    b.eq po_clear_meta
+
+    adrp x9, g_swap_ready
+    add x9, x9, :lo12:g_swap_ready
+    ldr x9, [x9]
+    cbz x9, po_clear_meta
+
+    ldr w21, [x26, #PF_OFF_SWAP_OFF]
+    cbnz w21, po_have_slot
+    mov w21, w22
+    str w21, [x26, #PF_OFF_SWAP_OFF]
+po_have_slot:
+    bl mm_lock_release
+
+    adrp x9, g_swap_inode
+    add x9, x9, :lo12:g_swap_inode
+    ldr x0, [x9]
+    lsl x1, x21, #12
+    mov x2, x19
+    mov x3, #0x1000
+    bl afs_write_file
+    cmp x0, #0x1000
+    b.ne po_write_failed
+
+    bl mm_lock_acquire
+    adrp x24, mm_page_frames
+    add x24, x24, :lo12:mm_page_frames
+    mov x10, #PF_SIZE
+    madd x26, x22, x10, x24
+    ldrb w12, [x26, #PF_OFF_FLAGS]
+    bic w12, w12, #PF_DIRTY
+    orr w12, w12, #PF_SWAPPED
+    bic w12, w12, #PF_PRESENT
+    strb w12, [x26, #PF_OFF_FLAGS]
+    b po_free_victim
+
+po_clear_meta:
+    bic w12, w12, #PF_PRESENT
+    strb w12, [x26, #PF_OFF_FLAGS]
+
+po_free_victim:
+    bl mm_lock_release
+    mov x0, x19
+    bl buddy_free
+    mov x0, x19
+    b po_done
+
+po_advance_fallback:
+    str w22, [x20]
+    subs x25, x25, #1
+    b.ne po_scan_loop
+po_unlock_fail:
+    bl mm_lock_release
+po_write_failed:
+    mov x0, #0
+po_done:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size page_out, . - page_out
+
+// ------------------------------------------------------------
+// page_in(fault_va=x0, esr=x1) -> x0 (0 = handled, <0 = fault/kill)
+// ------------------------------------------------------------
+.global page_in
+.type page_in, @function
+page_in:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+
+    mov x19, x0                        // fault_va
+    mov x20, x1                        // esr
+
+    lsr x9, x20, #26
+    and x9, x9, #0x3F
+    cmp x9, #ESR_EC_DABORT_EL0
+    b.eq pi_check_va
+    cmp x9, #ESR_EC_IABORT_EL0
+    b.ne pi_fail
+
+pi_check_va:
+    and x9, x20, #ESR_FSC_MASK
+    cmp x9, #ESR_FSC_TRANS_L0
+    b.lo pi_fail
+    cmp x9, #ESR_FSC_TRANS_L3
+    b.hi pi_fail
+
+    movz x10, #0x0040, lsl #32
+    cmp x19, x10
+    b.lo pi_fail
+    movz x10, #0x0080, lsl #32
+    cmp x19, x10
+    b.hs pi_fail
+
+    and x21, x19, #PT_ADDR_MASK        // page_va
+
+    mrs x22, ttbr0_el1
+    mov x0, x22
+    mov x1, x21
+    bl page_table_walk
+    mov x23, x0                        // pte_ptr
+    mov x24, x1                        // pte_val
+
+    cbz x23, pi_alloc_page
+    tst x24, #PTE_VALID
+    b.ne pi_fail
+
+pi_alloc_page:
+    mov x0, #0x1000
+    bl buddy_alloc
+    cbnz x0, pi_have_page
+    mov x0, #MM_PAGE_COUNT
+    bl page_out
+    cbz x0, pi_fail
+    mov x0, #0x1000
+    bl buddy_alloc
+    cbz x0, pi_fail
+
+pi_have_page:
+    mov x25, x0                        // new_pa
+
+    adrp x9, g_swap_ready
+    add x9, x9, :lo12:g_swap_ready
+    ldr x9, [x9]
+    cbz x9, pi_zero_page
+
+    adrp x9, g_swap_inode
+    add x9, x9, :lo12:g_swap_inode
+    ldr x0, [x9]
+    lsr x1, x21, #12
+    and x1, x1, #0xFFF
+    lsl x1, x1, #12
+    mov x2, x25
+    mov x3, #0x1000
+    bl afs_read_file
+    cmp x0, #0x1000
+    b.eq pi_map_page
+
+pi_zero_page:
+    mov x0, x25
+    mov x1, #0x1000
+    bl memzero
+
+pi_map_page:
+    cbz x23, pi_use_mapper
+
+    mov x10, #PTE_VALID
+    orr x10, x10, #PTE_PAGE
+    orr x10, x10, #PTE_AF
+    orr x10, x10, #PTE_SH_INNER
+    orr x10, x10, #PTE_AP_EL0_RW
+    orr x10, x10, #PTE_NG
+    // PTE_ATTR_WB = (0 << 2) == 0: AttrIndx=0 selects MAIR attr 0 (Normal WB).
+    // ORR-immediate cannot encode #0 (and ORing 0 is a no-op), so skip it.
+    lsr x9, x20, #26
+    and x9, x9, #0x3F
+    cmp x9, #ESR_EC_IABORT_EL0
+    b.eq pi_store_pte
+    orr x10, x10, #PTE_UXN      // Data abort: mark UXN (EL0 execute-never)
+pi_store_pte:
+    orr x10, x25, x10
+    str x10, [x23]
+    dsb ishst
+    b pi_tlbi
+
+pi_use_mapper:
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    mrs x10, mpidr_el1
+    and x10, x10, #0xFF
+    ldr x0, [x9, x10, lsl #3]
+    mov x1, x21
+    mov x2, x25
+    mov x3, #(PTE_VALID | PTE_PAGE | PTE_AF | PTE_SH_INNER | PTE_AP_EL0_RW | PTE_NG)
+    bl user_map_page
+    cbnz x0, pi_free_fail
+
+pi_tlbi:
+    lsr x9, x21, #12
+    lsr x10, x22, #ASID_SHIFT
+    and x10, x10, #ASID_MASK
+    orr x9, x9, x10, lsl #48
+    tlbi vaae1is, x9
+    dsb ish
+    isb
+    mov x0, #0
+    b pi_done
+
+pi_free_fail:
+    mov x0, x25
+    bl buddy_free
+pi_fail:
+    mov x0, #-1
+pi_done:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size page_in, . - page_in
+
 .global el0_sync_entry
 .type el0_sync_entry, @function
 el0_sync_entry:
-    // Save every user register and the banked exception state. Nothing may be
-    // lost: a syscall may yield and another task will run before we return.
     sub sp, sp, #F_SIZE
     stp x0, x1, [sp, #0]
     stp x2, x3, [sp, #16]
@@ -64,34 +463,26 @@ el0_sync_entry:
     mrs x9, esr_el1
     str x9, [sp, #F_ESR]
 
-    // EC = ESR[31:26]. 0x15 = SVC instruction executed at AArch64.
     ldr x9, [sp, #F_ESR]
     lsr x9, x9, #26
     and x9, x9, #0x3f
-    cmp x9, #0x15
+    cmp x9, #ESR_EC_SVC_EL0
     b.eq el0_svc
     b el0_fault
 
 el0_svc:
-    // Let IRQs in while the kernel works: sleep/yield need the timer tick, and
-    // the IRQ handler saves/restores the interrupted kernel context in full.
     msr daifclr, #2
 
     ldp x0, x1, [sp, #0]
     ldp x2, x3, [sp, #16]
     ldp x4, x5, [sp, #32]
     ldp x6, x7, [sp, #48]
-    ldr x8, [sp, #64]                // syscall number
+    ldr x8, [sp, #64]
     bl syscall_dispatch
 
-    // Mask IRQs again so the restore/eret window is atomic.
     msr daifset, #2
-    str x0, [sp, #F_X0]              // return value
+    str x0, [sp, #F_X0]
 
-    // No ELR adjustment: for an SVC the hardware already recorded the address
-    // of the following instruction (ARM ARM: preferred return address).
-
-    // Restore the user context (x0 comes from the syscall result).
     ldr x0, [sp, #F_X0]
     ldp x2, x3, [sp, #16]
     ldp x4, x5, [sp, #32]
@@ -119,12 +510,50 @@ el0_svc:
     add sp, sp, #F_SIZE
     eret
 
-// A fault from EL0 that is not an SVC. This includes data/instruction aborts
-// caused by probing kernel memory, so it must never panic the kernel.
+// Rewritten el0_fault:
+// 1. Inspect ESR EC & FSC and FAR_EL1.
+// 2. Walk page tables to distinguish demand-paging hit (missing/invalid PTE
+//    in user TTBR0 VA range with translation fault) from genuine violation.
+// 3. On demand-paging hit, call page_in() and retry; otherwise log & kill task.
 el0_fault:
-    // Expdb fault record first (survives a freeze; UART may be dead).
     ldr x19, [sp, #F_ESR]
     mrs x20, far_el1
+
+    lsr x9, x19, #26
+    and x9, x9, #0x3F
+    cmp x9, #ESR_EC_DABORT_EL0
+    b.eq ef_check_va_range
+    cmp x9, #ESR_EC_IABORT_EL0
+    b.ne ef_kill_task
+
+ef_check_va_range:
+    movz x10, #0x0040, lsl #32
+    cmp x20, x10
+    b.lo ef_kill_task
+    movz x10, #0x0080, lsl #32
+    cmp x20, x10
+    b.hs ef_kill_task
+
+    and x11, x19, #ESR_FSC_MASK
+    cmp x11, #ESR_FSC_TRANS_L0
+    b.lo ef_kill_task
+    cmp x11, #ESR_FSC_TRANS_L3
+    b.hi ef_kill_task
+
+    mrs x0, ttbr0_el1
+    and x1, x20, #PT_ADDR_MASK
+    bl page_table_walk
+    cbz x0, ef_try_page_in
+    tst x1, #PTE_VALID
+    b.ne ef_kill_task
+
+ef_try_page_in:
+    mov x0, x20
+    mov x1, x19
+    bl page_in
+    cbz x0, el0_fault_retry
+
+ef_kill_task:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     adrp x9, g_current_task
@@ -159,65 +588,61 @@ el0_fault:
     adr x0, msg_el0_killed
     bl uart_puts
 
-    // Let IRQs in before switching away: the hardware masked them on the
-    // exception entry, and task_yield resumes the next EL1 task via `ret`
-    // (not eret), so if we leave DAIF.I set the shell/wakeup task would run
-    // with interrupts masked forever (UART/timer IRQs never fire -> hang).
     msr daifclr, #2
 
-    // Kill the task and schedule away. task_yield saves this (dead) context;
-    // the EXITED state guarantees it is never resumed.
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
     mrs x10, mpidr_el1
     and x10, x10, #0xff
     ldr x0, [x9, x10, lsl #3]
-    mov x1, #139                     // 128 + SIGSEGV(11): fault kill (#53)
+    mov x1, #139
     bl task_exit
     bl task_yield
-    b .                              // unreachable: an EXITED task is not run
+    b .
 
-// User register frame (F_* offsets, 288 bytes, 16-byte aligned):
-//   +0   x0..x29 (pairs)     +240 x30
-//   +248 ELR_EL1             +256 SPSR_EL1
-//   +264 SP_EL0              +272 ESR_EL1
-//
-.equ F_X0,   0
-.equ F_X1,   8
-.equ F_X30,  240
-.equ F_ELR,  248
-.equ F_SPSR, 256
-.equ F_SP0,  264
-.equ F_ESR,  272
-.equ F_SIZE, 288
+el0_fault_retry:
+    msr daifset, #2
+    ldp x0, x1, [sp, #0]
+    ldp x2, x3, [sp, #16]
+    ldp x4, x5, [sp, #32]
+    ldp x6, x7, [sp, #48]
+    ldp x8, x9, [sp, #64]
+    ldp x10, x11, [sp, #80]
+    ldp x12, x13, [sp, #96]
+    ldp x14, x15, [sp, #112]
+    ldp x16, x17, [sp, #128]
+    ldp x18, x19, [sp, #144]
+    ldp x20, x21, [sp, #160]
+    ldp x22, x23, [sp, #176]
+    ldp x24, x25, [sp, #192]
+    ldp x26, x27, [sp, #208]
+    ldp x28, x29, [sp, #224]
+    ldr x30, [sp, #F_X30]
+    ldr x9, [sp, #F_ELR]
+    msr elr_el1, x9
+    ldr x9, [sp, #F_SPSR]
+    msr spsr_el1, x9
+    ldr x9, [sp, #F_SP0]
+    msr sp_el0, x9
+    add sp, sp, #F_SIZE
+    eret
 
 .section .rodata
-msg_el0_pid: .asciz "EL0PID="
+msg_el0_pid:    .asciz "EL0PID="
 msg_el0_esrlog: .asciz "EL0ESR="
 msg_el0_farlog: .asciz "EL0FAR="
-msg_el0_fault:
-    .asciz "EL0: killed task "
-msg_el0_esr:
-    .asciz " ESR=0x"
-msg_el0_far:
-    .asciz " FAR=0x"
-msg_el0_killed:
-    .asciz "\r\n"
-msg_crlf:
-    .asciz "\r\n"
+msg_el0_fault:  .asciz "EL0: killed task "
+msg_el0_esr:    .asciz " ESR=0x"
+msg_el0_far:    .asciz " FAR=0x"
+msg_el0_killed: .asciz "\r\n"
+msg_crlf:       .asciz "\r\n"
 #ifdef EL0_SELFTEST
-msg_el0_start:
-    .asciz "EL0: created user task "
-msg_el0_start2:
-    .asciz " slab=0x"
-msg_el0_nospace:
-    .asciz "EL0: FAIL (no task slot or user table)\r\n"
+msg_el0_start:  .asciz "EL0: created user task "
+msg_el0_start2: .asciz " slab=0x"
+msg_el0_nospace:.asciz "EL0: FAIL (no task slot or user table)\r\n"
 #endif
 
-// ---- EL0 acceptance self-test (only built with -DEL0_SELFTEST) ----------
 #ifdef EL0_SELFTEST
-// el0_selftest_setup() — create one EL0 task, copy the embedded program into
-// its slab, and leave it READY. start.S then enables IRQs and yields.
 .global el0_selftest_setup
 .type el0_selftest_setup, @function
 el0_selftest_setup:
@@ -225,18 +650,17 @@ el0_selftest_setup:
     mov x29, sp
     stp x19, x20, [sp, #-16]!
 
-    movz x0, #0x40, lsl #32          // entry = USER_VA_BASE
+    movz x0, #0x40, lsl #32
     adrp x1, task_stacks
     add x1, x1, :lo12:task_stacks
-    add x1, x1, #8, lsl #12          // kernel stack (SP_EL1) for task 1 (32768)
-    movz x2, #0x40, lsl #32          // user stack top = base + 0x1F0000
+    add x1, x1, #8, lsl #12
+    movz x2, #0x40, lsl #32
     movk x2, #0x1F, lsl #16
     bl task_create_user
     cmn x0, #1
     b.eq el0_setup_fail
-    mov x19, x0                      // task id
+    mov x19, x0
 
-    // slab PA = USER_PA_BASE + id * USER_SLAB_SIZE (identity mapped).
     movz x9, #0x5000, lsl #16
     lsl x10, x19, #21
     add x9, x9, x10
@@ -252,7 +676,6 @@ el0_selftest_setup:
     strb w12, [x9], #1
     b 1b
 2:
-    // Make the freshly written code visible to the instruction fetcher.
     dsb ish
     ic iallu
     dsb ish
