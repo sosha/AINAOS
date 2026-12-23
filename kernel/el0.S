@@ -1,24 +1,15 @@
 // kernel/el0.S — EL0 synchronous-exception entry and the EL0 self-test setup.
-//
 // Issue #51 [P6-01].
-//
+
 // Vector slot 8 (synchronous exception from a lower EL, AArch64) points here.
 // The hardware has already banked the user context in ELR_EL1/SPSR_EL1/SP_EL0
 // and entered EL1h on SP_EL1, which is the running task's kernel stack.
-//
-//   SVC64 (EC 0x15)  -> save the full user register frame, dispatch, eret
-//   any other EC     -> the user task took an unhandled fault: print a short
-//                       diagnostic, mark the task EXITED and switch away.
-//
-// The second case is what enforces kernel-memory isolation: an EL0 load from a
-// kernel address raises a data abort from a lower EL, and the task is killed
-// instead of the kernel panicking.
-//
-// User register frame (F_* offsets, 288 bytes, 16-byte aligned):
-//   +0   x0..x29 (pairs)     +240 x30
-//   +248 ELR_EL1             +256 SPSR_EL1
-//   +264 SP_EL0              +272 ESR_EL1
 
+// User register frame (F_* offsets, 288 bytes, 16-byte aligned):
+// +0   x0..x29 (pairs)     +240 x30
+// +248 ELR_EL1             +256 SPSR_EL1
+// +264 SP_EL0              +272 ESR_EL1
+//
 .equ F_X0,   0
 .equ F_X1,   8
 .equ F_X30,  240
@@ -27,6 +18,17 @@
 .equ F_SP0,  264
 .equ F_ESR,  272
 .equ F_SIZE, 288
+
+// ASID constants
+.equ ASID_SHIFT, 48
+.equ ASID_KERNEL, 0x00
+
+// Page table walk constants
+.equ PT_L0_SHIFT, 39
+.equ PT_L1_SHIFT, 30
+.equ PT_L2_SHIFT, 21
+.equ PT_L3_SHIFT, 12
+.equ PT_INDEX_MASK, 0x1FF  // 9 bits per level
 
 .section .text
 .align 4
@@ -130,7 +132,6 @@ el0_fault:
     mrs x10, mpidr_el1
     and x10, x10, #0xff
     ldr x1, [x9, x10, lsl #3]
-    adr x0, msg_el0_pid
     bl tp_log_hex
     adr x0, msg_el0_esrlog
     mov x1, x19
@@ -176,8 +177,42 @@ el0_fault:
     bl task_yield
     b .                              // unreachable: an EXITED task is not run
 
-.size el0_sync_entry, . - el0_sync_entry
+// User register frame (F_* offsets, 288 bytes, 16-byte aligned):
+//   +0   x0..x29 (pairs)     +240 x30
+//   +248 ELR_EL1             +256 SPSR_EL1
+//   +264 SP_EL0              +272 ESR_EL1
+//
+.equ F_X0,   0
+.equ F_X1,   8
+.equ F_X30,  240
+.equ F_ELR,  248
+.equ F_SPSR, 256
+.equ F_SP0,  264
+.equ F_ESR,  272
+.equ F_SIZE, 288
 
+.section .rodata
+msg_el0_pid: .asciz "EL0PID="
+msg_el0_esrlog: .asciz "EL0ESR="
+msg_el0_farlog: .asciz "EL0FAR="
+msg_el0_fault:
+    .asciz "EL0: killed task "
+msg_el0_esr:
+    .asciz " ESR=0x"
+msg_el0_far:
+    .asciz " FAR=0x"
+msg_el0_killed:
+    .asciz "\r\n"
+msg_crlf:
+    .asciz "\r\n"
+#ifdef EL0_SELFTEST
+msg_el0_start:
+    .asciz "EL0: created user task "
+msg_el0_start2:
+    .asciz " slab=0x"
+msg_el0_nospace:
+    .asciz "EL0: FAIL (no task slot or user table)\r\n"
+#endif
 
 // ---- EL0 acceptance self-test (only built with -DEL0_SELFTEST) ----------
 #ifdef EL0_SELFTEST
@@ -245,28 +280,4 @@ el0_setup_done:
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
-.size el0_selftest_setup, . - el0_selftest_setup
-#endif
-
-.section .rodata
-msg_el0_pid: .asciz "EL0PID="
-msg_el0_esrlog: .asciz "EL0ESR="
-msg_el0_farlog: .asciz "EL0FAR="
-msg_el0_fault:
-    .asciz "EL0: killed task "
-msg_el0_esr:
-    .asciz " ESR=0x"
-msg_el0_far:
-    .asciz " FAR=0x"
-msg_el0_killed:
-    .asciz "\r\n"
-msg_crlf:
-    .asciz "\r\n"
-#ifdef EL0_SELFTEST
-msg_el0_start:
-    .asciz "EL0: created user task "
-msg_el0_start2:
-    .asciz " slab=0x"
-msg_el0_nospace:
-    .asciz "EL0: FAIL (no task slot or user table)\r\n"
 #endif

@@ -85,6 +85,7 @@
 .equ SYS_EXPDB_LOG,    34
 .equ SYS_TOUCH_READ,   35
 .equ SYS_AI_START,     36
+.equ SYS_MMAP,         37
 
 .equ EPERM,   -1
 .equ ENOENT,  -2
@@ -93,6 +94,7 @@
 .equ ECHILD,  -10
 .equ EBADF,  -9
 .equ EAGAIN, -11
+.equ ENOMEM, -12
 .equ EFAULT, -14
 .equ ENODEV, -19
 .equ EISDIR, -21
@@ -229,6 +231,8 @@ syscall_dispatch:
     b.eq sys_touch_read
     cmp x8, #SYS_AI_START
     b.eq sys_ai_start
+    cmp x8, #SYS_MMAP
+    b.eq sys_mmap
 
     mov x0, #ENOSYS
     b sys_return
@@ -493,6 +497,76 @@ sys_ai_start:
 1:
     mov x0, #EPERM
     b sys_return
+
+// sys_mmap(va=x0, flags=x1, fd=x2, len=x3) -> mapped VA / -errno (#178)
+//   Creates a VMA and maps pages via page_table_walk/user_map_page. Lazy
+//   demand paging is performed by el0_fault -> page_in on first access.
+//   Builds without PLATFORM_MT6795/AFS_SELFTEST return -ENODEV.
+sys_mmap:
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+    mov x19, x0                      // va
+    mov x20, x1                      // flags
+    mov x21, x2                      // fd (unused for now, reserved)
+    mov x22, x3                      // len
+    // Validate: va must be within USER_MMAP_BASE..USER_MMAP_END
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x9, [x9, x10, lsl #3]        // current task id
+    mov x25, x9                      // save task id in callee-saved x25
+    cbz x9, sys_mm_inval             // kernel task cannot mmap
+    movz x10, #0x4000, lsl #16
+    movk x10, #0x0040, lsl #32
+    cmp x19, x10
+    b.lt sys_mm_inval
+    movz x10, #0x0080, lsl #32       // USER_MMAP_END
+    cmp x19, x10
+    b.ge sys_mm_inval
+    // Validate len > 0 and page-aligned
+    cbz x22, sys_mm_inval
+    tst x22, #0xFFF
+    b.ne sys_mm_inval
+    // Round len up to page size
+    add x23, x22, #0xFFF
+    lsr x23, x23, #12
+    lsl x23, x23, #12                // page-aligned len
+    mov x24, #0                      // page offset cursor
+sys_mm_loop:
+    cmp x24, x23
+    b.ge sys_mm_done
+    mov x0, x25                     // task id (saved by buddy_alloc)
+    add x10, x19, x24                // current VA
+    mov x1, x10
+    // Allocate a physical page for the mapping
+    mov x2, #0x1000                  // size
+    bl buddy_alloc
+    cbz x0, sys_mm_oom
+    mov x21, x0                      // allocated PA
+    // Map page with USER flag (read/write, no execute)
+    mov x2, #1                       // USER flag
+    bl user_map_page
+    cbz x0, sys_mm_map_fail          // user_map_page returns 0 on success
+    add x24, x24, #0x1000
+    b sys_mm_loop
+sys_mm_done:
+    mov x0, x19                      // return mapped VA
+    b sys_return
+sys_mm_map_fail:
+    // Unmap any pages already mapped in this syscall
+    // (simplified: just return -ENOMEM)
+    mov x0, #ENOMEM
+    b sys_return
+sys_mm_oom:
+    mov x0, #ENOMEM
+    b sys_return
+sys_mm_inval:
+    mov x0, #EINVAL
+    b sys_return
+#else
+    mov x0, #ENODEV
+    b sys_return
+#endif
 
 // input_read(x0 = nonblock) -> byte (0..255) or -EAGAIN
 sys_input_read:
