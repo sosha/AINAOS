@@ -771,9 +771,25 @@ bl expdb_log_str
     // Yield to task 1 so tasks 1 and 2 alternate.
     bl task_yield
     b park_main
+#elif defined(SMP_SCHED)
+    // SMP scheduler acceptance image (#182): bring secondaries up, create
+    // four CPU-bound workers (auto-assigned across CPUs 0..3), release the
+    // parked secondaries and hand CPU0 to the first worker.
+    bl smp_init
+    bl smp_sched_test_setup
+    msr daifclr, #2
+    bl smp_sched_start
+    bl task_yield
+    b park_main
 #else
     // Default: interactive shell (issue #26). Enable the UART RX interrupt and
     // route it, then run the shell as task 1; task 0 becomes the idle task.
+#ifdef PLATFORM_MT6795
+    // Production SMP (#182): bring the other A53 cores online before task
+    // creation so sched_init_task_meta spreads tasks across them. They park
+    // at the scheduler gate until smp_sched_start below.
+    bl smp_init
+#endif
 #if defined(SHELL_POLLED) || defined(UART_MT6795)
     // Polled RX: uart_getc_nb falls back to the hardware FIFO.
     // 0 = disabled sentinel, preserved through the board-agnostic path.
@@ -810,6 +826,10 @@ bl expdb_log_str
     add x1, x1, :lo12:task_stacks
     add x1, x1, #8, lsl #12            // task 1 kernel stack (32768)
     bl task_create
+    // Affinity hint (#182): shell/GUI work prefers CPU0 (falls back to the
+    // online mask on single-core boots).
+    mov x1, #0
+    bl sched_pin_cpu
     mov x0, #3
     adr x1, msg_mk_comp
     adr x2, msg_mk_postcreate
@@ -822,7 +842,15 @@ bl expdb_log_str
     add x1, x1, :lo12:task_stacks
     add x1, x1, #16, lsl #12           // task 2 kernel stack (32768)
     bl task_create
+    // Affinity hint (#182): supervisor prefers CPU1, leaving CPU2 for the
+    // LLM daemon and CPU0 for the shell/GUI.
+    mov x1, #1
+    bl sched_pin_cpu
 
+#ifdef PLATFORM_MT6795
+    // Release the parked secondaries now that the shell and supervisor exist.
+    bl smp_sched_start
+#endif
     msr daifclr, #2
     bl task_yield
     b park_main

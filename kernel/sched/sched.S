@@ -115,13 +115,43 @@ g_tcb_array:
 g_task_count:
     .zero 8
 
+// Per-CPU current task id (0 = idle). Indexed by MPIDR aff0.
+// Kept as an array; use sched_current_task() to read the caller's CPU slot.
 .global g_current_task
 g_current_task:
-    .zero 8
+    .zero 8 * 8
 
 .global g_task_ticks
 g_task_ticks:
     .zero 8
+
+// --- SMP scheduler state (#182) -------------------------------------------
+.global g_sched_lock
+g_sched_lock:
+    .zero 8                          // test-and-set spinlock (scheduler)
+
+.global g_cpu_online_mask
+g_cpu_online_mask:
+    .zero 8                          // bitmask of CPUs available to tasks
+
+.global g_percpu_need_resched
+g_percpu_need_resched:
+    .zero 8 * 8                      // per-CPU reschedule flag (IPI sets)
+
+.global g_task_cpu
+g_task_cpu:
+    .zero 8 * MAX_TASKS              // task id -> assigned CPU
+
+.global g_task_affinity
+g_task_affinity:
+    .zero 8 * MAX_TASKS              // task id -> allowed CPU bitmask
+
+.align 12
+// Per-CPU idle contexts for secondary CPUs (c > 0). Same TCB prefix layout
+// (x19-x28, x29, x30, sp) so the switch code can save/restore a parked
+// secondary's idle loop context symmetrically with a task.
+g_idle_tcb:
+    .zero TCB_SIZE * 8
 
 // Per-task stacks: task 0 (main) uses the boot stack; tasks 1..7 use these.
 // 32 KiB each (stride 32768): AINA-FS syscalls run on the calling task's
@@ -147,131 +177,137 @@ idle_stack_top:
 .global task_yield
 .type task_yield, @function
 task_yield:
-    // x30 = resume point in the calling task, sp = its stack. Save both
-    // BEFORE any `bl` (which would clobber x30).
-    adrp x0, g_current_task
-    add x0, x0, :lo12:g_current_task
-    ldr x0, [x0]                     // x0 = current task id
-    adrp x1, g_tcb_array
-    add x1, x1, :lo12:g_tcb_array
-    mov x2, #TCB_SIZE
-    mul x3, x0, x2                   // x3 = current * TCB_SIZE
-    add x9, x1, x3                   // x9 = current TCB base
+    // Locate this CPU and the current task (0 = idle) without touching
+    // callee-saved registers that still belong to the caller.
+    mrs x9, mpidr_el1
+    and x9, x9, #0xff                // x9 = cpu id
+    adrp x10, g_current_task
+    add x10, x10, :lo12:g_current_task
+    ldr x11, [x10, x9, lsl #3]       // x11 = current task id
+    adrp x12, g_tcb_array
+    add x12, x12, :lo12:g_tcb_array
+    mov x13, #TCB_SIZE
+    mul x14, x11, x13
+    add x12, x12, x14                // x12 = current TCB base (id 0 -> slot 0)
 
-    // Save callee-saved + frame + resume state.
-    stp x19, x20, [x9, #TCB_X19]
-    stp x21, x22, [x9, #TCB_X19 + 16]
-    stp x23, x24, [x9, #TCB_X19 + 32]
-    stp x25, x26, [x9, #TCB_X19 + 48]
-    stp x27, x28, [x9, #TCB_X19 + 64]
-    str x29, [x9, #TCB_X29]
-    str x30, [x9, #TCB_X30]          // resume point (still intact: no bl yet)
+    // Save callee-saved + frame + resume state (before any clobber).
+    stp x19, x20, [x12, #TCB_X19]
+    stp x21, x22, [x12, #TCB_X19 + 16]
+    stp x23, x24, [x12, #TCB_X19 + 32]
+    stp x25, x26, [x12, #TCB_X19 + 48]
+    stp x27, x28, [x12, #TCB_X19 + 64]
+    str x29, [x12, #TCB_X29]
+    str x30, [x12, #TCB_X30]
     mov x10, sp
-    str x10, [x9, #TCB_SP]
+    str x10, [x12, #TCB_SP]
 
-    // Save system registers (for future preemptive use; harmless here).
     mrs x10, elr_el1
-    str x10, [x9, #TCB_ELR]
+    str x10, [x12, #TCB_ELR]
     mrs x10, spsr_el1
-    str x10, [x9, #TCB_SPSR]
+    str x10, [x12, #TCB_SPSR]
     mrs x10, ttbr0_el1
-    str x10, [x9, #TCB_TTBR0]
+    str x10, [x12, #TCB_TTBR0]
     mrs x10, tpidr_el0
-    str x10, [x9, #TCB_TPIDR]
-    SAVE_NEON x9
+    str x10, [x12, #TCB_TPIDR]
+    SAVE_NEON x12
 
-    // Mark the task we are leaving as READY (task 0 -> IDLE so it's not rescheduled by round-robin).
-    ldr w10, [x9, #TCB_STATE]
-    cmp w10, #ST_RUNNING
-    b.ne 1f
-    mov w10, #ST_READY
-    cbnz x0, mark_ready
-    mov w10, #ST_IDLE                 // task 0 (main/idle) -> IDLE
-    str w10, [x9, #TCB_STATE]
-    b 1f
-mark_ready:
-    str w10, [x9, #TCB_STATE]
+    // x19-x28 are now free scratch until the next context is restored.
+    mov x22, x12                     // x22 = current TCB base
+    mov x20, x11                     // x20 = current task id
+    mov x21, x9                      // x21 = cpu id
+    mrs x19, daif                    // save interrupt state
+    msr daifset, #2                  // mask IRQs across the critical section
+
+    // Acquire the scheduler spinlock.
+    adrp x9, g_sched_lock
+    add x9, x9, :lo12:g_sched_lock
+    mov w11, #1
 1:
-    // Increment tick counter.
-    adrp x10, g_task_ticks
-    add x10, x10, :lo12:g_task_ticks
-    ldr x11, [x10]
-    add x11, x11, #1
-    str x11, [x10]
+    ldaxr w10, [x9]
+    cbnz w10, 1b
+    stxr w12, w11, [x9]
+    cbnz w12, 1b
 
-    // Round-robin: scan all tasks starting at (current+1) % MAX_TASKS, wrapping,
-    // for the first READY task. Task 0 is IDLE after its first yield, so the
-    // wrap never schedules it. Use a 32-bit load for TCB_TASK_ID: the field is
-    // 4 bytes and the adjacent state field lives at +140 (issue #93).
-    ldr w0, [x9, #TCB_TASK_ID]     // x0 = current task id (32-bit only)
-    mov x6, x0                     // remember current id for the idle fallback
-    add x0, x0, #1                 // start at current + 1
-    cmp x0, #MAX_TASKS
-    b.lt 2f
-    mov x0, #0                     // wrap to task 0
-2:
-    mov x10, #0                    // candidates examined
-scan_loop:
-    cmp x10, #MAX_TASKS
-    b.ge 3f                        // full wrap with no READY task
-    mov x8, #TCB_SIZE
-    mul x7, x0, x8                 // x7 = x0 * TCB_SIZE
-    add x7, x1, x7                 // x7 = candidate TCB base
-    ldr w8, [x7, #TCB_STATE]
-    cmp w8, #ST_READY
-    beq found_ready
-    add x0, x0, #1                 // advance to next task id
-    cmp x0, #MAX_TASKS
-    b.lt 4f
-    mov x0, #0                     // wrap
-4:
-    add x10, x10, #1
-    b scan_loop
-
+    // Mark the task we are leaving as READY (task 0 -> IDLE so it is not
+    // rescheduled by round-robin); SLEEPING/EXITED are left untouched.
+    ldr w9, [x22, #TCB_STATE]
+    cmp w9, #ST_RUNNING
+    b.ne 2f
+    mov w9, #ST_READY
+    cbz x20, 3f
+    b 4f
 3:
-    // No READY task found. If the current task just blocked (SLEEPING or
-    // EXITED), switch to the idle task so it stops running; idle parks in wfi
-    // and the timer IRQ will wake the sleeper. If we are already idle, there
-    // is nothing to switch to.
-    cbz x6, switch_done_noswitch
-    mov x0, #0                     // fallback: idle task 0
-    b found_ready
+    mov w9, #ST_IDLE
+4:
+    str w9, [x22, #TCB_STATE]
+2:
 
-found_ready:
-    // Recompute the TCB from x0 so both the scan path and the idle fallback
-    // land on the right task. (The fallback jumps here with x7 still pointing
-    // at the last candidate scanned.)
-    mov x8, #TCB_SIZE
-    mul x7, x0, x8
-    add x7, x1, x7
+    // Increment tick counter.
+    adrp x9, g_task_ticks
+    add x9, x9, :lo12:g_task_ticks
+    ldr x10, [x9]
+    add x10, x10, #1
+    str x10, [x9]
 
-    // Publish new current task id.
-    adrp x8, g_current_task
-    add x8, x8, :lo12:g_current_task
-    str x0, [x8]
+    // Pick the next READY task allowed on this CPU (own queue first, then
+    // steal from an overloaded CPU). Lock is held.
+    mov x0, x21                      // cpu
+    mov x1, x20                      // current id (round-robin start)
+    bl sched_pick_locked             // x0 = next id (0 = none), x1 = next base
+    mov x23, x0                      // x23 = next task id
+    mov x22, x1                      // x22 = next context base
 
-    // Mark next task as RUNNING. Use w10: x7 holds the next TCB base and must
-    // survive until the context restore below.
-    mov w10, #ST_RUNNING
-    str w10, [x7, #TCB_STATE]
+    cbnz x23, ty_have_task
+    // No runnable task on this CPU.
+    cbnz x21, ty_idle_ctx            // secondary CPU: use its idle context
+    // CPU0 falls back to task 0 (idle) TCB.
+    adrp x22, g_tcb_array
+    add x22, x22, :lo12:g_tcb_array
+    mov w9, #ST_RUNNING
+    str w9, [x22, #TCB_STATE]
+    b ty_publish
+ty_idle_ctx:
+    adrp x9, g_idle_tcb
+    add x9, x9, :lo12:g_idle_tcb
+    mov x10, #TCB_SIZE
+    mul x10, x21, x10
+    add x22, x9, x10
+    b ty_publish
+ty_have_task:
+    mov w9, #ST_RUNNING
+    str w9, [x22, #TCB_STATE]
+ty_publish:
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    str x23, [x9, x21, lsl #3]
 
-    // Restore next task's context.
-    ldp x19, x20, [x7, #TCB_X19]
-    ldp x21, x22, [x7, #TCB_X19 + 16]
-    ldp x23, x24, [x7, #TCB_X19 + 32]
-    ldp x25, x26, [x7, #TCB_X19 + 48]
-    ldp x27, x28, [x7, #TCB_X19 + 64]
-    ldr x29, [x7, #TCB_X29]
-    ldr x30, [x7, #TCB_X30]
-    ldr x10, [x7, #TCB_SP]
+    // Release the lock and restore interrupts.
+    adrp x9, g_sched_lock
+    add x9, x9, :lo12:g_sched_lock
+    stlr wzr, [x9]
+    msr daif, x19
+
+    // Restore next context: idle context needs only the scalar registers,
+    // while a real task also restores ELR/SPSR/TTBR0/TPIDR and NEON.
+    // Keep the base in x9 so x19-x22 can be loaded from it.
+    mov x9, x22
+    cbnz x23, ty_restore_full
+    cbnz x21, ty_restore_idle
+ty_restore_full:
+    ldp x19, x20, [x9, #TCB_X19]
+    ldp x21, x22, [x9, #TCB_X19 + 16]
+    ldp x23, x24, [x9, #TCB_X19 + 32]
+    ldp x25, x26, [x9, #TCB_X19 + 48]
+    ldp x27, x28, [x9, #TCB_X19 + 64]
+    ldr x29, [x9, #TCB_X29]
+    ldr x30, [x9, #TCB_X30]
+    ldr x10, [x9, #TCB_SP]
     mov sp, x10
-    ldr x10, [x7, #TCB_ELR]
+    ldr x10, [x9, #TCB_ELR]
     msr elr_el1, x10
-    ldr x10, [x7, #TCB_SPSR]
+    ldr x10, [x9, #TCB_SPSR]
     msr spsr_el1, x10
-    // Switch address space. Kernel-only tasks all share the kernel table, so
-    // the expensive invalidate is skipped unless the base actually changes.
-    ldr x10, [x7, #TCB_TTBR0]
+    ldr x10, [x9, #TCB_TTBR0]
     mrs x11, ttbr0_el1
     cmp x10, x11
     b.eq 5f
@@ -281,14 +317,22 @@ found_ready:
     dsb ish
     isb
 5:
-    ldr x10, [x7, #TCB_TPIDR]
+    ldr x10, [x9, #TCB_TPIDR]
     msr tpidr_el0, x10
-    RESTORE_NEON x7
-
+    RESTORE_NEON x9
     ret
-switch_done_noswitch:
-    // Nobody else ready and we are idle: resume the current task (no switch).
+ty_restore_idle:
+    ldp x19, x20, [x9, #TCB_X19]
+    ldp x21, x22, [x9, #TCB_X19 + 16]
+    ldp x23, x24, [x9, #TCB_X19 + 32]
+    ldp x25, x26, [x9, #TCB_X19 + 48]
+    ldp x27, x28, [x9, #TCB_X19 + 64]
+    ldr x29, [x9, #TCB_X29]
+    ldr x30, [x9, #TCB_X30]
+    ldr x10, [x9, #TCB_SP]
+    mov sp, x10
     ret
+.size task_yield, . - task_yield
 
 
 // sched_alloc_slot() -> x0 = free TCB index (1..MAX_TASKS-1) or -1,
@@ -301,6 +345,7 @@ sched_alloc_slot:
     add x1, x1, :lo12:g_tcb_array
     mov x2, #TCB_SIZE
     mov x0, #1
+
 1:
     cmp x0, #MAX_TASKS
     b.ge 2f
@@ -310,11 +355,24 @@ sched_alloc_slot:
     cbz w6, 5f
     add x0, x0, #1
     b 1b
+
+5:
+    // Zero the NEON save area (+160..+688) for the chosen slot.
+    add x9, x5, #TCB_Q0
+    add x10, x5, #TCB_SIZE
+6:
+    stp xzr, xzr, [x9], #16
+    cmp x9, x10
+    b.lo 6b
+    mov x1, x5                       // x1 = TCB base address
+    ret
 2:
     // Pass 2: reclaim any ST_EXITED slot that is not currently active
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x9, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x9, [x9, x10, lsl #3]
     mov x0, #1
 3:
     cmp x0, #MAX_TASKS
@@ -325,23 +383,13 @@ sched_alloc_slot:
     add x5, x1, x4
     ldr w6, [x5, #TCB_STATE]
     cmp w6, #ST_EXITED
-    b.eq 5f
+    b.eq 5b
 31:
     add x0, x0, #1
     b 3b
 4:
     mov x0, #-1
     mov x1, #0
-    ret
-5:
-    // Zero the NEON save area (+160..+688) for the chosen slot.
-    add x9, x5, #TCB_Q0
-    add x10, x5, #TCB_SIZE
-6:
-    stp xzr, xzr, [x9], #16
-    cmp x9, x10
-    b.lo 6b
-    mov x1, x5
     ret
 
 // ------------------------------------------------------------
@@ -356,12 +404,14 @@ task_create:
     mov x19, x0                      // entry
     mov x20, x1                      // stack_top
 
-    bl sched_alloc_slot
+    bl sched_alloc_slot              // x0 = task id, x1 = TCB base
     cmp x0, #0
     b.lt create_fail
-    bl tele_task_reset              // clear per-task telemetry (#181)
-    mov x3, x0
-    mov x5, x1
+
+    bl tele_task_reset              // clear per-task telemetry (#181); preserves x0/x1
+    bl sched_init_task_meta         // assigned CPU + affinity (#182); returns x0=id, preserves x1
+    mov x3, x0                       // task id
+    mov x5, x1                       // TCB pointer
     cbnz x20, 1f
     adrp x20, task_stacks
     add x20, x20, :lo12:task_stacks
@@ -398,7 +448,9 @@ task_create:
     str x20, [x5, #TCB_STACK]
     adrp x6, g_current_task
     add x6, x6, :lo12:g_current_task
-    ldr w6, [x6]
+    mrs x7, mpidr_el1
+    and x7, x7, #0xff
+    ldr x6, [x6, x7, lsl #3]
     str w6, [x5, #TCB_PPID]
     str wzr, [x5, #TCB_EXSTAT]
 
@@ -450,6 +502,7 @@ task_create_user:
     cmp x0, #0
     b.lt create_user_fail
     bl tele_task_reset              // clear per-task telemetry (#181)
+    bl sched_init_task_meta         // assigned CPU + affinity (#182)
     mov x22, x0
     mov x24, x1
     cbnz x20, user_slot_found
@@ -495,7 +548,9 @@ user_slot_found:
     // sched_alloc_slot already zeroed +160..688, this store keeps it explicit.
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr w9, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x9, [x9, x10, lsl #3]
     str w9, [x24, #TCB_PPID]
     str wzr, [x24, #TCB_EXSTAT]
 
@@ -721,9 +776,11 @@ task_sleep:
 
     // Locate the current TCB in a callee-saved register (x20): the call to
     // timer_uptime_ns below clobbers the caller-saved scratch registers.
-    adrp x9, g_current_task
-    add x9, x9, :lo12:g_current_task
-    ldr x9, [x9]
+    mrs x9, mpidr_el1
+    and x9, x9, #0xff
+    adrp x10, g_current_task
+    add x10, x10, :lo12:g_current_task
+    ldr x9, [x10, x9, lsl #3]
     adrp x20, g_tcb_array
     add x20, x20, :lo12:g_tcb_array
     mov x10, #TCB_SIZE
@@ -759,6 +816,20 @@ sched_wake:
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+
+    // Acquire scheduler lock (IRQs are already masked in the IRQ path, but
+    // save/restore DAIF for callers that might not be).
+    mrs x23, daif
+    msr daifset, #2
+    adrp x9, g_sched_lock
+    add x9, x9, :lo12:g_sched_lock
+    mov w11, #1
+1:
+    ldaxr w10, [x9]
+    cbnz w10, 1b
+    stxr w12, w11, [x9]
+    cbnz w12, 1b
 
     bl timer_uptime_ns
     mov x19, x0                      // now (ns)
@@ -784,6 +855,11 @@ sched_wake:
     add x20, x20, #1
     b 1b
 2:
+    adrp x9, g_sched_lock
+    add x9, x9, :lo12:g_sched_lock
+    stlr wzr, [x9]
+    msr daif, x23
+    ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
@@ -846,9 +922,11 @@ dump_loop:
 
     // SP: the live SP for the running task, the saved SP otherwise.
     ldr x0, [x21, #TCB_SP]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x10, [x9]
+    ldr x10, [x9, x10, lsl #3]
     cmp x20, x10
     b.ne 1f
     mov x0, x24
@@ -920,6 +998,8 @@ task_state_name:
 .global sched_init
 .type sched_init, @function
 sched_init:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
     adrp x0, g_tcb_array
     add x0, x0, :lo12:g_tcb_array
     // Task 0: state RUNNING, id 0, stack/entry filled on first yield.
@@ -938,7 +1018,19 @@ sched_init:
 
     adrp x1, g_current_task
     add x1, x1, :lo12:g_current_task
-    str xzr, [x1]
+    str xzr, [x1]                    // CPU0 current = 0 (idle task 0)
+
+    // CPU0 is always online; secondaries are added by smp_init (#182).
+    adrp x1, g_cpu_online_mask
+    add x1, x1, :lo12:g_cpu_online_mask
+    mov x2, #1
+    str x2, [x1]
+
+    // Enable the reschedule IPI (SGI 0) on the boot CPU (#182).
+    mov x0, #0
+    mov x1, #0x40
+    bl gic_route
+    ldp x29, x30, [sp], #16
     ret
 
 
@@ -950,6 +1042,435 @@ sched_init:
 .size task_dump, . - task_dump
 .size task_state_name, . - task_state_name
 .size sched_init, . - sched_init
+
+
+// ------------------------------------------------------------
+// SMP scheduler helpers (#182)
+// ------------------------------------------------------------
+
+// sched_current_task() -> x0 = calling CPU's current task id (0 = idle).
+.global sched_current_task
+.type sched_current_task, @function
+sched_current_task:
+    mrs x9, mpidr_el1
+    and x9, x9, #0xff
+    adrp x10, g_current_task
+    add x10, x10, :lo12:g_current_task
+    ldr x0, [x10, x9, lsl #3]
+    ret
+.size sched_current_task, . - sched_current_task
+
+// sched_cpu_id() -> x0 = callee's MPIDR aff0 (logical CPU number).
+.global sched_cpu_id
+.type sched_cpu_id, @function
+sched_cpu_id:
+    mrs x9, mpidr_el1
+    and x0, x9, #0xff
+    ret
+.size sched_cpu_id, . - sched_cpu_id
+
+// sched_set_online_mask(x0 = mask) — publish CPUs available for scheduling.
+// Called by smp_init once secondaries have reported online.
+.global sched_set_online_mask
+.type sched_set_online_mask, @function
+sched_set_online_mask:
+    adrp x9, g_cpu_online_mask
+    add x9, x9, :lo12:g_cpu_online_mask
+    cbnz x0, 1f
+    mov x0, #1
+1:
+    str x0, [x9]
+    ret
+.size sched_set_online_mask, . - sched_set_online_mask
+
+// sched_pick_cpu_mask(x0 = allowed mask) -> x0 = least-loaded allowed CPU.
+// Uses only x9-x15 (preserves x1 and callee-saved regs).
+.type sched_pick_cpu_mask, @function
+sched_pick_cpu_mask:
+    mov x8, x0                       // allowed mask
+    mov x12, #0                      // best cpu
+    mov x13, #-1                     // best load
+    mov x14, #0                      // candidate cpu
+spcm_cpu:
+    cmp x14, #8
+    b.hs spcm_done
+    mov x15, #1
+    lsl x15, x15, x14
+    tst x8, x15
+    b.eq spcm_next
+    // count READY/RUNNING tasks assigned to x14
+    mov x9, #0                       // load
+    mov x10, #1                      // task id
+spcm_task:
+    cmp x10, #MAX_TASKS
+    b.hs spcm_have_load
+    adrp x11, g_tcb_array
+    add x11, x11, :lo12:g_tcb_array
+    mov x15, #TCB_SIZE
+    mul x15, x10, x15
+    add x11, x11, x15
+    ldr w15, [x11, #TCB_STATE]
+    cmp w15, #ST_READY
+    b.eq spcm_count
+    cmp w15, #ST_RUNNING
+    b.ne spcm_tnext
+spcm_count:
+    adrp x11, g_task_cpu
+    add x11, x11, :lo12:g_task_cpu
+    ldr x15, [x11, x10, lsl #3]
+    cmp x15, x14
+    b.ne spcm_tnext
+    add x9, x9, #1
+spcm_tnext:
+    add x10, x10, #1
+    b spcm_task
+spcm_have_load:
+    cmp x9, x13
+    b.hs spcm_next
+    mov x13, x9
+    mov x12, x14
+spcm_next:
+    add x14, x14, #1
+    b spcm_cpu
+spcm_done:
+    mov x0, x12
+    ret
+.size sched_pick_cpu_mask, . - sched_pick_cpu_mask
+
+// sched_init_task_meta(x0 = task id) — set default affinity (online mask)
+// and least-loaded assigned CPU. Preserves x1; clobbers x9-x15 only.
+.global sched_init_task_meta
+.type sched_init_task_meta, @function
+sched_init_task_meta:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    cmp x0, #MAX_TASKS
+    b.hs simm_ret
+    mov x3, x0                       // task id (preserved across helper)
+    adrp x9, g_cpu_online_mask
+    add x9, x9, :lo12:g_cpu_online_mask
+    ldr x4, [x9]
+    cbnz x4, 1f
+    mov x4, #1
+1:
+    adrp x9, g_task_affinity
+    add x9, x9, :lo12:g_task_affinity
+    str x4, [x9, x3, lsl #3]
+    mov x0, x4
+    bl sched_pick_cpu_mask           // preserves x1 (TCB base) and x3
+
+    adrp x9, g_task_cpu
+    add x9, x9, :lo12:g_task_cpu
+    str x0, [x9, x3, lsl #3]
+    mov x0, x3                       // return task id, not assigned CPU
+simm_ret:
+    ldp x29, x30, [sp], #16
+    ret
+.size sched_init_task_meta, . - sched_init_task_meta
+
+// sched_set_affinity(x0 = task id, x1 = cpu mask) — update affinity hint.
+// Constrains mask to online CPUs; if the task is not running and its
+// assigned CPU is disallowed, reassign it to the lowest allowed CPU.
+.global sched_set_affinity
+.type sched_set_affinity, @function
+sched_set_affinity:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+
+    mov x19, x0
+    mov x20, x1
+    cbz x19, ssa_done
+    cmp x19, #MAX_TASKS
+    b.hs ssa_done
+
+    adrp x9, g_cpu_online_mask
+    add x9, x9, :lo12:g_cpu_online_mask
+    ldr x10, [x9]
+    cbz x10, 1f
+    and x20, x20, x10
+    cbnz x20, 1f
+    mov x20, x10
+1:
+
+    mrs x21, daif
+    msr daifset, #2
+    adrp x9, g_sched_lock
+    add x9, x9, :lo12:g_sched_lock
+    mov w11, #1
+2:
+    ldaxr w10, [x9]
+    cbnz w10, 2b
+    stxr w12, w11, [x9]
+    cbnz w12, 2b
+
+    adrp x9, g_task_affinity
+    add x9, x9, :lo12:g_task_affinity
+    str x20, [x9, x19, lsl #3]
+
+    // If the task is not RUNNING and its assigned CPU is not allowed, move
+    // it to the lowest allowed CPU.
+    adrp x9, g_tcb_array
+    add x9, x9, :lo12:g_tcb_array
+    mov x10, #TCB_SIZE
+    mul x10, x19, x10
+    add x9, x9, x10
+    ldr w10, [x9, #TCB_STATE]
+    cmp w10, #ST_RUNNING
+    b.eq ssa_unlock
+
+    adrp x9, g_task_cpu
+    add x9, x9, :lo12:g_task_cpu
+    ldr x10, [x9, x19, lsl #3]
+    mov x11, #1
+    lsl x11, x11, x10
+    tst x11, x20
+    b.ne ssa_unlock
+    // lowest set bit of mask
+    rbit x11, x20
+    clz x11, x11
+    str x11, [x9, x19, lsl #3]
+
+ssa_unlock:
+    adrp x9, g_sched_lock
+    add x9, x9, :lo12:g_sched_lock
+    stlr wzr, [x9]
+    msr daif, x21
+ssa_done:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size sched_set_affinity, . - sched_set_affinity
+
+// sched_pin_cpu(x0 = task id, x1 = preferred cpu) — affinity hint helper.
+// Pins to that CPU when it is online; otherwise leaves the task unpinned
+// (online mask) so single-core boots still run it.
+.global sched_pin_cpu
+.type sched_pin_cpu, @function
+sched_pin_cpu:
+    adrp x9, g_cpu_online_mask
+    add x9, x9, :lo12:g_cpu_online_mask
+    ldr x10, [x9]
+    mov x11, #1
+    lsl x11, x11, x1
+    tst x10, x11
+    b.eq 1f
+    mov x1, x11
+    b sched_set_affinity
+1:
+    mov x1, x10
+    b sched_set_affinity
+.size sched_pin_cpu, . - sched_pin_cpu
+
+// sched_pick_locked(x0 = cpu, x1 = current id) -> x0 = next task id or 0,
+//                                            x1 = next TCB base.
+// Scheduler lock must be held. Clobbers x0-x15; preserves x16-x30.
+.type sched_pick_locked, @function
+sched_pick_locked:
+    mov x8, x0                       // cpu
+    mov x9, x1                       // current id
+    mov x10, #0                      // pass 0 = own queue, 1 = steal
+spl_pass:
+    mov x11, #1                      // k = 1..MAX_TASKS-1
+spl_k:
+    cmp x11, #MAX_TASKS
+    b.hs spl_next_pass
+    add x12, x9, x11
+    and x12, x12, #7                 // id = (current + k) & 7
+    cbz x12, spl_k_next
+    mov x13, #TCB_SIZE
+    mul x13, x12, x13
+    adrp x14, g_tcb_array
+    add x14, x14, :lo12:g_tcb_array
+    add x14, x14, x13                // candidate TCB base
+    ldr w15, [x14, #TCB_STATE]
+    cmp w15, #ST_READY
+    b.ne spl_k_next
+    // affinity check: allowed on this CPU?
+    adrp x15, g_task_affinity
+    add x15, x15, :lo12:g_task_affinity
+    ldr x13, [x15, x12, lsl #3]
+    mov x15, #1
+    lsl x15, x15, x8
+    tst x13, x15
+    b.eq spl_k_next
+    // assigned CPU check
+    adrp x15, g_task_cpu
+    add x15, x15, :lo12:g_task_cpu
+    ldr x13, [x15, x12, lsl #3]
+    cbz x10, spl_check_own
+    // pass 1: steal from another CPU (load balancing)
+    str x8, [x15, x12, lsl #3]
+    mov x0, x12
+    mov x1, x14
+    ret
+spl_check_own:
+    cmp x13, x8
+    b.ne spl_k_next
+    mov x0, x12
+    mov x1, x14
+    ret
+spl_k_next:
+    add x11, x11, #1
+    b spl_k
+spl_next_pass:
+    cmp x10, #1
+    b.hs spl_none
+    mov x10, #1
+    b spl_pass
+spl_none:
+    mov x0, #0
+    mov x1, #0
+    ret
+.size sched_pick_locked, . - sched_pick_locked
+
+// sched_enter_next_task() — called (bl) by a secondary CPU's idle loop.
+// Saves the idle loop context into its per-CPU idle TCB; if a READY task is
+// available it switches into it (returning later when the task yields back).
+// If no task is ready it returns immediately to the caller (which wfi's).
+.global sched_enter_next_task
+.type sched_enter_next_task, @function
+sched_enter_next_task:
+    mrs x9, mpidr_el1
+    and x9, x9, #0xff                // cpu
+    mov x10, #TCB_SIZE
+    mul x10, x9, x10
+    adrp x17, g_idle_tcb
+    add x17, x17, :lo12:g_idle_tcb
+    add x17, x17, x10                // x17 = idle TCB base (scratch, preserved by pick)
+    // Save idle loop context (x19-x28, x29, x30, sp) before clobbering.
+    stp x19, x20, [x17, #TCB_X19]
+    stp x21, x22, [x17, #TCB_X19 + 16]
+    stp x23, x24, [x17, #TCB_X19 + 32]
+    stp x25, x26, [x17, #TCB_X19 + 48]
+    stp x27, x28, [x17, #TCB_X19 + 64]
+    str x29, [x17, #TCB_X29]
+    str x30, [x17, #TCB_X30]
+    mov x10, sp
+    str x10, [x17, #TCB_SP]
+
+    mov x21, x9                      // x21 = cpu id (preserved by pick)
+    mrs x19, daif
+    msr daifset, #2
+    adrp x9, g_sched_lock
+    add x9, x9, :lo12:g_sched_lock
+    mov w11, #1
+1:
+    ldaxr w10, [x9]
+    cbnz w10, 1b
+    stxr w12, w11, [x9]
+    cbnz w12, 1b
+
+    mov x0, x21
+    mov x1, #0
+    bl sched_pick_locked             // preserves x19-x28 (incl. x24 base)
+    mov x23, x0                      // next id
+    mov x22, x1                      // next base
+    cbz x23, sen_no_task
+
+    mov w9, #ST_RUNNING
+    str w9, [x22, #TCB_STATE]
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    str x23, [x9, x21, lsl #3]
+
+    adrp x9, g_sched_lock
+    add x9, x9, :lo12:g_sched_lock
+    stlr wzr, [x9]
+    msr daif, x19
+
+    // Restore task context from x22 (forked from task_yield restore).
+    mov x9, x22
+    ldp x19, x20, [x9, #TCB_X19]
+    ldp x21, x22, [x9, #TCB_X19 + 16]
+    ldp x23, x24, [x9, #TCB_X19 + 32]
+    ldp x25, x26, [x9, #TCB_X19 + 48]
+    ldp x27, x28, [x9, #TCB_X19 + 64]
+    ldr x29, [x9, #TCB_X29]
+    ldr x30, [x9, #TCB_X30]
+    ldr x10, [x9, #TCB_SP]
+    mov sp, x10
+    ldr x10, [x9, #TCB_ELR]
+    msr elr_el1, x10
+    ldr x10, [x9, #TCB_SPSR]
+    msr spsr_el1, x10
+    ldr x10, [x9, #TCB_TTBR0]
+    mrs x11, ttbr0_el1
+    cmp x10, x11
+    b.eq 5f
+    msr ttbr0_el1, x10
+    dsb ish
+    tlbi vmalle1
+    dsb ish
+    isb
+5:
+    ldr x10, [x9, #TCB_TPIDR]
+    msr tpidr_el0, x10
+    RESTORE_NEON x9
+    ret
+
+sen_no_task:
+    adrp x9, g_sched_lock
+    add x9, x9, :lo12:g_sched_lock
+    stlr wzr, [x9]
+    msr daif, x19
+    // Reload idle registers (x17 holds idle TCB base) and return to loop.
+    ldp x19, x20, [x17, #TCB_X19]
+    ldp x21, x22, [x17, #TCB_X19 + 16]
+    ldp x23, x24, [x17, #TCB_X19 + 32]
+    ldp x25, x26, [x17, #TCB_X19 + 48]
+    ldp x27, x28, [x17, #TCB_X19 + 64]
+    ldr x29, [x17, #TCB_X29]
+    ldr x30, [x17, #TCB_X30]
+    ldr x10, [x17, #TCB_SP]
+    mov sp, x10
+    ret
+.size sched_enter_next_task, . - sched_enter_next_task
+
+// sched_cpu_idle_loop — secondary CPU scheduler loop (CPU c > 0).
+// Runs on the secondary's boot stack with IRQs enabled. When no task is
+// ready it parks in wfi (woken by timer ticks or the resched IPI).
+.global sched_cpu_idle_loop
+.type sched_cpu_idle_loop, @function
+sched_cpu_idle_loop:
+    bl sched_enter_next_task
+    wfi
+    b sched_cpu_idle_loop
+.size sched_cpu_idle_loop, . - sched_cpu_idle_loop
+
+// sched_cpu_setup(x0 = cpu) — initialise per-CPU scheduler state before a
+// secondary enters sched_cpu_idle_loop. Clobbers x9-x10.
+.global sched_cpu_setup
+.type sched_cpu_setup, @function
+sched_cpu_setup:
+    cmp x0, #8
+    b.hs 1f
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    str xzr, [x9, x0, lsl #3]
+    adrp x9, g_percpu_need_resched
+    add x9, x9, :lo12:g_percpu_need_resched
+    str xzr, [x9, x0, lsl #3]
+1:
+    ret
+.size sched_cpu_setup, . - sched_cpu_setup
+
+// sched_kick_cpu(x0 = cpu) — send a reschedule IPI (SGI 0) to wake a core.
+.global sched_kick_cpu
+.type sched_kick_cpu, @function
+sched_kick_cpu:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    cmp x0, #8
+    b.hs 1f
+    mov x1, #0
+    bl gic_send_ipi
+1:
+    ldp x29, x30, [sp], #16
+    ret
+.size sched_kick_cpu, . - sched_kick_cpu
 
 .section .rodata
 msg_task_hdr:

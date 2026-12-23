@@ -8,14 +8,25 @@ unverified.
 
 This change proves that the payload can start the other A53 cores, that a
 secondary can install the vector table, enable the MMU with the page tables
-core 0 built, reach shared MMIO and report its `MPIDR_EL1`. It does **not**
-make the scheduler SMP-safe: secondaries park in `wfi` and never run tasks.
+core 0 built, reach shared MMIO and report its `MPIDR_EL1`. The `SMP_BRINGUP`
+image keeps secondaries parked in `wfi`; the SMP scheduler (`#182`) is a
+separate opt-in image (`SMP_SCHED`) and the MT6795 production path.
 
-That is deliberate. `kernel/sched/sched.S` keeps one global TCB array and one
-`g_current_task`; per-core run queues and spinlocks are a separate change.
-Keeping the secondaries parked satisfies the #25 acceptance criterion ("at
-least one secondary core executes code and reports its MPIDR") without risking
-the single-core scheduler.
+## SMP scheduler integration (#182)
+
+- `kernel/sched/sched.S` keeps a global TCB array with a spinlock and
+  per-CPU current-task/idle/IRQ state (`g_current_task[8]`, `g_idle_tcb[8]`).
+  New tasks are placed on the least-loaded online CPU and `task_yield`
+  steals from other CPUs when a core has no local READY task.
+- Affinity hints are set with `sched_pin_cpu` / `sched_set_affinity`; the
+  shell prefers CPU0, the AI supervisor CPU1, and the LLM daemon CPU2.
+- SGI 0 is the cross-core reschedule IPI (`gic_send_ipi`); the IRQ handler
+  marks `g_percpu_need_resched` and counts the IPI. Idle secondaries park in
+  `wfi` and wake on timer/IPI.
+- `smp_sched_start` flips `g_smp_sched_release`, wakes parked secondaries,
+  and raises SGI 0 to each online secondary. `tests/unit/test_smp_sched.sh`
+  boots `-DSMP_SCHED -smp 4` and verifies four CPU-bound workers on four
+  distinct cores, delivered IPIs and no faults.
 
 ## Method: PSCI `CPU_ON`
 
@@ -135,9 +146,11 @@ It also fails on a data abort, undefined instruction or panic in any run.
 - **Legacy release address not implemented.** If PSCI `CPU_ON` fails on the
   phone, the fallback from `PLAN.md` §3.5 is `mt-boot` at `0x40000200`. That
   needs its own bring-up and evidence.
-- **Scheduler is still single-core.** Per-core run queues, a per-CPU current
-  task and spinlocks are required before secondaries run kernel threads. Until
-  then they stay in `wfi`.
+- **Scheduler is now SMP-aware (#182).** Per-CPU current/idle state, a
+  spinlocked global run queue with steal-based load balancing, affinity
+  hints, reschedule IPIs and idle `wfi` parking are implemented and covered by
+  the `SMP_SCHED` 4-core test; `SMP_BRINGUP` behaviour is preserved for the
+  existing `test_smp.sh` cases.
 
 ## References
 

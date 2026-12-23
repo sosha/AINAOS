@@ -465,6 +465,12 @@ do_launch:
     b.eq launch_fail
     mov x19, x0                      // pid
 
+    // CPU affinity hint (#182): prefer CPU2 for the LLM daemon so its
+    // inference loop runs alongside GUI/other cores. sched_pin_cpu falls
+    // back to the online mask on single-core boots.
+    mov x1, #2
+    bl sched_pin_cpu
+
     adrp x9, g_llm_pid
     add x9, x9, :lo12:g_llm_pid
     str x19, [x9]
@@ -747,7 +753,9 @@ st_done:
     ldp x29, x30, [sp], #16
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x0, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x0, [x9, x10, lsl #3]
     mov x1, #0                       // exit code (#53)
     bl task_exit
 1:

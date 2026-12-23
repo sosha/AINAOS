@@ -379,7 +379,9 @@ win_touch_read:
 
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x0, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x0, [x9, x10, lsl #3]
     bl win_is_owner
     cbz x0, 8f
 
@@ -503,7 +505,9 @@ win_flush_current:
 
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x0, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x0, [x9, x10, lsl #3]
     bl win_is_owner
     cbz x0, 8f
 

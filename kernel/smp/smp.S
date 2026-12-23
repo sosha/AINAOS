@@ -25,10 +25,11 @@
 // park at _start on g_smp_release and join this same path via
 // secondary_reset_entry once smp_init sets their flag (phase A).
 //
-// The scheduler is still single-core (P2-05), so secondaries never run tasks:
-// parking keeps them from touching the TCB array until per-core run queues and
-// spinlocks exist. Starting them only proves CPU_ON works and that a secondary
-// can reach shared MMIO, which is exactly the #25 acceptance criterion.
+// The scheduler is SMP-aware (#182): secondaries stay parked at
+// secondary_wait_sched until smp_sched_start releases them, then join the
+// shared TCB scheduler, run tasks, and park in wfi when idle. The
+// SMP_BRINGUP image leaves the gate closed, preserving the #25 park-only
+// behaviour.
 
 .equ MAX_CPUS,             8
 .equ SECONDARY_STACK_SIZE, 4096
@@ -43,6 +44,13 @@
 g_smp_release:
     .zero MAX_CPUS * 8
 
+// Scheduler release gate (#182): secondaries stay parked until
+// smp_sched_start() sets this to 1 and wakes them.
+.balign 8
+.global g_smp_sched_release
+g_smp_sched_release:
+    .zero 8
+
 .section .bss
 .align 12
 // One 4 KiB stack per possible CPU. Indexed by aff0; CPU 0 uses the boot stack
@@ -50,6 +58,13 @@ g_smp_release:
 .global secondary_stacks
 secondary_stacks:
     .skip SECONDARY_STACK_SIZE * MAX_CPUS
+
+// Per-CPU progress counters for the SMP_SCHED acceptance image (indexed by
+// CPU): last reported CPU-bound iteration count.
+.align 8
+.global g_smp_worker_progress
+g_smp_worker_progress:
+    .zero MAX_CPUS * 8
 
 .align 8
 .global g_smp_started
@@ -65,6 +80,10 @@ g_smp_online:
 .global g_smp_cpu_online
 g_smp_cpu_online:
     .zero MAX_CPUS * 8               // per-CPU arrival flags (aff0-indexed)
+
+.global g_smp_ipi_count
+g_smp_ipi_count:
+    .zero 8                          // SGIs delivered (cross-core resched IPIs)
 
 .align 4
 // Serialises the multi-line CPU_ON report. Secondaries all write the same
@@ -193,6 +212,28 @@ smp_init:
     b 4b
 
 3:
+    // Publish the CPU online mask to the scheduler (#182): boot CPU + every
+    // core whose arrival flag is set.
+    mov x24, #1
+    lsl x24, x24, x23                // boot CPU bit
+    adrp x21, g_smp_cpu_online
+    add x21, x21, :lo12:g_smp_cpu_online
+    mov x22, #0
+smp_mask_loop:
+    cmp x22, #MAX_CPUS
+    b.hs smp_mask_done
+    ldr x9, [x21, x22, lsl #3]
+    cbz x9, smp_mask_next
+    mov x10, #1
+    lsl x10, x10, x22
+    orr x24, x24, x10
+smp_mask_next:
+    add x22, x22, #1
+    b smp_mask_loop
+smp_mask_done:
+    mov x0, x24
+    bl sched_set_online_mask
+
     // Hold the same lock the secondaries use so the summary cannot interleave
     // with a late secondary line.
     bl smp_console_lock
@@ -327,13 +368,196 @@ secondary_common:
     stxr w3, x2, [x1]
     cbnz w3, 1b
 
+    // Join the SMP scheduler preparation while IRQs are still masked:
+    // per-CPU scheduler slot, this CPU's GICC interface, and SGI 0 (the
+    // reschedule IPI) so an IPI raised by smp_sched_start stays pending
+    // until IRQs are unmasked below.
+    mrs x0, mpidr_el1
+    and x0, x0, #0xff
+    bl sched_cpu_setup
+    bl gic_cpu_init
+    mov x0, #0                       // SGI 0 = reschedule IPI
+    mov x1, #0x40                    // priority
+    bl gic_route
+
+    b secondary_wait_sched
+
+// Parked secondary: wait until the scheduler is released (#182). In the
+// plain SMP_BRINGUP image the gate stays 0, so this is the historic park loop.
 secondary_park:
     wfi
-    b secondary_park
+secondary_wait_sched:
+    adrp x1, g_smp_sched_release
+    add x1, x1, :lo12:g_smp_sched_release
+    ldr x2, [x1]
+    cbz x2, secondary_park
+
+    // Released: enable this CPU's timer PPI, arm the generic timer, unmask
+    // IRQs and enter the idle scheduler loop (parks in wfi when no task is
+    // ready, which is what makes idle secondary cores quiet).
+    adrp x9, g_board_timer_ppi
+    add x9, x9, :lo12:g_board_timer_ppi
+    ldr w0, [x9]
+    mov x1, #0x40
+    bl gic_route
+    bl timer_rearm
+    mov x0, #1
+    msr cntp_ctl_el0, x0
+    isb
+    msr daifclr, #2                  // unmask IRQs (leave D/A/F masked)
+    b sched_cpu_idle_loop
 
 .size secondary_entry, . - secondary_entry
 
+// ------------------------------------------------------------
+// smp_sched_start() — release parked secondaries into the scheduler.
+// Called by the boot CPU after the initial tasks exist and just before it
+// yields for the first time (#182).
+// ------------------------------------------------------------
+.global smp_sched_start
+.type smp_sched_start, @function
+smp_sched_start:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+
+    adrp x9, g_smp_sched_release
+    add x9, x9, :lo12:g_smp_sched_release
+    mov x10, #1
+    str x10, [x9]
+    dsb ish
+    sev                              // wake secondaries parked in wfi
+
+    // Cross-core reschedule IPI to each secondary that reported online.
+    adrp x19, g_smp_cpu_online
+    add x19, x19, :lo12:g_smp_cpu_online
+    mov x20, #1
+sss_loop:
+    cmp x20, #MAX_CPUS
+    b.hs sss_done
+    ldr x9, [x19, x20, lsl #3]
+    cbz x9, sss_next
+    mov x0, x20
+    mov x1, #0                       // SGI 0 = reschedule IPI
+    bl gic_send_ipi
+sss_next:
+    add x20, x20, #1
+    b sss_loop
+sss_done:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size smp_sched_start, . - smp_sched_start
+
+// ------------------------------------------------------------
+// SMP_SCHED acceptance image helpers (#182).
+//
+// smp_sched_test_setup creates four CPU-bound kernel tasks. task_create's
+// sched_init_task_meta assigns each new task to the least-loaded online CPU,
+// so on a 4-core QEMU the four workers land on CPUs 0..3.
+//
+// Each worker spins in a tight loop (never yielding: the cooperative
+// scheduler cannot timeslice) and periodically reports its task id, the CPU
+// it is actually running on, its iteration count and the IPI counter. Seeing
+// all four workers advance proves they run concurrently on distinct cores;
+// a single core could only ever run the first worker.
+// ------------------------------------------------------------
+.global smp_sched_test_setup
+.type smp_sched_test_setup, @function
+smp_sched_test_setup:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+
+    mov x19, #4                      // create four worker tasks
+setup_loop:
+    adr x0, smp_worker_entry
+    mov x1, #0                       // auto-allocate per-task kernel stack
+    bl task_create
+    cmp x0, #0
+    b.lt setup_fail
+    subs x19, x19, #1
+    b.ne setup_loop
+
+    bl smp_console_lock
+    adr x0, msg_sched_created
+    bl uart_puts
+    bl smp_console_unlock
+    b setup_done
+
+setup_fail:
+    bl smp_console_lock
+    adr x0, msg_sched_fail
+    bl uart_puts
+    bl smp_console_unlock
+setup_done:
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size smp_sched_test_setup, . - smp_sched_test_setup
+
+// Worker task entry. Callee-saved x19 = completed iteration batches.
+.type smp_worker_entry, @function
+smp_worker_entry:
+    mov x19, #0
+worker_outer:
+    mov x20, #0x80000                // CPU-bound inner loop
+worker_inner:
+    add x21, x21, #1
+    subs x20, x20, #1
+    b.ne worker_inner
+    add x19, x19, #1
+
+    bl sched_current_task
+    mov x22, x0                      // task id
+    bl sched_cpu_id
+    mov x23, x0                      // cpu id
+    adrp x9, g_smp_ipi_count
+    add x9, x9, :lo12:g_smp_ipi_count
+    ldr x24, [x9]                    // cross-core IPIs delivered so far
+
+    bl smp_console_lock
+    adr x0, msg_sched_worker
+    bl uart_puts
+    mov x0, x22
+    bl uart_putdec
+    adr x0, msg_sched_cpu
+    bl uart_puts
+    mov x0, x23
+    bl uart_putdec
+    adr x0, msg_sched_iter
+    bl uart_puts
+    mov x0, x19
+    bl uart_putdec
+    adr x0, msg_sched_ipi
+    bl uart_puts
+    mov x0, x24
+    bl uart_putdec
+    adr x0, msg_sched_crlf
+    bl uart_puts
+    bl smp_console_unlock
+
+    adrp x9, g_smp_worker_progress
+    add x9, x9, :lo12:g_smp_worker_progress
+    str x19, [x9, x23, lsl #3]
+    b worker_outer
+.size smp_worker_entry, . - smp_worker_entry
+
 .section .rodata
+msg_sched_created:
+    .asciz "SMP-SCHED: created 4 CPU-bound worker tasks\r\n"
+msg_sched_fail:
+    .asciz "SMP-SCHED: worker task creation failed\r\n"
+msg_sched_worker:
+    .asciz "SMP-SCHED: task "
+msg_sched_cpu:
+    .asciz " cpu "
+msg_sched_iter:
+    .asciz " iter "
+msg_sched_ipi:
+    .asciz " ipi "
+msg_sched_crlf:
+    .asciz "\r\n"
 msg_smp_started:
     .asciz "SMP: started "
 msg_smp_started_tail:

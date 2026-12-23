@@ -281,6 +281,8 @@ __memsvc_blob_end:
 .balign 8
 g_memsvc_pid:       .skip 8
 g_memsvc_announced: .skip 8
+.global g_memsvc_persist_loaded
+g_memsvc_persist_loaded: .skip 8        // 1 once the AFS load ran (or ENOENT)
 
 .section .text
 .align 4

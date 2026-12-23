@@ -28,7 +28,7 @@ g_tele_task_prio:
     .zero 8 * 8                        // per-task priority (0 = normal)
 .global g_tele_idle_ticks
 g_tele_idle_ticks:
-    .zero 8                            // ticks spent in the idle task
+    .zero 8 * 8                        // per-CPU idle ticks (#182)
 
 .section .text
 .align 4
@@ -40,9 +40,11 @@ g_tele_idle_ticks:
 .global tele_tick
 .type tele_tick, @function
 tele_tick:
+    mrs x12, mpidr_el1
+    and x12, x12, #0xff              // cpu id (#182)
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x10, [x9]
+    ldr x10, [x9, x12, lsl #3]
     cbz x10, tele_tick_idle
     cmp x10, #8
     b.hs tele_tick_ret
@@ -56,6 +58,7 @@ tele_tick:
 tele_tick_idle:
     adrp x9, g_tele_idle_ticks
     add x9, x9, :lo12:g_tele_idle_ticks
+    add x9, x9, x12, lsl #3
     ldr x11, [x9]
     add x11, x11, #1
     str x11, [x9]
@@ -138,7 +141,14 @@ tele_task_tp_zero:
 tele_idle_ticks:
     adrp x9, g_tele_idle_ticks
     add x9, x9, :lo12:g_tele_idle_ticks
-    ldr x0, [x9]
+    mov x0, #0
+    mov x10, #0
+1:
+    ldr x11, [x9, x10, lsl #3]
+    add x0, x0, x11
+    add x10, x10, #1
+    cmp x10, #8
+    b.lo 1b
     ret
 .size tele_idle_ticks, . - tele_idle_ticks
 

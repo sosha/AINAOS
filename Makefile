@@ -37,6 +37,9 @@ SOAK_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).soak.S
 SCHED_ELF    := $(BUILD)/ainaos.$(PLATFORM).scheddemo.elf
 SCHED_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).scheddemo.nosym.elf
 SCHED_SYMTAB := $(BUILD)/symtab.$(PLATFORM).scheddemo.S
+SMP_SCHED_ELF    := $(BUILD)/ainaos.$(PLATFORM).smpsched.elf
+SMP_SCHED_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).smpsched.nosym.elf
+SMP_SCHED_SYMTAB := $(BUILD)/symtab.$(PLATFORM).smpsched.S
 POLL_ELF     := $(BUILD)/ainaos.$(PLATFORM).polled.elf
 POLL_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).polled.nosym.elf
 POLL_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).polled.S
@@ -195,7 +198,7 @@ ifeq ($(START_MARKERS),1)
     AARCH64_FLAGS += -DSTART_MARKERS
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf coreelf buddyelf soakelf scheddemo shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf ledelf
+.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf coreelf buddyelf soakelf scheddemo smpsched smpschedelf shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf ledelf
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -292,6 +295,21 @@ $(SCHED_ELF): $(PAYLOAD_SRCS) $(LDS) $(SCHED_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DSCHED_DEMO -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SCHED_SYMTAB)
 
 scheddemo: $(SCHED_ELF)
+
+# SMP scheduler / load-balancing acceptance image (#182): four CPU-bound
+# kernel tasks spread across four cores. QEMU only (-smp 4).
+$(SMP_SCHED_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DSMP_SCHED -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(SMP_SCHED_SYMTAB): $(SMP_SCHED_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(SMP_SCHED_NOSYM) --out $@
+
+$(SMP_SCHED_ELF): $(PAYLOAD_SRCS) $(LDS) $(SMP_SCHED_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DSMP_SCHED -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SMP_SCHED_SYMTAB)
+
+smpschedelf: $(SMP_SCHED_ELF)
+smpsched: $(SMP_SCHED_ELF)
 
 # Polled-RX shell image: exercises the uart_getc_nb hardware fallback used on
 # MT6795 until its UART IRQ is wired. Built from the same kernel sources.

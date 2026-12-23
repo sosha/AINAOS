@@ -302,7 +302,9 @@ sys_exit:
     mov x19, x0                      // user exit code
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x0, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x0, [x9, x10, lsl #3]
     mov x1, x19                      // task_exit(id=x0, code=x1) (#53)
     bl task_exit
     bl task_yield
@@ -385,7 +387,9 @@ sys_sleep:
 sys_getpid:
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x0, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x0, [x9, x10, lsl #3]
     b sys_return
 
 // time() -> monotonic nanoseconds
@@ -415,14 +419,18 @@ sys_fb_info:
     mov x0, x19
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x1, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x1, [x9, x10, lsl #3]
     bl win_fb_info                   // x0 = 0 ok / 1 not-owner / -ENODEV
     cmp x0, #1
     b.ne sys_return
 
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x0, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x0, [x9, x10, lsl #3]
     bl user_map_fb
     mov x20, x0                      // mapped user VA (0 if no FB)
     mov x0, #0
@@ -460,7 +468,9 @@ sys_touch_read:
 sys_ai_start:
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x0, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x0, [x9, x10, lsl #3]
     cmp x0, #1
     b.ne 1f
     bl llm_launch_daemon
@@ -571,7 +581,9 @@ sys_ipc_send:
 
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr w1, [x9]                     // src_pid
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x1, [x9, x10, lsl #3]                     // src_pid
     mov x0, x19
     mov x2, x20
     mov x3, x21
@@ -597,7 +609,9 @@ sys_ipc_recv:
 1:
     adrp x23, g_current_task
     add x23, x23, :lo12:g_current_task
-    ldr x23, [x23]                   // cur_pid
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x23, [x23, x10, lsl #3]                   // cur_pid
     adrp x24, ipc_count
     add x24, x24, :lo12:ipc_count
 recv_wait:
@@ -656,7 +670,9 @@ sys_shm_map:
     b.hi sys_inval
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x21, [x9]                    // current task id
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x21, [x9, x10, lsl #3]                    // current task id
     cbz x21, sys_inval
     cbnz x19, shm_region_other
     // region 0: buddy-backed private >2MB slab (#168)
@@ -673,7 +689,9 @@ sys_shm_map:
     mov x23, x0                      // buddy PA
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x0, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x0, [x9, x10, lsl #3]
     mov x1, #0                       // region 0
     mov x2, x23                      // buddy-backed PA
     mov x3, x22                      // size
@@ -689,7 +707,9 @@ shm_region_other:
     b.ne sys_inval
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x0, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x0, [x9, x10, lsl #3]
     mov x1, #1                       // region 1 shared window
     movz x2, #0x5800, lsl #16        // USER_SHM_PA 0x58000000
     mov x3, x20
@@ -714,7 +734,9 @@ sys_wait:
 1:
     adrp x20, g_current_task
     add x20, x20, :lo12:g_current_task
-    ldr x20, [x20]                   // x20 = current pid (the parent)
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x20, [x20, x10, lsl #3]                   // x20 = current pid (the parent)
     cmn x22, #1
     b.eq wait_loop                   // -1: any child
     cmp x22, #1
@@ -845,7 +867,9 @@ sys_kill:
     b.ge sys_inval
     adrp x20, g_current_task
     add x20, x20, :lo12:g_current_task
-    ldr x20, [x20]                   // x20 = current pid
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x20, [x20, x10, lsl #3]                   // x20 = current pid
     cmp x19, x20
     b.ne 1f
     mov x0, x19
@@ -891,7 +915,9 @@ sys_kill:
 sys_reboot:
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr w9, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x9, [x9, x10, lsl #3]
     cmp w9, #1
     b.ne sys_eperm                  // only PID 1 (init) may reboot
     movz x0, #0x0009
@@ -910,7 +936,9 @@ sys_reboot:
 sys_poweroff:
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr w9, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x9, [x9, x10, lsl #3]
     cmp w9, #1
     b.ne sys_eperm                  // only PID 1 (init) may power off
     movz x0, #0x0008
@@ -944,7 +972,9 @@ sys_aina_mount:
     // Only PID 1 may mount (supervision policy).
     adrp x19, g_current_task
     add x19, x19, :lo12:g_current_task
-    ldr x19, [x19]                   // current pid
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x19, [x19, x10, lsl #3]                   // current pid
     cmp x19, #1
     b.ne sys_eperm                 // only init can mount
 
@@ -1003,7 +1033,7 @@ aina_mount_ok:
 // Builds without ainafs.S linked return -ENODEV.
 
 // fs_fd_lookup(x0 = fd) -> x0 = slot ptr, or -EBADF (bad fd / wrong owner).
-// Clobbers x9-x12 only; preserves x19-x24.
+// Clobbers x9-x13 only; preserves x19-x24.
 fs_fd_lookup:
     sub x9, x0, #FS_FD_BASE
     cmp x9, #FS_FD_COUNT
@@ -1017,7 +1047,9 @@ fs_fd_lookup:
     cbz w11, fd_lookup_bad
     adrp x12, g_current_task
     add x12, x12, :lo12:g_current_task
-    ldr w12, [x12]                   // current pid
+    mrs x13, mpidr_el1
+    and x13, x13, #0xff
+    ldr x12, [x12, x13, lsl #3]      // current pid
     ldr w11, [x10, #4]               // owner pid
     cmp w11, w12
     b.ne fd_lookup_bad
@@ -1215,9 +1247,11 @@ fs_open_emfile:
 fs_alloc_found:
     mov w13, #1
     str w13, [x12, #0]               // valid
-    adrp x13, g_current_task
-    add x13, x13, :lo12:g_current_task
-    ldr w13, [x13]
+    adrp x11, g_current_task
+    add x11, x11, :lo12:g_current_task
+    mrs x13, mpidr_el1
+    and x13, x13, #0xff
+    ldr x13, [x11, x13, lsl #3]
     str w13, [x12, #4]               // owner pid
     str x22, [x12, #8]               // inode
     str xzr, [x12, #16]              // pos = 0
@@ -2305,7 +2339,9 @@ user_range_ok:
 
     adrp x12, g_current_task
     add x12, x12, :lo12:g_current_task
-    ldr x12, [x12]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x12, [x12, x10, lsl #3]
     cmp x12, #MAX_TASKS
     b.hs ur_bad
 

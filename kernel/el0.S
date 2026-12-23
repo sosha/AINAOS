@@ -127,7 +127,9 @@ el0_fault:
     mov x29, sp
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x1, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x1, [x9, x10, lsl #3]
     adr x0, msg_el0_pid
     bl tp_log_hex
     adr x0, msg_el0_esrlog
@@ -141,7 +143,9 @@ el0_fault:
     bl uart_puts
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x0, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x0, [x9, x10, lsl #3]
     bl uart_putdec
     adr x0, msg_el0_esr
     bl uart_puts
@@ -164,7 +168,9 @@ el0_fault:
     // the EXITED state guarantees it is never resumed.
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
-    ldr x0, [x9]
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x0, [x9, x10, lsl #3]
     mov x1, #139                     // 128 + SIGSEGV(11): fault kill (#53)
     bl task_exit
     bl task_yield

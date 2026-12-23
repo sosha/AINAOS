@@ -132,6 +132,45 @@ gic_init:
     ldp x29, x30, [sp], #16
     ret
 
+// gic_cpu_init() — initialise the calling CPU's GICC interface.
+// Required on secondary CPUs before enabling IRQs (#182): GICC_CTLR, PMR
+// and BPR are per-CPU banked registers.
+.global gic_cpu_init
+.type gic_cpu_init, @function
+gic_cpu_init:
+    adrp x9, gicc_base
+    add x9, x9, :lo12:gicc_base
+    ldr x10, [x9]
+    cbz x10, 1f
+    mov w11, #1
+    str w11, [x10, #0x000]         // GICC_CTLR: enable
+    mov w11, #0xff
+    str w11, [x10, #0x004]         // GICC_PMR: allow all priorities
+    str wzr, [x10, #0x008]         // GICC_BPR = 0
+1:
+    ret
+.size gic_cpu_init, . - gic_cpu_init
+
+// gic_send_ipi(x0 = target cpu 0..7, x1 = SGI number 0..15) — raise an SGI
+// on one CPU (GICv2 GICD_SGIR, target list bit = 1 << (16 + cpu)). (#182)
+.global gic_send_ipi
+.type gic_send_ipi, @function
+gic_send_ipi:
+    adrp x9, gicd_base
+    add x9, x9, :lo12:gicd_base
+    ldr x10, [x9]
+    cbz x10, 1f
+    and x0, x0, #7
+    and x1, x1, #0xf
+    add x9, x0, #16
+    mov w11, #1
+    lsl w11, w11, w9
+    orr w11, w11, w1
+    str w11, [x10, #0xF00]         // GICD_SGIR
+1:
+    ret
+.size gic_send_ipi, . - gic_send_ipi
+
 // gic_enable_irq(x0 = irq number) — enable interrupt in GICD
 .global gic_enable_irq
 .type gic_enable_irq, @function

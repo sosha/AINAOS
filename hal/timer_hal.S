@@ -30,10 +30,10 @@ g_tick_counter:
     .zero 8
 
 .align 8
-// Next absolute compare value (CNTP_CVAL). Accumulated by timer_rearm so
-// handler latency does not stretch the tick period (issue #23).
+// Next absolute compare value (CNTP_CVAL), per CPU (#182). Accumulated by
+// timer_rearm so handler latency does not stretch the tick period (#23).
 g_timer_next_cmp:
-    .zero 8
+    .zero 8 * 8
 
 // PMCCNTR fallback time source (#105/#137, 2026-12-10): on MT6795
 // hardware CNTPCT_EL0 stays exactly 0 under AINAOS (arch-timer counter
@@ -146,11 +146,14 @@ timer_ticks:
 .global timer_tick
 .type timer_tick, @function
 timer_tick:
+    // Atomic increment: timer IRQs on multiple CPUs can race (#182).
     adrp x9, g_tick_counter
     add x9, x9, :lo12:g_tick_counter
-    ldr x10, [x9]
+1:
+    ldxr x10, [x9]
     add x10, x10, #1
-    str x10, [x9]
+    stxr w11, x10, [x9]
+    cbnz w11, 1b
     ret
 
 // timer_tick_count → x0 = ticks since boot (100 Hz).
@@ -312,8 +315,11 @@ timer_rearm:
     mov x2, #100                     // TIMER_HZ = 100 Hz
     udiv x3, x1, x2                  // period = freq / 100
 
+    mrs x6, mpidr_el1
+    and x6, x6, #0xff                // per-CPU timer state (#182)
     adrp x9, g_timer_next_cmp
     add x9, x9, :lo12:g_timer_next_cmp
+    add x9, x9, x6, lsl #3
     ldr x4, [x9]                     // x4 = next deadline
     add x4, x4, x3                   // next += period
     mrs x5, cntpct_el0               // now
