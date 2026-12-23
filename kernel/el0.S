@@ -706,12 +706,35 @@ el0_setup_done:
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
-
-// QEMU-only fallback stubs so page_in/page_out can link when
-// fs/ainafs/ainafs.S is filtered out (PLATFORM != mt6795).
-.weak g_swap_ready, g_swap_inode, afs_write_file, afs_read_file
-g_swap_ready:    .zero 8
-g_swap_inode:    .zero 8
-afs_write_file: ret
-afs_read_file:  ret
 #endif
+
+// ------------------------------------------------------------
+// Weak fallback stubs for builds without fs/ainafs/ainafs.S
+// (e.g. default PLATFORM=qemu). Overridden automatically when
+// fs/ainafs/ainafs.S is linked in.
+// ------------------------------------------------------------
+.section .bss
+.align 8
+.weak g_swap_ready
+g_swap_ready:
+    .zero 8
+
+.weak g_swap_inode
+g_swap_inode:
+    .zero 8
+
+.section .text
+.align 4
+.weak afs_read_file
+.type afs_read_file, @function
+afs_read_file:
+    mov x0, #-19                   // -ENODEV
+    ret
+.size afs_read_file, . - afs_read_file
+
+.weak afs_write_file
+.type afs_write_file, @function
+afs_write_file:
+    mov x0, #-19                   // -ENODEV
+    ret
+.size afs_write_file, . - afs_write_file
