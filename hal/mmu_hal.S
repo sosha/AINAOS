@@ -270,8 +270,10 @@ mmu_enable:
     movz x0, #0xFF00
     msr mair_el1, x0
 
-    // TCR_EL1: T0SZ=25 (39-bit VA), IRGN0=WB, ORGN0=WB, SH0=inner, TG0=4K.
+    // TCR_EL1: T0SZ=25 (39-bit VA), IRGN0=WB, ORGN0=WB, SH0=inner, TG0=4K,
+    // A1=1 (bit 22: ASID from TTBR0_EL1[55:48]).
     movz x0, #0x3519
+    movk x0, #(TCR_ASID_ENABLE >> 16), lsl #16
     msr tcr_el1, x0
 
     // TTBR0 = level-1 table base.

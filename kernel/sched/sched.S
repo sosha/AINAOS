@@ -313,7 +313,10 @@ ty_restore_full:
     b.eq 5f
     msr ttbr0_el1, x10
     dsb ish
-    tlbi vmalle1
+    lsr x11, x10, #48
+    and x11, x11, #0xFF
+    lsl x11, x11, #48                // ASID in [55:48], VA[55:12] = 0
+    tlbi vaae1is, x11
     dsb ish
     isb
 5:
@@ -1402,7 +1405,10 @@ sched_enter_next_task:
     b.eq 5f
     msr ttbr0_el1, x10
     dsb ish
-    tlbi vmalle1
+    lsr x11, x10, #48
+    and x11, x11, #0xFF
+    lsl x11, x11, #48                // ASID in [55:48], VA[55:12] = 0
+    tlbi vaae1is, x11
     dsb ish
     isb
 5:
