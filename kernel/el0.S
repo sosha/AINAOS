@@ -709,7 +709,7 @@ el0_setup_done:
 
 // QEMU-only fallback stubs so page_in/page_out can link when
 // fs/ainafs/ainafs.S is filtered out (PLATFORM != mt6795).
-.gweak g_swap_ready, g_swap_inode, afs_write_file, afs_read_file
+.weak g_swap_ready, g_swap_inode, afs_write_file, afs_read_file
 g_swap_ready:    .zero 8
 g_swap_inode:    .zero 8
 afs_write_file: ret
