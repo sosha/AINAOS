@@ -51,6 +51,7 @@ re-adds `hal/mmc_hal.S` explicitly).
 | `0x51000000` | Big private slabs (`USER_BIG_PA`) | ≤16 MiB/task; all-max would reach `0x58000000` | Capped per mapping; see overlap note |
 | `0x58000000` | SHM window (`USER_SHM_PA`) | 16 MiB → ends **exactly** `0x59000000` | **Adjacency warning below** |
 | `0x59000000` | FB **backbuffer** | `height*stride` (1440×2560 RGBA = 14,745,600 B, ends ~`0x59E10000`) | Board value via `board_mm_init()` |
+| `0x5A000000` | Kernel buddy/slab arena | 96 MiB → ends `0x60000000`; three 32 MiB buddy roots | Starts after the fixed framebuffer; QEMU 512 MiB RAM ceiling |
 
 User VA windows (no PA overlap): slab `0x4000000000`, FB
 `0x4010000000`, big `0x4020000000`, SHM `0x4030000000` (`hal/mmu_hal.S`).
