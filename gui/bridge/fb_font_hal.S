@@ -26,7 +26,7 @@
 .align 4
 
 // ttf_put_glyph(x0 = pen_x (int), x1 = baseline_y, w2 = codepoint,
-//               w3 = fg, w4 = bg, w5 = pixel_size(em px))
+//               w3 = fg, w4 = bg, w5 = pixel_size(em px), x6 = clip_right)
 //   -> x0 = 0 drawn (or empty glyph) / -1 render failure (nothing drawn).
 //   Preserves x19-x28; clobbers d0-d7.
 .type ttf_put_glyph, @function
@@ -35,10 +35,12 @@ ttf_put_glyph:
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
     mov x19, x0                      // pen x
     mov x20, x1                      // baseline y
     mov w21, w3                      // fg
     mov w22, w4                      // bg
+    mov x23, x6                      // exclusive right clip (0 = none)
     mov w0, w2                       // codepoint (fb_ttf_render arg0)
     mov w1, w5                       // pixel size em px (arg1)
     adrp x2, ttf_img
@@ -69,6 +71,7 @@ ttf_put_glyph:
     ldr w4, [x12]
     mov w5, w21
     mov w6, w22
+    mov x7, x23
     stp x19, x20, [sp, #-16]!
     bl ttf_blit_alpha
     ldp x19, x20, [sp], #16
@@ -78,6 +81,7 @@ tpg_ok:
 tpg_fail:
     mov x0, #-1
 tpg_ret:
+    ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
@@ -415,6 +419,7 @@ fb_draw_char:
     mov w3, w22
     mov w4, w23
     mov w5, w25
+    mov x6, xzr
     bl ttf_put_glyph
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
@@ -487,6 +492,7 @@ fdt_nokern:
     mov w3, w21
     mov w4, w22
     mov w5, w24
+    mov x6, xzr
     bl ttf_put_glyph
     cmn x0, #1
     b.eq fdt_advance_px
@@ -547,6 +553,7 @@ fb_draw_char_aa:
     mov w3, w22
     mov w4, wzr
     mov w5, w24
+    mov x6, xzr
     bl ttf_put_glyph
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
@@ -568,9 +575,11 @@ fb_draw_text_aa:
     cbz w9, 2f
     add x3, x3, #1
     b 1b
-2:  b ttf_draw_text_aa_n
+2:  mov x6, xzr                      // no additional right clip
+    b ttf_draw_text_aa_n
 
-// ttf_draw_text_aa_n(x0 = x, x1 = y, x2 = str, x3 = end, w4 = fg, w5 = size_px)
+// ttf_draw_text_aa_n(x0 = x, x1 = y, x2 = str, x3 = end, w4 = fg,
+//                    w5 = size_px, x6 = exclusive clip-right (0 = none))
 // Bounded draw loop (end exclusive); used by the wrapped painter (#152).
 .type ttf_draw_text_aa_n, @function
 ttf_draw_text_aa_n:
@@ -582,12 +591,13 @@ ttf_draw_text_aa_n:
     stp x25, x26, [sp, #-16]!
     stp x27, x28, [sp, #-16]!
     stp d8, d9, [sp, #-16]!
-    sub sp, sp, #16                  // [sp] = tabw px (#155; 0 = fallback)
+    sub sp, sp, #32                  // tabw, origin x, right clip
     mov x19, x2
     mov x22, x3                      // end (exclusive)
     mov w21, w4
     mov x28, x0                      // entry pen x
     mov x27, x1                      // entry y
+    str x6, [sp, #16]                // optional exclusive right clip
     lsr w23, w5, #3
     cmp w23, #2
     b.hs 1f
@@ -606,6 +616,7 @@ ttf_draw_text_aa_n:
     ldr w25, [x9]
     mov w26, wzr
     scvtf d8, x28
+    str d8, [sp, #8]                 // tab stops are relative to entry x
 
     // compute tabw = 8 * spacew (#155)
     adrp x9, g_ttf_upem
@@ -634,12 +645,13 @@ ttf_draw_text_aa_n:
 fdaa_loop:
     cmp x19, x22                     // bounded by end (decoder consumes)
     b.hs fdaa_done
+    ldrb w9, [x19]
+    cmp w9, #9                       // check tab before UTF-8 clamps controls to space
+    b.eq fdaa_tab
     mov x0, x19
     bl ttf_utf8_decode               // w1 = cp, x0 = next ptr (#154)
     mov x19, x0
     mov w27, w1
-    cmp w27, #9                      // '\t': tab stop (#155)
-    b.eq fdaa_tab
     mov w0, w27
     bl fb_ttf_lookup
     cmp x0, #0
@@ -663,6 +675,7 @@ fdaa_nokern:
     mov w3, w21
     mov w4, wzr
     mov w5, w24
+    ldr x6, [sp, #16]
     bl ttf_put_glyph
     cmn x0, #1
     b.eq fdaa_advance_px
@@ -678,20 +691,25 @@ fdaa_advance_px:
     mov w26, wzr
     b fdaa_loop
 fdaa_tab:
+    add x19, x19, #1
     ldr d0, [sp, #0]
     fcmp d0, #0.0
     b.eq fdaa_advance_px             // no tabw: single-space fallback
-    fdiv d0, d8, d0                  // pen / tabw (origin = string start)
-    frintm d0, d0
-    fcvtzs x9, d0
+    ldr d1, [sp, #8]
+    fsub d1, d8, d1                  // pen relative to string start
+    fdiv d1, d1, d0                  // local pen / tabw
+    frintm d1, d1
+    fcvtzs x9, d1
     add x9, x9, #1
-    scvtf d0, x9
-    ldr d1, [sp, #0]
-    fmul d8, d0, d1                  // pen = next multiple of tabw
+    scvtf d1, x9
+    ldr d0, [sp, #0]
+    fmul d1, d1, d0
+    ldr d0, [sp, #8]
+    fadd d8, d0, d1                  // pen = next tab stop from entry x
     mov w26, wzr                     // no kern across a tab stop
     b fdaa_loop
 fdaa_done:
-    add sp, sp, #16
+    add sp, sp, #32
     ldp d8, d9, [sp], #16
     ldp x27, x28, [sp], #16
     ldp x25, x26, [sp], #16
@@ -1042,7 +1060,7 @@ wm_done:
 // "..." is 3 periods (ASCII 0x2E), simple fallback when U+2026 glyph unavailable.
 // Uses ttf_measure_n for bounded measurement (dstcell units, not size_px).
 // If the full string already fits, returns end unchanged; if no prefix
-// leaves room for the ellipsis, returns str (ellipsis alone is drawn).
+// leaves room, returns str. The draw wrapper omits an ellipsis that cannot fit.
 // Preserves x19-x28, d8/d9.
 .global fb_truncate
 .type fb_truncate, @function
@@ -1077,9 +1095,11 @@ fb_truncate:
     bl ttf_measure_n
     cmp x0, x21
     b.ls ft_ret_end                  // full fits: return original end
+    cmp x23, x21
+    b.hi ft_ret_str                  // ellipsis itself cannot fit
 
     // available prefix budget = max_px - ellw
-    sub x24, x21, x23                // avail (unsigned; wraps if ellw > max_px)
+    sub x24, x21, x23
 
     // greedy scan: longest prefix (in whole codepoints) with
     // width <= avail
@@ -1107,7 +1127,9 @@ ft_done:
     b ft_ret
 ft_ret_end:
     mov x0, x20
-
+    b ft_ret
+ft_ret_str:
+    mov x0, x19
 ft_ret:
     ldp x27, x28, [sp], #16
     ldp x25, x26, [sp], #16
@@ -1126,8 +1148,9 @@ ft_ret:
 // Draws the string clipped to max_px with "..." appended when
 // truncated (ellipsis drawn right after the clipped prefix, not
 // at the origin). Returns x0 = width drawn (prefix + ellipsis, or
-// the full width when nothing was cut). size_px is converted to
-// dstcell internally for all measure calls.
+// the full width when nothing was cut). Glyph pixels are clipped at
+// x + max_px; if even "..." cannot fit, draws nothing. size_px is
+// converted to dstcell internally for all measure calls.
 // Preserves x19-x26.
 .global fb_draw_truncated
 .type fb_draw_truncated, @function
@@ -1181,9 +1204,10 @@ fd_end_done:
     cmp x0, x22
     b.ls fd_full                     // fits: draw everything
 
-    // ellipsis alone exceeds max_px? draw just the ellipsis
+    // ellipsis alone exceeds max_px: no pixels can fit
     cmp x27, x22
-    b.hs fd_ell_only
+    b.hi fd_no_draw
+    b.eq fd_ell_only
 
     // truncate to leave room for the ellipsis
     mov x0, x19
@@ -1207,6 +1231,7 @@ fd_end_done:
     mov x3, x28
     mov w4, w20
     mov w5, w21
+    add x6, x23, x22
     bl ttf_draw_text_aa_n
 
     // draw ellipsis after the prefix
@@ -1218,6 +1243,7 @@ fd_end_done:
     add x3, x3, #3
     mov w4, w20
     mov w5, w21
+    add x6, x23, x22
     bl ttf_draw_text_aa_n
 
     add x0, x25, x27                 // return prefix + ellw
@@ -1232,8 +1258,13 @@ fd_ell_only:
     add x3, x3, #3
     mov w4, w20
     mov w5, w21
+    add x6, x23, x22
     bl ttf_draw_text_aa_n
     mov x0, x27                      // return ellw
+    b fd_ret
+
+fd_no_draw:
+    mov x0, xzr
     b fd_ret
 
 fd_full:
@@ -1243,6 +1274,7 @@ fd_full:
     mov x3, x26
     mov w4, w20
     mov w5, w21
+    add x6, x23, x22
     bl ttf_draw_text_aa_n
     mov x0, x19
     mov x1, x26

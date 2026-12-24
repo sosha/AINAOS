@@ -2886,11 +2886,15 @@ wt_pop:
 // truncatetest — text truncation + tab stops probe (#155):
 //   trunc0: fb_draw_truncated(pangram, size=48, max_px=200) must
 //           return a width in (0, 200]
+//   trunc3: rendered pixels stay inside max_px and ellipsis is visible
 //   trunc1: width("a\tb") - width("b") must be 8*spacew (one tab
 //           stop; pen 0-jump lands on the first multiple), ±8 px
 //           floor slack
 //   trunc2: width("a\t\tb") - width("a\tb") must also be 8*spacew
 //           (second stop), ±8 px
+//   trunc4: nonzero-origin tab drawing agrees with measurement;
+//           no ellipsis is drawn when the full string fits, and a
+//           too-wide ellipsis produces no pixels.
 // Prints measured widths; FAILs if any relation is violated.
 .type do_truncatetest, @function
 do_truncatetest:
@@ -2934,6 +2938,44 @@ do_truncatetest:
     cbz x20, tt_fail                 // no width drawn
     cmp x20, #200
     b.gt tt_fail                     // exceeds max_px
+
+    // Verify the ellipsis was rasterized in the returned-width suffix.
+    adrp x0, tt_ellipsis_str
+    add x0, x0, :lo12:tt_ellipsis_str
+    mov w1, #48
+    bl fb_text_width_aa
+    mov x27, x0                      // ellipsis width
+    add x10, x20, #100
+    sub x10, x10, x27                // suffix start
+    adrp x9, g_fb_stride
+    add x9, x9, :lo12:g_fb_stride
+    ldr w9, [x9]
+    mov x11, #80
+    mov x15, xzr                     // any changed pixel in suffix
+    movz w16, #0xFF00
+    movk w16, #0xFF00, lsl #16       // cleared background
+tt_ell_row:
+    cmp x11, #180
+    b.hs tt_ell_done
+    mul x12, x11, x9
+    add x12, x12, x19
+    add x12, x12, x10, lsl #2
+    mov x13, x27
+tt_ell_col:
+    cbz x13, tt_ell_next_row
+    ldr w14, [x12], #4
+    cmp w14, w16
+    cset w17, ne
+    orr x15, x15, x17
+    subs x13, x13, #1
+    b.ne tt_ell_col
+tt_ell_next_row:
+    add x11, x11, #1
+    b tt_ell_row
+tt_ell_done:
+    cbz x15, tt_fail                 // no ink where the ellipsis should be
+    adr x0, msg_tt_case4
+    bl uart_puts
 
     // tabw_approx = 8 * width(" ") at 48
     adrp x0, tt_sp_str
@@ -2987,8 +3029,190 @@ do_truncatetest:
     cmp x24, #-8
     b.lt tt_fail
 
+    // Draw "<TAB>b" at a nonzero origin; the b must begin at the
+    // string-relative first tab stop, not the next framebuffer stop.
+    mov x0, #50
+    mov x1, #280
+    adrp x2, tt_tab_start
+    add x2, x2, :lo12:tt_tab_start
+    mov w3, #0xFFFF
+    movk w3, #0xFFFF, lsl #16
+    mov w4, #48
+    bl fb_draw_text_aa
+
+    adrp x0, tt_tab_start
+    add x0, x0, :lo12:tt_tab_start
+    mov w1, #48
+    bl fb_text_width_aa
+    mov x27, x0                      // measured total width
+    mov x23, #50
+    add x23, x23, x25
+    sub x23, x23, #2                 // expected b stem region
+    adrp x9, g_fb_stride
+    add x9, x9, :lo12:g_fb_stride
+    ldr w9, [x9]
+    mov x11, #260
+    mov x15, #400                    // first ink x after the initial "a"
+    movz w16, #0xFF00
+    movk w16, #0xFF00, lsl #16
+tt_tab_draw_row:
+    cmp x11, #360
+    b.hs tt_tab_draw_done
+    mul x12, x11, x9
+    add x12, x12, x19
+    add x12, x12, #320              // x = 80
+    mov x13, #320                    // through x=399
+    mov x17, #80
+tt_tab_draw_col:
+    cbz x13, tt_tab_draw_next_row
+    ldr w14, [x12], #4
+    cmp w14, w16
+    b.eq tt_tab_draw_no_ink
+    cmp x17, x15
+    csel x15, x17, x15, lo
+tt_tab_draw_no_ink:
+    add x17, x17, #1
+    subs x13, x13, #1
+    b.ne tt_tab_draw_col
+tt_tab_draw_next_row:
+    add x11, x11, #1
+    b tt_tab_draw_row
+tt_tab_draw_done:
+    cmp x15, #400
+    b.hs tt_fail                     // no b glyph was rendered
+    cmp x15, x23
+    b.lo tt_fail
+    sub x24, x15, x23
+    cmp x24, #10
+    b.hi tt_fail                     // b landed on a framebuffer-relative stop
+
+    // No pixels may extend past the measured string width.
+    add x10, x27, #54                // origin 50 + width + 4px
+    adrp x9, g_fb_stride
+    add x9, x9, :lo12:g_fb_stride
+    ldr w9, [x9]
+    mov x11, #260
+    movz w16, #0xFF00
+    movk w16, #0xFF00, lsl #16
+tt_tab_bound_row:
+    cmp x11, #360
+    b.hs tt_tab_bound_done
+    mul x12, x11, x9
+    add x12, x12, x19
+    add x12, x12, x10, lsl #2
+    mov x13, #400
+    sub x13, x13, x10
+tt_tab_bound_col:
+    cbz x13, tt_tab_bound_next_row
+    ldr w14, [x12], #4
+    cmp w14, w16
+    b.ne tt_fail
+    subs x13, x13, #1
+    b.ne tt_tab_bound_col
+tt_tab_bound_next_row:
+    add x11, x11, #1
+    b tt_tab_bound_row
+tt_tab_bound_done:
+    adr x0, msg_tt_case5
+    bl uart_puts
+
     adr x0, msg_tt_case3
     bl uart_puts
+
+    // A fitting string is drawn without an ellipsis (same width as measure).
+    mov x0, #100
+    mov x1, #200
+    adrp x2, tt_short_str
+    add x2, x2, :lo12:tt_short_str
+    mov w3, #0xFFFF
+    movk w3, #0xFFFF, lsl #16
+    mov w4, #48
+    mov w5, #200
+    bl fb_draw_truncated
+    mov x21, x0
+    adrp x0, tt_short_str
+    add x0, x0, :lo12:tt_short_str
+    mov w1, #48
+    bl fb_text_width_aa
+    cmp x21, x0
+    b.ne tt_fail
+
+    // Ellipsis-sized output must not leak pixels beyond the short glyph.
+    add x10, x21, #106               // origin 100 + width + 6px
+    adrp x9, g_fb_stride
+    add x9, x9, :lo12:g_fb_stride
+    ldr w9, [x9]
+    mov x11, #180
+    movz w16, #0xFF00
+    movk w16, #0xFF00, lsl #16
+tt_short_row:
+    cmp x11, #260
+    b.hs tt_short_done
+    mul x12, x11, x9
+    add x12, x12, x19
+    add x12, x12, x10, lsl #2
+    mov x13, #300
+    sub x13, x13, x10
+tt_short_col:
+    cbz x13, tt_short_next_row
+    ldr w14, [x12], #4
+    cmp w14, w16
+    b.ne tt_fail
+    subs x13, x13, #1
+    b.ne tt_short_col
+tt_short_next_row:
+    add x11, x11, #1
+    b tt_short_row
+tt_short_done:
+    adr x0, msg_tt_case6
+    bl uart_puts
+
+    // Ellipsis wider than max_px: both API paths return empty/no pixels.
+    adrp x27, wrap_str0
+    add x27, x27, :lo12:wrap_str0
+    mov x0, x27
+    add x1, x27, #1
+    mov w2, #1
+    mov w3, #48
+    bl fb_truncate
+    cmp x0, x27
+    b.ne tt_fail_narrow_ptr
+    mov x0, #100
+    mov x1, #400
+    mov x2, x27
+    mov w3, #0xFFFF
+    movk w3, #0xFFFF, lsl #16
+    mov w4, #48
+    mov w5, #1
+    bl fb_draw_truncated
+    cbnz x0, tt_fail_narrow_draw
+    adrp x9, g_fb_stride
+    add x9, x9, :lo12:g_fb_stride
+    ldr w9, [x9]
+    mov x11, #380
+    movz w16, #0xFF00
+    movk w16, #0xFF00, lsl #16
+tt_empty_row:
+    cmp x11, #460
+    b.hs tt_empty_done
+    mul x12, x11, x9
+    add x12, x12, x19
+    add x12, x12, #400              // x = 100
+    mov x13, #200
+tt_empty_col:
+    cbz x13, tt_empty_next_row
+    ldr w14, [x12], #4
+    cmp w14, w16
+    b.ne tt_fail_narrow_pixels
+    subs x13, x13, #1
+    b.ne tt_empty_col
+tt_empty_next_row:
+    add x11, x11, #1
+    b tt_empty_row
+tt_empty_done:
+    adr x0, msg_tt_case7
+    bl uart_puts
+
     adr x0, msg_tt_pass
     bl uart_puts
     b tt_pop
@@ -2997,6 +3221,19 @@ tt_fail:
     adr x0, msg_tt_fail
     bl uart_puts
     b tt_pop
+
+tt_fail_narrow_ptr:
+    adr x0, msg_tt_narrow_ptr
+    bl uart_puts
+    b tt_fail
+tt_fail_narrow_draw:
+    adr x0, msg_tt_narrow_draw
+    bl uart_puts
+    b tt_fail
+tt_fail_narrow_pixels:
+    adr x0, msg_tt_narrow_pixels
+    bl uart_puts
+    b tt_fail
 
 tt_fail_draw:
     adr x0, msg_tt_faildraw
@@ -4534,13 +4771,23 @@ msg_tt_case0: .asciz "trunc0 w="
 msg_tt_case1: .asciz "trunc1 tabw1 w="
 msg_tt_case2: .asciz "trunc2 tabw2 w="
 msg_tt_case3: .asciz "trunc3 fits\r\n"
+msg_tt_case4: .asciz "trunc4 ellipsis pixels\r\n"
+msg_tt_case5: .asciz "trunc5 tab draw aligned\r\n"
+msg_tt_case6: .asciz "trunc6 no unnecessary ellipsis\r\n"
+msg_tt_case7: .asciz "trunc7 narrow max draws nothing\r\n"
+msg_tt_narrow_ptr: .asciz "narrow max pointer mismatch\r\n"
+msg_tt_narrow_draw: .asciz "narrow max returned nonzero\r\n"
+msg_tt_narrow_pixels: .asciz "narrow max wrote pixels\r\n"
 msg_tt_pass:  .asciz "truncatetest: PASS\r\n"
 msg_tt_fail:  .asciz "truncatetest: FAIL\r\n"
 msg_tt_faildraw: .asciz "truncatetest: FAIL draw\r\n"
 tt_sp_str:    .asciz " "
 tt_b_str:     .asciz "b"
+tt_ellipsis_str: .asciz "..."
+tt_short_str: .asciz "a"
 tt_tab_str1:  .byte 0x61, 0x09, 0x62, 0
 tt_tab_str2:  .byte 0x61, 0x09, 0x09, 0x62, 0
+tt_tab_start: .byte 0x09, 0x62, 0
 wrap_str0:    .asciz "the quick brown fox jumps over the lazy dog"
 wrap_str1:    .asciz "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 wrap_str2:    .byte 0x6F, 0x6E, 0x65, 0x20, 0x74, 0x77, 0x6F, 0x0A

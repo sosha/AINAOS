@@ -8,7 +8,10 @@
 #   trunc1: "a\tb" measured at size 48 — tab jumps to next multiple
 #           of 8*spacew
 #   trunc2: "a\t\tb" — second tab stop at 2x that
-#   trunc3: draw path fits (fb_draw_truncated returns success)
+#   trunc3: returned width and actual pixels stay within max_px
+#   trunc4: ellipsis pixels are present only when text is truncated
+#   trunc5: tab drawing at a nonzero origin matches measured tab stops
+#   trunc6: narrow max_px does not underflow or draw out-of-bounds pixels
 #
 # No device use; QEMU only (PLATFORM=qemu forced).
 set -eu
@@ -80,6 +83,10 @@ expect "trunc0 w="      "fb_draw_truncated reports width (#155)"
 expect "trunc1 tabw1 w=" "tab stop step measured (#155)"
 expect "trunc2 tabw2 w=" "second tab stop step measured (#155)"
 expect "trunc3 fits"    "truncated draw fits max_px (#155)"
+expect "trunc4 ellipsis pixels" "truncated text renders its ellipsis"
+expect "trunc5 tab draw aligned" "tab drawing matches measurement at nonzero x"
+expect "trunc6 no unnecessary ellipsis" "fitting text omits the ellipsis"
+expect "trunc7 narrow max draws nothing" "ellipsis wider than max_px draws nothing"
 expect "truncatetest: PASS" "all truncation + tab-stop cases pass"
 
 exec 3>&- 2>/dev/null || true

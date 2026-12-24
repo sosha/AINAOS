@@ -28,8 +28,9 @@
 //   fb_ttf_kern(w0 = left glyph, w1 = right glyph, w2 = pixel_size)
 //       -> d0 = kern advance shift in px (0 when no kern table/pair)
 //   ttf_blit_alpha(x0 = dstx, x1 = dsty, x2 = img, w3 = w, w4 = h,
-//                  w5 = fg, w6 = bg) — fg/bg blend like font_blit
-//          (bg == 0: blend over destination, skip alpha 0).
+//                  w5 = fg, w6 = bg, x7 = clip_right) — fg/bg blend
+//          like font_blit (bg == 0: blend over destination, skip alpha 0;
+//          clip_right == 0: no additional horizontal clip).
 
 // ---- caps ---------------------------------------------------------------
 .equ TTF_MAX_POINTS, 2048
@@ -2664,7 +2665,7 @@ kern_done:
     ret
 
 // ttf_blit_alpha(x0 = dstx, x1 = dsty, x2 = img, w3 = w, w4 = h,
-//                w5 = fg, w6 = bg)
+//                w5 = fg, w6 = bg, x7 = exclusive clip-right (0 = none)
 // Alpha-blit a rendered glyph (tight rows). bg == 0 blends over the
 // destination and skips alpha==0; bg != 0 blends over bg (opaque).
 // Preserves x19-x28.
@@ -2678,7 +2679,7 @@ ttf_blit_alpha:
     stp x23, x24, [sp, #-16]!
     stp x25, x26, [sp, #-16]!
     stp x27, x28, [sp, #-16]!
-    sub sp, sp, #16                  // [sp]=row_ptr
+    sub sp, sp, #32                  // row_ptr, stride, clip-right
     mov x19, x0                      // dstx
     mov x20, x1                      // dsty
     mov x21, x2                      // img
@@ -2686,6 +2687,7 @@ ttf_blit_alpha:
     mov w23, w4                      // h
     mov w24, w5                      // fg
     mov w25, w6                      // bg
+    str x7, [sp, #16]
     adrp x9, g_fb_base
     add x9, x9, :lo12:g_fb_base
     ldr x27, [x9]
@@ -2720,6 +2722,11 @@ tba_col:
     add x11, x11, x12                // px
     cmp x11, x26
     b.hs tba_next_col
+    ldr x15, [sp, #16]
+    cbz x15, tba_pixel_in_clip
+    cmp x11, x15
+    b.hs tba_next_col
+tba_pixel_in_clip:
     mov x13, x9
     mul x13, x13, x22
     add x13, x13, x12                // src idx = dy*w+dx
@@ -2780,7 +2787,7 @@ tba_next_row:
     add w9, w9, #1
     b tba_row
 tba_done:
-    add sp, sp, #16
+    add sp, sp, #32
     ldp x27, x28, [sp], #16
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
