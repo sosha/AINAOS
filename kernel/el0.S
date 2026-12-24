@@ -560,6 +560,7 @@ ef_try_page_in:
 ef_kill_task:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
+    adr x0, msg_el0_pid
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
     mrs x10, mpidr_el1
@@ -571,6 +572,9 @@ ef_kill_task:
     bl tp_log_hex
     adr x0, msg_el0_farlog
     mov x1, x20
+    bl tp_log_hex
+    ldr x1, [sp, #(16 + F_ELR)]
+    adr x0, msg_el0_elrlog
     bl tp_log_hex
     ldp x29, x30, [sp], #16
     adr x0, msg_el0_fault
@@ -588,6 +592,10 @@ ef_kill_task:
     adr x0, msg_el0_far
     bl uart_puts
     mrs x0, far_el1
+    bl uart_puthex
+    adr x0, msg_el0_elr
+    bl uart_puts
+    ldr x0, [sp, #F_ELR]
     bl uart_puthex
     adr x0, msg_el0_killed
     bl uart_puts
@@ -633,11 +641,13 @@ el0_fault_retry:
 
 .section .rodata
 msg_el0_pid:    .asciz "EL0PID="
-msg_el0_esrlog: .asciz "EL0ESR="
-msg_el0_farlog: .asciz "EL0FAR="
+msg_el0_esrlog: .asciz "ESR="
+msg_el0_farlog: .asciz "FAR="
+msg_el0_elrlog: .asciz "ELR="
 msg_el0_fault:  .asciz "EL0: killed task "
 msg_el0_esr:    .asciz " ESR=0x"
 msg_el0_far:    .asciz " FAR=0x"
+msg_el0_elr:    .asciz " ELR=0x"
 msg_el0_killed: .asciz "\r\n"
 msg_crlf:       .asciz "\r\n"
 #ifdef EL0_SELFTEST

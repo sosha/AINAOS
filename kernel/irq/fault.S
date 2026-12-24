@@ -163,6 +163,9 @@ fault_nested:
 
 // Return from a guarded peek/poke that faulted.
 fault_recover:
+    mov x0, x19
+    bl fault_log_frame
+
     adrp x9, g_fault_status
     add x9, x9, :lo12:g_fault_status
     mov x10, #1
@@ -190,6 +193,25 @@ fault_recover:
     add x9, x9, :lo12:g_fault_busy
     str wzr, [x9]
     eret
+
+// Persist the ESR/FAR/ELR triplet for a saved synchronous fault frame.
+fault_log_frame:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0
+    ldr x1, [x19, #FF_ESR]
+    adr x0, msg_f_esr
+    bl tp_log_hex
+    ldr x1, [x19, #FF_FAR]
+    adr x0, msg_f_far
+    bl tp_log_hex
+    ldr x1, [x19, #FF_ELR]
+    adr x0, msg_f_elr
+    bl tp_log_hex
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
 
 // save_fault_frame(x1=esr, x2=far, x3=elr, x4=spsr, x5=sp, x6=lr, x7=fp)
 .global save_fault_frame
@@ -278,16 +300,9 @@ fault_dispatch:
     adrp x19, fault_frame
     add x19, x19, :lo12:fault_frame
 
-    // Expdb fault record (survives the panic; UART may be dead).
-    ldr x1, [x19, #FF_ESR]
-    adr x0, msg_f_esr
-    bl tp_log_hex
-    ldr x1, [x19, #FF_FAR]
-    adr x0, msg_f_far
-    bl tp_log_hex
-    ldr x1, [x19, #FF_ELR]
-    adr x0, msg_f_elr
-    bl tp_log_hex
+    // Persist fault context before the panic path, when UART may be dead.
+    mov x0, x19
+    bl fault_log_frame
 
     ldr x0, [x19, #FF_ESR]
     bl fault_describe              // "ESR 0x...: <class> <detail>"
