@@ -1,7 +1,7 @@
 // kernel/mm/buddy.S — Buddy physical page/block allocator (issue #168).
 //
 // Fixed identity-mapped arena (no NUMA, no hotplug, no virtual memory):
-//   MM_BASE = 0x5C000000, MM_SIZE = 64 MiB -> [0x5C000000, 0x60000000)
+//   MM_BASE = 0x5A000000, MM_SIZE = 96 MiB -> [0x5A000000, 0x60000000)
 // Why this address (documented magic address, #168):
 //   - QEMU virt is launched with -m 512M: RAM = 0x40000000..0x5FFFFFFF
 //     (tests/unit/*.sh), so the arena must end at or below 0x60000000.
@@ -11,10 +11,11 @@
 //     docs/PORTING.md): user 2 MiB slabs 0x50000000..0x51000000, old
 //     private big slabs 0x51000000..0x58000000,
 //     shared SHM 0x58000000..0x59000000, board backbuffer from
-//     0x59000000 to ~0x59E10000.  0x5C000000 leaves that area untouched.
+//     0x59000000 to ~0x59E10000.  The arena starts at 0x5A000000, after
+//     that framebuffer, and ends at QEMU's 512 MiB RAM limit.
 //
-// Orders 0..14 = 4 KiB .. 64 MiB (acceptance minimum 4 KiB..4 MiB;
-// larger orders back the >2 MiB user slab request).  Metadata:
+// Orders 0..13 = 4 KiB .. 32 MiB (acceptance minimum 4 KiB..4 MiB;
+// three order-13 blocks cover the 96 MiB arena).  Metadata:
 //   mm_free_heads[order] — intrusive doubly-linked free list (next at
 //                          block+0, prev at block+8) stored in free blocks.
 //   mm_order_map[page]   — for a block's first 4 KiB page: 0 = not a
@@ -29,11 +30,11 @@
 // All .bss objects are 8-byte aligned and explicitly padded to preserve
 // SCTLR_EL1.A alignment safety (#231).
 
-.equ MM_BASE,          0x5C000000
-.equ MM_SIZE,          0x04000000        // 64 MiB
+.equ MM_BASE,          0x5A000000
+.equ MM_SIZE,          0x06000000        // 96 MiB
 .equ MM_PAGE_SHIFT,    12
-.equ MM_MAX_ORDER,     14                // 2^(12+14) = 64 MiB
-.equ MM_PAGE_COUNT,    0x4000            // MM_SIZE / 4 KiB
+.equ MM_MAX_ORDER,     13                // 2^(12+13) = 32 MiB
+.equ MM_PAGE_COUNT,    0x6000            // MM_SIZE / 4 KiB
 
 .equ PF_SIZE,          32
 .equ PF_OFF_PA,        0
@@ -58,7 +59,7 @@ mm_lock_word:
 mm_free_heads:
     .zero 15 * 8                       // orders 0..14
 mm_order_map:
-    .zero MM_PAGE_COUNT                // 16384 bytes, 8-byte multiple
+    .zero MM_PAGE_COUNT                // 24576 bytes, 8-byte multiple
     .balign 8
 .global g_mm_alloc_count
 g_mm_alloc_count:
@@ -75,7 +76,7 @@ mm_clock_count:
     .balign 8
 .global mm_page_frames
 mm_page_frames:
-    .zero MM_PAGE_COUNT * PF_SIZE      // 512 KiB, 8-byte aligned
+    .zero MM_PAGE_COUNT * PF_SIZE      // 768 KiB, 8-byte aligned
 
 .section .text
 .align 4
@@ -127,7 +128,8 @@ mm_pf_from_index:
 .global mm_clock_insert
 .type mm_clock_insert, @function
 mm_clock_insert:
-    and w0, w0, #0x3FFF
+    cmp w0, #MM_PAGE_COUNT
+    b.hs mci_done
     adrp x9, mm_page_frames
     add x9, x9, :lo12:mm_page_frames
     mov x10, #PF_SIZE
@@ -167,7 +169,8 @@ mci_done:
 .global mm_clock_remove
 .type mm_clock_remove, @function
 mm_clock_remove:
-    and w0, w0, #0x3FFF
+    cmp w0, #MM_PAGE_COUNT
+    b.hs mcr_done
     adrp x9, mm_page_frames
     add x9, x9, :lo12:mm_page_frames
     mov x10, #PF_SIZE
@@ -258,7 +261,7 @@ mm_map_clear_done:
 
     adrp x9, mm_page_frames
     add x9, x9, :lo12:mm_page_frames
-    movz x10, #0x5C00, lsl #16         // pa = MM_BASE
+    movz x10, #0x5A00, lsl #16         // pa = MM_BASE
     mov x11, #0
     mov x12, #MM_PAGE_COUNT
     mov w13, #PF_CLOCK_NONE
@@ -275,17 +278,28 @@ pf_init_loop:
     b pf_init_loop
 pf_init_done:
 
-    // Seed the single 64 MiB block at MM_BASE on order 14's free list.
+    // Seed three 32 MiB blocks spanning the 96 MiB arena at order 13.
     adrp x9, mm_order_map
     add x9, x9, :lo12:mm_order_map
-    movz x10, #0x5C00, lsl #16         // MM_BASE
-    mov w11, #15                       // order 14 + 1 (free encoding)
-    strb w11, [x9]                     // map[page 0] = 15
+    movz x10, #0x5A00, lsl #16         // MM_BASE
+    mov w11, #14                       // order 13 + 1 (free encoding)
+    strb w11, [x9]                     // map[page 0] = order 13
+    mov x12, #0x2000                   // 32 MiB / 4 KiB pages
+    strb w11, [x9, x12]               // map[page 8192] = order 13
+    add x12, x12, x12
+    strb w11, [x9, x12]               // map[page 16384] = order 13
     adrp x9, mm_free_heads
     add x9, x9, :lo12:mm_free_heads
-    str x10, [x9, #14 * 8]             // head[14] = MM_BASE
-    str xzr, [x10]                     // free next = 0
-    str xzr, [x10, #8]                 // free prev = 0
+    str x10, [x9, #13 * 8]             // head[13] = first block
+    str xzr, [x10, #8]                 // first block prev = 0
+    movz x15, #0x0200, lsl #16       // 32 MiB block stride
+    add x13, x10, x15                 // second block
+    str x13, [x10]                     // first block next = second
+    add x14, x13, x15                 // third block
+    str x14, [x13]                     // second block next = third
+    str x10, [x13, #8]                 // second block prev = first
+    str xzr, [x14]                     // third block next = 0
+    str x13, [x14, #8]                 // third block prev = second
 
     ldp x29, x30, [sp], #16
     ret
@@ -317,8 +331,8 @@ ba_req_done:
     add x9, x9, :lo12:mm_free_heads
     adrp x13, mm_order_map
     add x13, x13, :lo12:mm_order_map
-    movz x12, #0xC000
-    movk x12, #0x5, lsl #16            // MM_BASE >> 12
+    movz x12, #0xA000
+    movk x12, #0x5, lsl #16            // MM_BASE >> 12 (0x5A000)
     mov x20, x19
 ba_find:
     cmp x20, #MM_MAX_ORDER
@@ -417,11 +431,11 @@ buddy_free:
     stp x25, x26, [sp, #-16]!
     cbz x0, bf_fail
     mov x19, x0
-    movz x22, #0x5C00, lsl #16         // MM_BASE
+    movz x22, #0x5A00, lsl #16         // MM_BASE
     cmp x19, x22
     b.lo bf_fail
     lsr x12, x22, #12                  // MM_BASE >> 12
-    mov x10, #0x4000                   // MM_SIZE >> 12 pages
+    mov x10, #0x6000                   // MM_SIZE >> 12 pages
     lsr x9, x19, #12
     sub x11, x9, x12
     cmp x11, x10
@@ -611,7 +625,7 @@ bgs_map_next:
     add x11, x11, #1
     b bgs_map_loop
 bgs_map_done:
-    movz x26, #0x0400, lsl #16
+    movz x26, #0x0600, lsl #16         // MM_SIZE = 96 MiB
     sub x9, x26, x22
     str x26, [x19, #0]
     str x22, [x19, #8]
@@ -704,18 +718,41 @@ buddy_selftest:
     cmn x0, #1
     b.ne bs_fail
 
-    movz x0, #0x0400, lsl #16
+    movz x0, #0x0400, lsl #16         // 64 MiB exceeds the largest block
+    bl buddy_alloc
+    cbnz x0, bs_fail
+    movz x0, #0x0200, lsl #16
     bl buddy_alloc
     cbz x0, bs_fail
     mov x22, x0
-    movz x1, #0x5C00, lsl #16
-    cmp x0, x1
-    b.ne bs_fail
-
+    movz x0, #0x0200, lsl #16         // allocate the other two 32 MiB blocks
+    bl buddy_alloc
+    cbz x0, bs_fail
+    mov x19, x0
+    movz x0, #0x0200, lsl #16
+    bl buddy_alloc
+    cbz x0, bs_fail
+    mov x20, x0
     mov x0, #0x1000
     bl buddy_alloc
     cbnz x0, bs_fail
 
+    mov x0, x20
+    bl buddy_free
+    cbnz x0, bs_fail
+    mov x0, x19
+    bl buddy_free
+    cbnz x0, bs_fail
+    mov x0, x22
+    bl buddy_free
+    cbnz x0, bs_fail
+
+    movz x0, #0x0200, lsl #16         // coalescing restores 32 MiB blocks
+    bl buddy_alloc
+    cbz x0, bs_fail
+    mov x22, x0
+    tst x22, #0x1FFFFFF
+    b.ne bs_fail
     mov x0, x22
     bl buddy_free
     cbnz x0, bs_fail

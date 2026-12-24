@@ -209,7 +209,7 @@ bl mmu_init
 bl mmu_dump
 
 // Initialize the buddy/slab physical allocator (#168): identity-mapped
-// 64 MiB arena at 0x5C000000, orders 4 KiB..64 MiB, IRQ-safe lock.
+// 96 MiB arena at 0x5A000000, orders 4 KiB..32 MiB, IRQ-safe lock.
 bl mm_init
 #ifdef BUDDY_SELFTEST
 bl buddy_selftest

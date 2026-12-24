@@ -1602,18 +1602,24 @@ session: live backup.sh run + fastboot boot round-trip (#137).
 
 ## 2026-12-21 — #188/#192 Settings UI partial fix
 
-- **Issue**: tests/unit/test_settings.sh requires Must be connected to a terminal. mode and tap hits=60/61/63 on Settings screen.
-- **Fix**: Added  handler to  in kernel/shell/shell.S:2036-2040 selecting screen 11 (Settings) on Must be connected to a terminal.. Previously arg_diag was checked before arg_settings, blocking Settings selection.
-- **Result**: Must be connected to a terminal. now selects Settings screen (#49 part 1 of 4 passing). Tap hit values differ slightly on this build, requires further tuning on device.
+- **Issue**: tests/unit/test_settings.sh requires Must be connected to a terminal.
+ mode and tap hits=60/61/63 on Settings screen.
+- **Fix**: Added  handler to  in kernel/shell/shell.S:2036-2040 selecting screen 11 (Settings) on Must be connected to a terminal.
+. Previously arg_diag was checked before arg_settings, blocking Settings selection.
+- **Result**: Must be connected to a terminal.
+ now selects Settings screen (#49 part 1 of 4 passing). Tap hit values differ slightly on this build, requires further tuning on device.
 - **Pwrself target** added to Makefile:493-500 builds  with -DPWRKEY_HAL_TEST.
 - **hal/pwm_hal.S**: g_settings_volume + g_pwm_fake_regs symbols verified present; pmic_pwrkey_init() added.
 - **Next**: Tune tap hit values (60/61/63 expected) and verify volume peek sequence 896/1023-clamp/0 on QEMU.
 
 ## 2026-12-21 — #188/#192 Settings UI partial fix
 
-- **Issue**: tests/unit/test_settings.sh requires Must be connected to a terminal. mode and tap hits=60/61/63 on Settings screen.
-- **Fix**: Added  handler to  in kernel/shell/shell.S:2036-2040 selecting screen 11 (Settings) on Must be connected to a terminal.. Previously arg_diag was checked before arg_settings, blocking Settings selection.
-- **Result**: Must be connected to a terminal. now selects Settings screen (#49 part 1 of 4 passing). Tap hit values differ slightly on this build, requires further tuning on device.
+- **Issue**: tests/unit/test_settings.sh requires Must be connected to a terminal.
+ mode and tap hits=60/61/63 on Settings screen.
+- **Fix**: Added  handler to  in kernel/shell/shell.S:2036-2040 selecting screen 11 (Settings) on Must be connected to a terminal.
+. Previously arg_diag was checked before arg_settings, blocking Settings selection.
+- **Result**: Must be connected to a terminal.
+ now selects Settings screen (#49 part 1 of 4 passing). Tap hit values differ slightly on this build, requires further tuning on device.
 - **Pwrself target** added to Makefile:493-500 builds  with -DPWRKEY_HAL_TEST.
 - **hal/pwm_hal.S**: g_settings_volume + g_pwm_fake_regs symbols verified present; pmic_pwrkey_init() added.
 - **Next**: Tune tap hit values (60/61/63 expected) and verify Settings screen rendering.
@@ -1732,3 +1738,15 @@ updated to state both addresses and the DSI finding.
   visibility explicitly N/A on hardware (DSI-controlled panel) and
   deferred to #192.
 - test_aisvc.sh cap gate + crash respawn: PASS on QEMU and hardware.
+## 2026-12-24 — Buddy arena moved to the safe 96 MiB window (#210)
+
+- **Arena:** `0x5A000000..0x60000000` (96 MiB). The issue's proposed
+  `0x52000000..0x58000000` intersects the live `USER_BIG_PA` private slab
+  window at `0x51000000..0x58000000`; the new arena instead starts after the
+  fixed backbuffer ending near `0x59E10000` and stays below QEMU's 512 MiB RAM
+  limit.
+- **Buddy roots:** three 32 MiB order-13 blocks, with orders 0..13 available.
+  The self-test exhausts each order across the full 96 MiB arena and checks
+  coalescing; a 64 MiB contiguous allocation is intentionally unsupported.
+- **Metadata/API:** EL0 page-fault metadata bounds and telemetry totals now
+  describe all 24,576 pages (96 MiB). On-device integration remains pending.
