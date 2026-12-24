@@ -346,6 +346,7 @@ pi_alloc_page:
     mov x0, #MM_PAGE_COUNT
     bl page_out
     cbz x0, pi_fail
+    bl task_yield                    // fairness: hand CPU to other tasks on eviction
     mov x0, #0x1000
     bl buddy_alloc
     cbz x0, pi_fail

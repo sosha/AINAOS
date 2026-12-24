@@ -413,6 +413,8 @@ buddy_free:
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
     cbz x0, bf_fail
     mov x19, x0
     movz x22, #0x5C00, lsl #16         // MM_BASE
@@ -449,15 +451,18 @@ buddy_free:
     b.ne bf_unlock_fail
 
     // Remove pages from clock ring and clear ref/flags/swap/file metadata.
+    // mm_clock_remove clobbers x9-x16, so loop state lives in x23-x25.
     mov x10, #1
-    lsl x10, x10, x20                  // block_pages = 1 << order
-    mov x16, #0
+    lsl x23, x10, x20                  // block_pages = 1 << order
+    mov x24, x11                       // base page index
+    mov x25, #0                        // loop counter
 bf_pf_clear_loop:
-    cmp x16, x10
+    cmp x25, x23
     b.hs bf_pf_clear_done
-    add x14, x11, x16
+    add x14, x24, x25
     mov w0, w14
-    bl mm_clock_remove
+    bl mm_clock_remove                  // clobbers x9-x16, so re-derive idx
+    add x14, x24, x25
     adrp x13, mm_order_map
     add x13, x13, :lo12:mm_order_map
     adrp x9, mm_free_heads
@@ -468,10 +473,11 @@ bf_pf_clear_loop:
     madd x15, x14, x17, x15
     str xzr, [x15, #PF_OFF_REF]
     str xzr, [x15, #PF_OFF_INODE]
-    add x16, x16, #1
+    add x25, x25, #1
     b bf_pf_clear_loop
 bf_pf_clear_done:
-    strb wzr, [x13, x11]
+    lsr x12, x22, #12                   // MM_BASE >> 12 (clobbered above)
+    strb wzr, [x13, x24]
 
 bf_loop:
     cmp x20, #MM_MAX_ORDER
@@ -530,6 +536,8 @@ bf_unlock_fail:
 bf_fail:
     mov x0, #-1
 bf_ret:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
