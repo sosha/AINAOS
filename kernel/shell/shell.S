@@ -326,11 +326,9 @@ tp_idle_done:                           // fall through to the wfi wait below
     bl win_poll                         // reap an exited windowed app (#56)
     bl task_yield                       // let EL0 tasks run while idle; falls
                                         // back to the idle task's wfi if none ready
-#endif
 #if defined(UART_MT6795) || defined(PWRKEY_HAL_TEST)
     bl pmic_pwrkey_poll_service          // #46/#47: blank toggle + long-press
 #endif
->>>>>>> 549a826 (hal+shell: PMIC power-key poll with backlight blank/unblank and long-press poweroff (#46))
     adrp x9, g_uart_irq
     add x9, x9, :lo12:g_uart_irq
     ldr x9, [x9]
