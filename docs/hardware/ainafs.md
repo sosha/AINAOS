@@ -12,6 +12,9 @@ give EL0 processes file fds and directory operations (init reads and parses
 `mkdir` and `rename` end-to-end).
 On-device eMMC mount/write/reboot-persistence proof on MT6795 hardware is
 still pending. See [Integration status](#integration-status-and-limitations).
+Crash-recovery and encryption scope for the next format revision is defined
+in [`ainafs-recovery.md`](ainafs-recovery.md); v1 remains non-journaled and
+plaintext.
 
 ## Design goals
 
@@ -174,7 +177,7 @@ result is `0` on success or a negative errno (`x0 < 0`).
 |---|---|---|---|
 | `afs_read_fs_block(fsblk, dst)` | `x0`=FS block, `x1`=buf | sectors (8) or `<0` | Read one 4 KiB FS block (sector translation) |
 | `afs_write_fs_block(fsblk, src)` | `x0`=FS block, `x1`=buf | sectors (8) or `<0` | Write one 4 KiB FS block |
-| `afs_mount(part_sector_lba, part_blocks)` | `x0`=partition base (sectors), `x1` unused* | `0` or `-EINVAL`/`-EIO` | Validate superblock (magic/version/block size/CRC32), cache fields, set `g_fs_mounted` |
+| `afs_mount(part_sector_lba, part_sector_count)` | `x0`=partition base (sectors), `x1`=partition length (sectors) | `0` or `-EINVAL`/`-EIO` | Validate superblock, CRC32, inode/bitmap geometry and filesystem extent against partition; publish cached fields only on success |
 | `afs_read_inode(inum, buf)` | `x0`=inode, `x1`=256 B buf | `0` or `<0` | Load inode from table |
 | `afs_write_inode(inum, buf)` | `x0`=inode, `x1`=256 B buf | `0` or `<0` | Store inode (read-modify-write of its block) |
 | `afs_alloc_inode()` | — | inode ≥ 3 or `-ENOSPC` | First slot with `mode == 0` (scan from 3) |
@@ -194,9 +197,11 @@ result is `0` on success or a negative errno (`x0 < 0`).
 | `afs_crc32(seed, data, len)` | `x0`=seed, `x1`=data, `x2`=len | updated CRC | CRC-32/ISO-HDLC (poly `0xEDB88320`, reflected); seed `0xFFFFFFFF`, caller final-XORs |
 | `memcpy(dst, src, len)` / `memcmp(a, b, len)` / `memzero(dst, len)` | `x0`–`x2` | dst / 0-if-equal / dst | Local string helpers exported by this file |
 
-\* `afs_mount`'s second argument is currently ignored: `total_blocks` is
-taken from the superblock. Callers pass the partition size in sectors
-(the self-test passes `16384` for a 2048-block image).
+`afs_mount` reads `total_blocks` from the superblock and rejects it if it
+exceeds the caller-supplied partition length (8 sectors per 4 KiB FS block).
+It also validates the inode-table and bitmap extents before publishing the
+mount. `afs_read_fs_block` and `afs_write_fs_block` reject block indices at
+or beyond `g_fs_total_blocks` before issuing MMC I/O.
 
 Cached globals: `g_fs_mounted`, `g_fs_superblock_lba` (sectors — the
 only sector-denominated value), `g_fs_total_blocks`,

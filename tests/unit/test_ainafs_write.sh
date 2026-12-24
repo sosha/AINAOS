@@ -43,6 +43,7 @@ timeout 30 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
 
 for pat in \
     "case0 mount ok" \
+    "partition/block bounds ok" \
     "case1 create ok" \
     "case2 write-direct ok" \
     "case3 write-ind1 ok" \

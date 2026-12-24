@@ -150,6 +150,15 @@ afs_read_fs_block:
     mov x19, x0
     mov x20, x1
 
+    // Reject corrupt/out-of-range inode pointers before translating to an
+    // eMMC sector. Mount validates the partition geometry before publishing
+    // g_fs_total_blocks.
+    adrp x9, g_fs_total_blocks
+    add x9, x9, :lo12:g_fs_total_blocks
+    ldr x9, [x9]
+    cmp x19, x9
+    b.hs afs_rfb_range_fail
+
     adrp x0, g_fs_superblock_lba
     add x0, x0, :lo12:g_fs_superblock_lba
     ldr x0, [x0]
@@ -159,6 +168,11 @@ afs_read_fs_block:
     mov x2, #8
     bl mmc_read_block
 
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+afs_rfb_range_fail:
+    mov x0, #EIO
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
@@ -174,6 +188,12 @@ afs_write_fs_block:
     mov x19, x0
     mov x20, x1
 
+    adrp x9, g_fs_total_blocks
+    add x9, x9, :lo12:g_fs_total_blocks
+    ldr x9, [x9]
+    cmp x19, x9
+    b.hs afs_wfb_range_fail
+
     adrp x0, g_fs_superblock_lba
     add x0, x0, :lo12:g_fs_superblock_lba
     ldr x0, [x0]
@@ -183,6 +203,11 @@ afs_write_fs_block:
     mov x2, #8
     bl mmc_write_block
 
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+afs_wfb_range_fail:
+    mov x0, #EIO
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
@@ -245,6 +270,46 @@ afs_mount:
     ldr w26, [x21, #0x030]
     ldr x27, [x21, #0x034]
 
+    // Validate every on-disk region against the caller's partition bounds
+    // before publishing globals. partition_blocks is in 512-byte sectors;
+    // AINA-FS blocks are 8 sectors.
+    cbz x22, mount_layout_fail
+    lsr x9, x20, #3
+    cmp x22, x9
+    b.hi mount_layout_fail
+    cmp x23, #1
+    b.lo mount_layout_fail
+    cmp w24, #3
+    b.lo mount_layout_fail
+    cmp x27, #2
+    b.lo mount_layout_fail
+    cmp x27, x24
+    b.hs mount_layout_fail
+    cbz w26, mount_layout_fail
+
+    // inode_end = inode_table_start + ceil(inode_count / 16)
+    add x9, x24, #15
+    lsr x9, x9, #4
+    adds x10, x23, x9
+    b.cs mount_layout_fail
+    cmp x10, x22
+    b.hi mount_layout_fail
+    // Bitmap must follow the inode table and fit inside the filesystem.
+    cmp x25, x10
+    b.lo mount_layout_fail
+    adds x10, x25, x26
+    b.cs mount_layout_fail
+    cmp x10, x22
+    b.hi mount_layout_fail
+    // Require enough bitmap bits to describe every filesystem block.
+    lsr x9, x22, #15
+    and x11, x22, #0x7FFF
+    cbz x11, 1f
+    add x9, x9, #1
+1:
+    cmp x26, x9
+    b.lo mount_layout_fail
+
     adrp x0, g_fs_superblock_lba
     add x0, x0, :lo12:g_fs_superblock_lba
     str x19, [x0]
@@ -294,6 +359,9 @@ afs_mount:
 
 mount_read_fail:
     mov x0, #EIO
+    b mount_done
+mount_layout_fail:
+    mov x0, #EINVAL
     b mount_done
 mount_magic_fail:
 mount_version_fail:

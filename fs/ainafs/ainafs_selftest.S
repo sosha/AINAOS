@@ -11,6 +11,7 @@ afs_st_case:
 
     .section .rodata
 afs_st_s_mount:    .asciz "AFS-SELFTEST: case0 mount "
+afs_st_s_bounds:   .asciz "AFS-SELFTEST: partition/block bounds ok\r\n"
 afs_st_s_create:   .asciz "AFS-SELFTEST: case1 create "
 afs_st_s_wdirect:  .asciz "AFS-SELFTEST: case2 write-direct "
 afs_st_s_wind1:    .asciz "AFS-SELFTEST: case3 write-ind1 "
@@ -124,6 +125,31 @@ afs_write_selftest:
     movz x1, #16384
     bl afs_mount
     cbnz x0, afs_st_fail
+
+    // A truncated partition must not mount an FS whose superblock extends
+    // beyond the caller-supplied sector range.
+    mov x0, #0
+    mov x1, #8                     // one 4 KiB FS block, image needs 2048
+    bl afs_mount
+    cmp x0, #-22                  // -EINVAL
+    b.ne afs_st_fail
+
+    // Mounted block helpers must reject the first block outside total_blocks
+    // before issuing an MMC request.
+    mov x0, #2048
+    bl afs_st_rbuf_addr
+    mov x1, x0
+    bl afs_read_fs_block
+    cmp x0, #-5                   // -EIO
+    b.ne afs_st_fail
+    mov x0, #2048
+    bl afs_st_wbuf_addr
+    mov x1, x0
+    bl afs_write_fs_block
+    cmp x0, #-5                   // -EIO
+    b.ne afs_st_fail
+    adr x0, afs_st_s_bounds
+    bl uart_puts
     bl afs_st_case_ok
 
     adr x0, afs_st_s_create
