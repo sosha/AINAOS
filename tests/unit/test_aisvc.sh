@@ -27,7 +27,9 @@ fail=0
 ok() { echo "  ok: $1"; }
 bad() { echo "  FAIL: $1"; fail=1; }
 
-make --no-print-directory PLATFORM=qemu kernshell >/dev/null \
+# PWRKEY_HAL_TEST suppresses the supervisor in start.S; this test needs the
+# normal supervised shell rather than the isolated pwrkey test configuration.
+make --no-print-directory PLATFORM=qemu KSHELL_TEST_FLAGS= -B kernshell >/dev/null \
     && ok "kernshell image built" || { echo "  FAIL: kernshell build"; exit 1; }
 
 elf=build/ainaos.qemu.kshell.elf

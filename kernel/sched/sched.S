@@ -311,12 +311,10 @@ ty_restore_full:
     mrs x11, ttbr0_el1
     cmp x10, x11
     b.eq 5f
+    dsb ishst
     msr ttbr0_el1, x10
-    dsb ish
-    lsr x11, x10, #48
-    and x11, x11, #0xFF
-    lsl x11, x11, #48                // ASID in [55:48], VA[55:12] = 0
-    tlbi vaae1is, x11
+    isb
+    tlbi vmalle1is
     dsb ish
     isb
 5:
@@ -768,6 +766,9 @@ task_set_tick:
 // at or after the deadline flips it READY, so the overshoot is at most one
 // 100 Hz tick (10 ms). If nothing else is runnable, task_yield falls back to
 // the idle task, which parks in wfi.
+//
+// Before the scheduler exists or while IRQs are masked, no timer IRQ can
+// wake a sleeping task. Use bounded udelay chunks in those contexts instead.
 // ------------------------------------------------------------
 .global task_sleep
 .type task_sleep, @function
@@ -776,6 +777,15 @@ task_sleep:
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     mov x19, x0                      // ms
+
+    // The timer is the only wake source. Avoid marking a task SLEEPING when
+    // there is no scheduler state yet or when the timer IRQ is masked.
+    adrp x9, g_task_count
+    add x9, x9, :lo12:g_task_count
+    ldr x9, [x9]
+    cbz x9, task_sleep_spin
+    mrs x10, daif
+    tbnz x10, #7, task_sleep_spin    // DAIF.I=1: timer IRQ cannot run
 
     // Locate the current TCB in a callee-saved register (x20): the call to
     // timer_uptime_ns below clobbers the caller-saved scratch registers.
@@ -802,6 +812,25 @@ task_sleep:
 
     bl task_yield
 
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+task_sleep_spin:
+    // Keep each udelay request <= 1 second so ms-to-us conversion cannot
+    // overflow; preserve the full requested duration across bounded chunks.
+    mov x20, x19
+task_sleep_spin_loop:
+    cbz x20, task_sleep_spin_done
+    mov x0, #1000                    // maximum chunk in milliseconds
+    cmp x20, x0
+    csel x0, x20, x0, ls
+    sub x20, x20, x0
+    mov x9, #1000                    // microseconds per millisecond
+    mul x0, x0, x9
+    bl udelay
+    b task_sleep_spin_loop
+task_sleep_spin_done:
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
@@ -1403,12 +1432,10 @@ sched_enter_next_task:
     mrs x11, ttbr0_el1
     cmp x10, x11
     b.eq 5f
+    dsb ishst
     msr ttbr0_el1, x10
-    dsb ish
-    lsr x11, x10, #48
-    and x11, x11, #0xFF
-    lsl x11, x11, #48                // ASID in [55:48], VA[55:12] = 0
-    tlbi vaae1is, x11
+    isb
+    tlbi vmalle1is
     dsb ish
     isb
 5:

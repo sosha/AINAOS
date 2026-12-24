@@ -25,6 +25,12 @@ SYMTAB  := $(BUILD)/symtab.$(PLATFORM).S
 FAULT_ELF    := $(BUILD)/ainaos.$(PLATFORM).fault.elf
 FAULT_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).fault.nosym.elf
 FAULT_SYMTAB := $(BUILD)/symtab.$(PLATFORM).fault.S
+FAULT_EXPDB_ELF    := $(BUILD)/ainaos.$(PLATFORM).fault-expdb.elf
+FAULT_EXPDB_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).fault-expdb.nosym.elf
+FAULT_EXPDB_SYMTAB := $(BUILD)/symtab.$(PLATFORM).fault-expdb.S
+EL0_EXPDB_ELF    := $(BUILD)/ainaos.$(PLATFORM).el0-expdb.elf
+EL0_EXPDB_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).el0-expdb.nosym.elf
+EL0_EXPDB_SYMTAB := $(BUILD)/symtab.$(PLATFORM).el0-expdb.S
 CORE_ELF     := $(BUILD)/ainaos.$(PLATFORM).core.elf
 CORE_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).core.nosym.elf
 CORE_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).core.S
@@ -37,6 +43,10 @@ SOAK_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).soak.S
 SCHED_ELF    := $(BUILD)/ainaos.$(PLATFORM).scheddemo.elf
 SCHED_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).scheddemo.nosym.elf
 SCHED_SYMTAB := $(BUILD)/symtab.$(PLATFORM).scheddemo.S
+SYNC_ELF     := $(BUILD)/ainaos.$(PLATFORM).sync.elf
+SYNC_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).sync.nosym.elf
+SYNC_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).sync.S
+SYNC_SRCS    = $(PAYLOAD_SRCS) tests/unit/sync_selftest.S
 SMP_SCHED_ELF    := $(BUILD)/ainaos.$(PLATFORM).smpsched.elf
 SMP_SCHED_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).smpsched.nosym.elf
 SMP_SCHED_SYMTAB := $(BUILD)/symtab.$(PLATFORM).smpsched.S
@@ -157,13 +167,17 @@ else
     PAYLOAD_SRCS := $(filter-out platform/mt6795/platform_init.S platform/mt6795/fb_lk_reuse.S hal/mmc_hal.S fs/ainafs/ainafs.S,$(PAYLOAD_SRCS))
 endif
 
+# The AFS write-path self-test is linked only into its dedicated test image.
+PAYLOAD_SRCS := $(filter-out fs/ainafs/ainafs_selftest.S,$(PAYLOAD_SRCS))
+
 # Ensure start.S (entry point) is linked first so the flat binary starts at _start, not panic
 PAYLOAD_SRCS := boot/start.S $(sort $(filter-out boot/start.S,$(PAYLOAD_SRCS)))
 # MMC fault-injection source list (#103): real driver restored for QEMU.
 MMC_SRCS      := $(filter-out hal/mmc_hal.S,$(PAYLOAD_SRCS)) hal/mmc_hal.S
 # AFS self-test source list (#34): QEMU payload (ainafs.S filtered out) +
-# fs/ainafs/ainafs.S restored. Keep stub MMC (RAM image), not real driver.
-AFS_SRCS      := $(PAYLOAD_SRCS) fs/ainafs/ainafs.S
+# fs/ainafs/ainafs.S and its test-only write-path self-test. Keep stub MMC
+# (RAM image), not real driver.
+AFS_SRCS      := $(PAYLOAD_SRCS) fs/ainafs/ainafs.S fs/ainafs/ainafs_selftest.S
 
 AARCH64_FLAGS := -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none
 ifeq ($(UART_QEMU),1)
@@ -198,7 +212,7 @@ ifeq ($(START_MARKERS),1)
     AARCH64_FLAGS += -DSTART_MARKERS
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf coreelf buddyelf soakelf scheddemo smpsched smpschedelf shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf ledelf
+.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf faultexpdbelf el0expdbelf coreelf buddyelf soakelf scheddemo syncelf smpsched smpschedelf shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf ledelf
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -243,6 +257,20 @@ $(FAULT_ELF): $(PAYLOAD_SRCS) $(LDS) $(FAULT_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DFAULT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(FAULT_SYMTAB)
 
 faultelf: $(FAULT_ELF)
+
+# Fault logging acceptance image (#225): initialize expdb before running the
+# fault self-test so guarded and panic-path records can be decoded from the ring.
+$(FAULT_EXPDB_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DFAULT_SELFTEST -DFAULT_EXPDB_SELFTEST -DEXPDB_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(FAULT_EXPDB_SYMTAB): $(FAULT_EXPDB_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(FAULT_EXPDB_NOSYM) --out $@
+
+$(FAULT_EXPDB_ELF): $(PAYLOAD_SRCS) $(LDS) $(FAULT_EXPDB_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DFAULT_SELFTEST -DFAULT_EXPDB_SELFTEST -DEXPDB_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(FAULT_EXPDB_SYMTAB)
+
+faultexpdbelf: $(FAULT_EXPDB_ELF)
 
 # Core acceptance self-test image (#23 timer, #24 scheduler).
 $(CORE_NOSYM): $(PAYLOAD_SRCS) $(LDS)
@@ -295,6 +323,19 @@ $(SCHED_ELF): $(PAYLOAD_SRCS) $(LDS) $(SCHED_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DSCHED_DEMO -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SCHED_SYMTAB)
 
 scheddemo: $(SCHED_ELF)
+
+# Synchronization primitive acceptance (#212), including blocked sem_wait wake.
+$(SYNC_NOSYM): $(SYNC_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DSYNC_SELFTEST -T $(LDS) -o $@ $(SYNC_SRCS)
+
+$(SYNC_SYMTAB): $(SYNC_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(SYNC_NOSYM) --out $@
+
+$(SYNC_ELF): $(SYNC_SRCS) $(LDS) $(SYNC_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DSYNC_SELFTEST -T $(LDS) -o $@ $(SYNC_SRCS) $(SYNC_SYMTAB)
+
+syncelf: $(SYNC_ELF)
 
 # SMP scheduler / load-balancing acceptance image (#182): four CPU-bound
 # kernel tasks spread across four cores. QEMU only (-smp 4).
@@ -511,6 +552,20 @@ $(EL0_ELF): $(PAYLOAD_SRCS) $(LDS) $(EL0_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DEL0_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(EL0_SYMTAB)
 
 el0elf: $(EL0_ELF)
+
+# EL0 fault persistence acceptance image (#225): run the existing EL0
+# isolation probe with expdb backed by the harness-provided RAM GPT disk.
+$(EL0_EXPDB_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DEL0_SELFTEST -DEXPDB_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(EL0_EXPDB_SYMTAB): $(EL0_EXPDB_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(EL0_EXPDB_NOSYM) --out $@
+
+$(EL0_EXPDB_ELF): $(PAYLOAD_SRCS) $(LDS) $(EL0_EXPDB_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DEL0_SELFTEST -DEXPDB_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(EL0_EXPDB_SYMTAB)
+
+el0expdbelf: $(EL0_EXPDB_ELF)
 
 # Flat AINA user binary (#52): linked at the fixed user window, wrapped by
 # tools/mkainabin.py, then embedded into the loader acceptance image.
@@ -863,6 +918,7 @@ help:
 	@echo "  make coreelf    build the timer/scheduler self-test image (#23/#24)"
 	@echo "  make buddyelf   build the buddy allocator self-test image (#168)"
 	@echo "  make scheddemo  build the T1/T2 scheduler demo image (#24)"
+	@echo "  make syncelf    build the synchronization self-test image (#212)"
 	@echo "  make shellpoll  build the polled-RX shell image (MT6795 fallback)"
 	@echo "  make kernshell  build the EL1 kernel-shell ELF (#53 pre-switch default)"
 	@echo "  make kshellimg  package the kernshell flat binary as a boot image"

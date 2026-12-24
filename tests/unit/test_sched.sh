@@ -1,7 +1,8 @@
 #!/bin/bash
 # Unit test: scheduler acceptance (#24).
 #
-# Part 1 (normal image): two cooperative tasks alternate visibly.
+# Part 1 (normal image): masked-IRQ task_sleep returns, then two cooperative
+# tasks alternate visibly.
 # Part 2 (core self-test image): each task holds distinct values in x19-x28
 # across 500 switches, checks uptime never goes backwards, and sleeps 50 ms to
 # prove the timer-driven wake path works. The task table must list both tasks
@@ -37,6 +38,12 @@ if [ "$t1" -gt 10 ] && [ "$t2" -gt 10 ]; then
     echo "  ok: tasks alternate (T1=$t1 T2=$t2)"
 else
     echo "  FAIL: no alternation (T1=$t1 T2=$t2)"
+    fail=1
+fi
+if grep -qF "SLPGUARD" "$log1"; then
+    echo "  ok: task_sleep returns with IRQs masked (SLPGUARD)"
+else
+    echo "  FAIL: masked-IRQ task_sleep did not return"
     fail=1
 fi
 rm -f "$log1"

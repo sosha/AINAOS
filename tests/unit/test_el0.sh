@@ -14,7 +14,7 @@
 #   * fb_info()/fb_flush() draw a rect from EL0 into the mapped
 #     framebuffer and read it back (#56 EL0 draw path),
 #   * an EL0 load from kernel memory (0x40080000) raises a lower-EL data abort
-#     and the kernel kills the task instead of panicking.
+#     and the kernel logs ESR/FAR/ELR before killing the task instead of panicking.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -59,10 +59,10 @@ expect "EL0-USER: sleep ok" "sleep() woke the task through the timer"
 expect "EL0-USER: fb draw ok" "EL0 drew + read back a framebuffer rect (fb_info/fb_flush #56)"
 expect "EL0-USER: probing kernel VA 0x40080000" "user program reached the isolation probe"
 
-if grep -Eq 'EL0: killed task 1 ESR=0x0*[0-9A-Fa-f]+ FAR=0x0*40080000' "$log"; then
-    echo "  ok: EL0 kernel-memory probe raised a lower-EL data abort"
+if grep -Eq 'EL0: killed task 1 ESR=0x0*[0-9A-Fa-f]+ FAR=0x0*40080000 ELR=0x0*[0-9A-Fa-f]+' "$log"; then
+    echo "  ok: EL0 kernel-memory probe logged ESR/FAR/ELR and raised a lower-EL data abort"
 else
-    echo "  FAIL: kernel-memory probe did not fault with FAR=0x40080000"
+    echo "  FAIL: kernel-memory probe did not report ESR/FAR/ELR for FAR=0x40080000"
     fail=1
 fi
 
