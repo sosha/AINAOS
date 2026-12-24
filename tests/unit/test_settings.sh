@@ -26,8 +26,12 @@ make --no-print-directory PLATFORM=qemu pwrself >/dev/null \
 elf=build/ainaos.qemu.pwrself.elf
 reg=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_pwm_fake_regs" {print "0x"$1}')
 vol=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_settings_volume" {print "0x"$1}')
-if [ -z "$reg" ] || [ -z "$vol" ]; then
-    echo "  FAIL: settings symbols missing (reg=$reg vol=$vol)"
+bright=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_settings_bright" {print "0x"$1}')
+persist=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_notes_persist_buf" {print "0x"$1}')
+write_log=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_pwm_fake_writes" {print "0x"$1}')
+write_count=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_pwm_fake_write_count" {print "0x"$1}')
+if [ -z "$reg" ] || [ -z "$vol" ] || [ -z "$bright" ] || [ -z "$persist" ] || [ -z "$write_log" ] || [ -z "$write_count" ]; then
+    echo "  FAIL: settings symbols missing (reg=$reg vol=$vol bright=$bright persist=$persist writes=$write_log count=$write_count)"
     exit 1
 fi
 r=$((16#${reg#0x}))
@@ -73,6 +77,9 @@ done
 
 send "debug on"
 send "screen settings"
+send "peek $bright"
+send "peek $vol"
+send "peek $persist"
 send "tap 200 1070"          # BRIGHT- : idx 8 -> 7 (level 896)
 send "peek $con1"
 send "tap 1000 1070"         # BRIGHT+ : idx 7 -> 8 (level 1023)
@@ -83,6 +90,22 @@ send "peek $vol"
 for i in 1 2 3 4 5 6 7 8; do send "tap 200 1070"; done  # BRIGHT- x8 -> idx 0
 send "peek $con1"
 send "peek $en0"
+send "peek $bright"
+send "peek $persist"
+payload_bright=$(printf '0x%x' $((16#${persist#0x} + 144)))
+payload_volume=$(printf '0x%x' $((16#${persist#0x} + 148)))
+send "peek $payload_bright"
+send "peek $payload_volume"
+wl=$((16#${write_log#0x}))
+seq0=$(printf '0x%x' $((wl + 42*8)))
+seq1=$(printf '0x%x' $((wl + 43*8)))
+seq2=$(printf '0x%x' $((wl + 44*8)))
+seq3=$(printf '0x%x' $((wl + 45*8)))
+send "peek $seq0"
+send "peek $seq1"
+send "peek $seq2"
+send "peek $seq3"
+send "peek $write_count"
 
 exec 4>&- 2>/dev/null || true
 kill "$qpid" 2>/dev/null || true
@@ -94,22 +117,35 @@ grep -qF "tap: hit=60" "$log" && ok "BRIGHT- tap hit=60" || bad "BRIGHT- hit mis
 grep -qF "tap: hit=61" "$log" && ok "BRIGHT+ tap hit=61" || bad "BRIGHT+ hit missing"
 grep -qF "tap: hit=63" "$log" && ok "VOL+ tap hit=63" || bad "VOL+ hit missing"
 # CON_1/EN/volume peeks parsed by address (8-byte reads, LE words):
-python3 - "$log" "$con1" "$en0" "$vol" <<'PYEOF' \
-    && ok "CON_1 duty sequence 896/1023-clamp/0, EN cleared at idx0, volume=9" \
+python3 - "$log" "$con1" "$en0" "$vol" "$bright" "$persist" "$payload_bright" "$payload_volume" "$seq0" "$seq1" "$seq2" "$seq3" "$write_count" <<'PYEOF' \
+    && ok "CON_1 duty sequence 896/1023-clamp/0, EN cleared at idx0, volume=9, persist block has settings" \
     || bad "peeked PWM/volume state wrong"
 import re, sys
 log = open(sys.argv[1], errors="ignore").read()
-con1_a, en_a, vol_a = [int(a, 16) for a in sys.argv[2:]]
+con1_a, en_a, vol_a, bright_a, persist_a, payload_bright_a, payload_volume_a, seq0_a, seq1_a, seq2_a, seq3_a, write_count_a = [int(a, 16) for a in sys.argv[2:]]
 vals = {}
+raw64 = {}
 for a, v in re.findall(r"peek 0x([0-9a-fA-F]+) = 0x([0-9a-fA-F]+)", log):
-    vals.setdefault(int(a, 16), []).append(int(v, 16) & 0xFFFFFFFF)
+    addr, value = int(a, 16), int(v, 16)
+    vals.setdefault(addr, []).append(value & 0xFFFFFFFF)
+    raw64.setdefault(addr, []).append(value)
 con1 = vals.get(con1_a, [])
 assert con1[:1] == [0x038003FF], con1          # idx7: 896<<16 | 1023
 assert con1[1:2] == [0x03FF03FF], con1         # idx8 clamped: 1023<<16 | 1023
 assert con1[-1:] == [0x000003FF], con1         # idx0: duty 0, period only
 assert vals.get(en_a) and vals[en_a][-1] == 0, vals.get(en_a)
 assert vals.get(vol_a) and vals[vol_a][-1] == 9, vals.get(vol_a)
-print("  peeked con1:", [hex(x) for x in con1], "en:", vals.get(en_a), "vol:", vals.get(vol_a))
+assert vals.get(bright_a) and vals[bright_a][0] == 8 and vals[bright_a][-1] == 0, vals.get(bright_a)
+assert vals.get(vol_a) and vals[vol_a][0] == 8 and vals[vol_a][-1] == 9, vals.get(vol_a)
+assert vals.get(persist_a) and vals[persist_a][-1] == 0x3130544E, vals.get(persist_a)
+assert vals.get(payload_bright_a) and vals[payload_bright_a][-1] == 0, vals.get(payload_bright_a)
+assert vals.get(payload_volume_a) and vals[payload_volume_a][-1] == 9, vals.get(payload_volume_a)
+assert raw64.get(seq0_a) and raw64[seq0_a][-1] == 0x000003FF00000014, raw64.get(seq0_a)
+assert raw64.get(seq1_a) and raw64[seq1_a][-1] == 0, raw64.get(seq1_a)
+assert raw64.get(seq2_a) and raw64[seq2_a][-1] == 0x0000000100000008, raw64.get(seq2_a)
+assert raw64.get(seq3_a) and raw64[seq3_a][-1] == 0x0000000000000008, raw64.get(seq3_a)
+assert vals.get(write_count_a) and vals[write_count_a][-1] == 46, vals.get(write_count_a)
+print("  peeked con1:", [hex(x) for x in con1], "en:", vals.get(en_a), "bright:", vals.get(bright_a), "vol:", vals.get(vol_a), "persist:", vals.get(persist_a), "payload:", vals.get(payload_bright_a), vals.get(payload_volume_a))
 PYEOF
 
 if [ "$fail" -eq 0 ]; then

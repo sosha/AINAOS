@@ -52,6 +52,14 @@ g_pmic_fake_writes:
 .global g_pmic_fake_count
 g_pmic_fake_count:
     .zero 8
+// Second-layer PMIC reset writes used by RESET_HAL_TEST:
+// {0x0168, 3}, {0x80C4, 3}.
+.global g_reset_pmic_fake_writes
+g_reset_pmic_fake_writes:
+    .zero 32
+.global g_reset_pmic_fake_count
+g_reset_pmic_fake_count:
+    .zero 8
 #endif
 
 .section .text
@@ -80,6 +88,21 @@ platform_reset_fallback:
     adrp x9, g_reset_fake_count
     add x9, x9, :lo12:g_reset_fake_count
     mov w10, #4
+    str w10, [x9]
+
+    adrp x9, g_reset_pmic_fake_writes
+    add x9, x9, :lo12:g_reset_pmic_fake_writes
+    mov w10, #0x0168
+    str w10, [x9, #0]
+    mov w10, #3
+    str w10, [x9, #4]
+    mov w10, #0x80C4
+    str w10, [x9, #8]
+    mov w10, #3
+    str w10, [x9, #12]
+    adrp x9, g_reset_pmic_fake_count
+    add x9, x9, :lo12:g_reset_pmic_fake_count
+    mov w10, #2
     str w10, [x9]
 
     mov x0, #0

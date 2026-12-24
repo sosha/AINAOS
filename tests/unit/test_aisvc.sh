@@ -1,17 +1,11 @@
 #!/bin/bash
 # Unit test: isolated AI services (#142).
 #
-<<<<<<< HEAD
 # 1. Permission gate (#142): `captest` invokes cap_invoke per caller
 #    class — SYS.INFO runs as shell+daemon (ALLOW_ALL), APP.DEMO as
 #    daemon is denied (-EPERM, NO_DAEMON policy), counted in
 #    g_cap_denied. Retired stub caps (CAM.OPEN) are now unknown ids,
 #    and a LIVE entry (SYS.INFO) still runs from the shell.
-=======
-# 1. Permission gate: `cap CAM.OPEN` is a STUB entry -> cap_invoke
-#    denies it (-EPERM), counts it (g_cap_denied), and the shell
-#    prints the denial message. A LIVE entry (SYS.INFO) still runs.
->>>>>>> origin/wt/ai142
 # 2. Memory service: `aimem` shell command stores/queries through
 #    the EL0 aimem service (user/memsvc.S) over its SHM mailbox.
 # 3. Crash isolation: storing key CRASH faults the EL0 service on
@@ -68,19 +62,11 @@ send() {
     while [ -n "$cmd" ]; do
         ch=${cmd:0:1}
         printf '%s' "$ch" >&4
-<<<<<<< HEAD
         sleep 0.01
         cmd=${cmd#?}
     done
     printf '\r' >&4
     for i in $(seq 1 500); do
-=======
-        sleep 0.005
-        cmd=${cmd#?}
-    done
-    printf '\r' >&4
-    for i in $(seq 1 200); do
->>>>>>> origin/wt/ai142
         p=$(grep -oF 'AINAOS> ' "$log" 2>/dev/null | wc -l | tr -d ' ')
         if [ "$p" -gt "$before" ]; then return 0; fi
         sleep 0.1
@@ -88,17 +74,11 @@ send() {
     return 1
 }
 
-<<<<<<< HEAD
-wait_for 'AINAOS> ' 100 || true
-
-send "debug on" || true
-send "captest" || true
-=======
 wait_for 'AISVC: aimem pid=' 300 && ok "supervisor spawned aimem" || bad "aimem spawn line missing"
 wait_for 'AINAOS> ' 100 || true
 
 send "debug on" || true
->>>>>>> origin/wt/ai142
+send "captest" || true
 send "cap CAM.OPEN" || true
 send "cap SYS.INFO" || true
 send "peek $denied_addr" || true
@@ -106,30 +86,20 @@ send "aimem" || true
 send "aimem color blue" || true
 send "aimem color" || true
 send "aimem missing" || true
-<<<<<<< HEAD
 # SYS_AI_START authorization probe (#142): the EL0 aimem service
 # (pid != 1) attempts SYS_AI_START on key AISTART; the kernel must
 # return -EPERM and memsvc stores the DENIED verdict as the value.
 send "aimem AISTART x" || true
 send "aimem AISTART" || true
-=======
->>>>>>> origin/wt/ai142
 # Crash the EL0 memory service; supervisor must respawn it and the
 # SHM-resident table must still answer. Retry the query a few times:
 # the respawned entry may still be coming up on the first attempt.
 send "aimem CRASH x" || true
 sleep 2
-<<<<<<< HEAD
 n0=$(grep -oF 'blue' "$log" | wc -l | tr -d ' ')
 for i in 1 2 3 4 5; do
     send "aimem color" || true
     n1=$(grep -oF 'blue' "$log" | wc -l | tr -d ' ')
-=======
-n0=$(grep -oF 'aimem: blue' "$log" | wc -l)
-for i in 1 2 3 4 5; do
-    send "aimem color" || true
-    n1=$(grep -oF 'aimem: blue' "$log" | wc -l)
->>>>>>> origin/wt/ai142
     [ "$n1" -gt "$n0" ] && break || true
     sleep 1
 done
@@ -138,7 +108,6 @@ exec 4>&- 2>/dev/null || true
 kill "$qpid" 2>/dev/null || true
 wait "$qpid" 2>/dev/null || true
 
-<<<<<<< HEAD
 grep -qF "captest: PASS" "$log" \
     && ok "captest permission selftest passes" || bad "captest PASS missing"
 grep -qF "cap: unknown id" "$log" \
@@ -161,26 +130,8 @@ n=$(grep -oF 'aimem pid' "$log" | wc -l)
 [ "$n" -ge 1 ] \
     && ok "aimem status available (pid lines=$n)" || bad "aimem pid line missing"
 c=$(grep -oF 'blue' "$log" | wc -l | tr -d ' ')
-=======
-grep -qF "denied (stub capability)" "$log" \
-    && ok "stub capability denied with message" || bad "denial message missing"
-grep -qF "= 0x0000000000000001" "$log" \
-    && ok "g_cap_denied incremented to 1" || bad "denied counter mismatch"
-grep -qF "SYS.INFO [LIVE]" "$log" \
-    && ok "live capability still executes" || bad "live cap output missing"
-grep -qF "aimem: pid=" "$log" \
-    && ok "aimem status prints pid" || bad "aimem pid line missing"
-grep -qF "aimem: stored" "$log" \
-    && ok "aimem store acknowledged" || bad "aimem store line missing"
-grep -qF "aimem: blue" "$log" \
-    && ok "aimem query round-trip" || bad "aimem query mismatch"
-grep -qF "aimem: not found" "$log" \
-    && ok "aimem miss reported cleanly" || bad "aimem miss line missing"
-n=$(grep -oF 'AISVC: aimem pid=' "$log" | wc -l)
 [ "$n" -ge 2 ] \
     && ok "aimem respawned after crash (pid lines=$n)" || bad "aimem respawn missing (lines=$n)"
-c=$(grep -oF 'aimem: blue' "$log" | wc -l)
->>>>>>> origin/wt/ai142
 [ "$c" -ge 2 ] \
     && ok "table survived crash (post-crash query answered)" || bad "post-crash query failed (count=$c)"
 

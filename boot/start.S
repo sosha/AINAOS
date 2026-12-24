@@ -837,6 +837,7 @@ bl expdb_log_str
 
     // AI runtime supervisor task (#56): owns the LLM daemon lifecycle
     // (spawn/respawn) in parallel with the shell, never blocking it.
+#if !defined(RESET_HAL_TEST) && !defined(PWRKEY_HAL_TEST)
     adr x0, ai_supervisor_entry
     adrp x1, task_stacks
     add x1, x1, :lo12:task_stacks
@@ -846,6 +847,7 @@ bl expdb_log_str
     // LLM daemon and CPU0 for the shell/GUI.
     mov x1, #1
     bl sched_pin_cpu
+#endif
 
 #ifdef PLATFORM_MT6795
     // Release the parked secondaries now that the shell and supervisor exist.

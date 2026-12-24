@@ -29,12 +29,19 @@ make --no-print-directory PLATFORM=qemu pwrself >/dev/null \
 
 elf=build/ainaos.qemu.pwrself.elf
 reg=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_pwm_fake_regs" {print "0x"$1}')
-if [ -z "$reg" ]; then
-    echo "  FAIL: g_pwm_fake_regs symbol missing"
+write_log=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_pwm_fake_writes" {print "0x"$1}')
+write_count=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_pwm_fake_write_count" {print "0x"$1}')
+if [ -z "$reg" ] || [ -z "$write_log" ] || [ -z "$write_count" ]; then
+    echo "  FAIL: PWM fake symbols missing (reg=$reg writes=$write_log count=$write_count)"
     exit 1
 fi
 r=$((16#${reg#0x}))
 con1=$(printf '0x%08x' $((r+0x14)))   # DISP_PWM0 CON_1 fake word
+wl=$((16#${write_log#0x}))
+seq0=$(printf '0x%08x' $((wl+16)))     # first pwm_set_level write after pwm_init
+seq1=$(printf '0x%08x' $((wl+24)))
+seq2=$(printf '0x%08x' $((wl+32)))
+seq3=$(printf '0x%08x' $((wl+40)))
 
 tmp=$(mktemp -d)
 fifo="$tmp/in.fifo"
@@ -47,14 +54,29 @@ qpid=$!
 exec 4<>"$fifo"
 
 # wait for the first prompt
+prompt_count() { grep -aoF 'AINAOS> ' "$log" 2>/dev/null | wc -l | tr -d ' '; }
 for i in $(seq 1 300); do
-    grep -qF "AINAOS> " "$log" 2>/dev/null && break
+    [ "$(prompt_count)" -ge 1 ] && break
     sleep 0.1
 done
 
 send() {
-    printf '%s\r' "$1" >&4
-    sleep 1
+    local before p i ch s=$1
+    before=$(prompt_count)
+    while [ -n "$s" ]; do
+        ch=${s:0:1}
+        printf '%s' "$ch" >&4
+        sleep 0.01
+        s=${s#?}
+    done
+    printf '\r' >&4
+    for i in $(seq 1 200); do
+        p=$(prompt_count)
+        [ "$p" -gt "$before" ] && return 0
+        sleep 0.1
+    done
+    echo "  send timeout: $1" >&2
+    return 1
 }
 
 send "debug on"
@@ -67,6 +89,11 @@ send "pwrkey inject"
 send "pwrkey release"
 send "pwrkey"
 send "peek $con1"
+send "peek $seq0"
+send "peek $seq1"
+send "peek $seq2"
+send "peek $seq3"
+send "peek $write_count"
 send "pwrkey inject"
 send "pwrkey release"
 send "pwrkey"
@@ -85,6 +112,16 @@ grep -qF "pwrkey: down=0 blank=0" "$log" \
     && ok "idle status: down=0 blank=0" || bad "idle status line missing"
 grep -qF "= 0x0000000001F403FF" "$log" \
     && ok "CON_1 seeded duty=500 period=1023" || bad "seeded CON_1 mismatch"
+grep -qF "= 0x000003FF00000014" "$log" \
+    && ok "PWM blank sequence writes duty before enable" || bad "PWM duty write order wrong"
+grep -qF "= 0x0000000000000000" "$log" \
+    && ok "PWM blank sequence disables EN after duty" || bad "PWM EN write order wrong"
+grep -qF "= 0x0000000100000008" "$log" \
+    && ok "PWM blank sequence pulses COMMIT high" || bad "PWM COMMIT high missing"
+grep -qF "= 0x0000000000000008" "$log" \
+    && ok "PWM blank sequence clears COMMIT" || bad "PWM COMMIT clear missing"
+grep -qF "= 0x0000000000000006" "$log" \
+    && ok "PWM fake log recorded init and first blank writes" || bad "PWM write log count wrong"
 grep -qF "pwrkey: injected" "$log" \
     && ok "inject accepted" || bad "inject line missing"
 grep -qF "pwrkey: down=0 blank=1" "$log" \

@@ -19,6 +19,12 @@ g_pwm_saved_duty: .skip 8            // CON_1 duty field (bits[28:16]) at init
 g_pwm_blank:      .skip 8            // 1 while blanked
 #ifdef PWRKEY_HAL_TEST
 g_pwm_fake_regs:  .skip 32           // 8 words, indexed by byte offset
+.global g_pwm_fake_writes
+g_pwm_fake_writes:
+    .skip 1024                       // 128 {offset,value} u32 write pairs
+.global g_pwm_fake_write_count
+g_pwm_fake_write_count:
+    .skip 8
 #endif
 
 .text
@@ -45,6 +51,21 @@ pwm_wr:
     adrp x9, g_pwm_fake_regs
     add x9, x9, :lo12:g_pwm_fake_regs
     str w1, [x9, x0]
+    mov x12, x0
+    mov x13, x1
+    adrp x9, g_pwm_fake_write_count
+    add x9, x9, :lo12:g_pwm_fake_write_count
+    ldr x10, [x9]
+    cmp x10, #128
+    b.hs 1f
+    adrp x11, g_pwm_fake_writes
+    add x11, x11, :lo12:g_pwm_fake_writes
+    add x11, x11, x10, lsl #3
+    str w12, [x11]
+    str w13, [x11, #4]
+    add x10, x10, #1
+    str x10, [x9]
+1:
     ret
 #else
     movz x9, #0xE000

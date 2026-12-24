@@ -1261,6 +1261,9 @@ do_reboot_fb:
     b exec_done
 
 do_poweroff:
+#ifdef PWRKEY_HAL_TEST
+    b do_poweroff_fb
+#endif
     mov x0, x19
     adr x1, arg_fallback
     bl str_eq
@@ -3335,7 +3338,7 @@ notes_load:
     adrp x9, g_expdb_part_first
     add x9, x9, :lo12:g_expdb_part_first
     ldr x19, [x9]
-    cbz x19, 9f
+    cbz x19, notes_load_defaults
     adrp x20, g_notes_persist_buf
     add x20, x20, :lo12:g_notes_persist_buf
     mov x0, x19
@@ -3343,18 +3346,21 @@ notes_load:
     mov x2, #1
     bl mmc_read_block
     cmp x0, #1
-    b.ne 9f
+    b.ne notes_load_defaults
     ldr w9, [x20]
     movz w10, #0x544E
     movk w10, #0x3130, lsl #16
     cmp w9, w10
-    b.ne 9f
+    b.ne notes_load_defaults
+    ldr w9, [x20, #4]
+    cmp w9, #1
+    b.ne notes_load_defaults
     add x0, x20, #16
     mov x1, #144
     bl notes_crc32
     ldr w9, [x20, #8]
     cmp w9, w0
-    b.ne 9f
+    b.ne notes_load_defaults
     adrp x21, g_notes_buf
     add x21, x21, :lo12:g_notes_buf
     add x22, x20, #16
@@ -3382,7 +3388,26 @@ notes_load:
     adrp x10, g_settings_volume
     add x10, x10, :lo12:g_settings_volume
     str x9, [x10]
-9:
+    b notes_load_done
+
+notes_load_defaults:
+    adrp x9, g_notes_buf
+    add x9, x9, :lo12:g_notes_buf
+    mov x10, #128
+1:
+    strb wzr, [x9], #1
+    subs x10, x10, #1
+    b.ne 1b
+    adrp x9, g_settings_bright
+    add x9, x9, :lo12:g_settings_bright
+    mov x10, #8
+    str x10, [x9]
+    adrp x9, g_settings_volume
+    add x9, x9, :lo12:g_settings_volume
+    str x10, [x9]
+    bl notes_save
+
+notes_load_done:
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16

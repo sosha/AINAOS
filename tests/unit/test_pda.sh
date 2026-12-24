@@ -117,6 +117,10 @@ send "peek 0x$alarm_armed"  # expect 1
 send "peek $persist_buf"    # NT01 magic + version word
 payload1=$(printf '0x%x' $((16#$persist_buf + 48)))
 send "peek $payload1"       # slot 1 payload bytes ("hello no...")
+version1=$(printf '0x%x' $((16#$persist_buf + 4)))
+crc1=$(printf '0x%x' $((16#$persist_buf + 8)))
+send "peek $version1"       # block format version 1
+send "peek $crc1"           # CRC32 over 144-byte payload
 
 exec 4>&- 2>/dev/null || true
 kill "$qpid" 2>/dev/null || true
@@ -133,13 +137,13 @@ grep -qF "screen: clock" "$log" && ok "screen clock selects Clock" || bad "scree
 grep -qF "tap: hit=51" "$log" && ok "TZ+ tap hit=51" || bad "TZ+ tap hit missing"
 grep -qF "tap: hit=54" "$log" && ok "ARM toggle tap hit=54" || bad "ARM tap hit missing"
 
-python3 - "$log" "$slot1" "0x$note_focus" "0x$calc_acc" "0x$calc_entry" "0x$files_count" "0x$tz_min" "0x$alarm_armed" "$persist_buf" "$payload1" <<'PYEOF' \
+python3 - "$log" "$slot1" "0x$note_focus" "0x$calc_acc" "0x$calc_entry" "0x$files_count" "0x$tz_min" "0x$alarm_armed" "$persist_buf" "$payload1" "$version1" "$crc1" <<'PYEOF' \
     && ok "peeked state: note text/focus, calc 12+3=15, C=0, 20/4=5, files=0, tz=60, armed=1, persist magic+payload" \
     || bad "peeked PDA state wrong"
 import re, sys
 log = open(sys.argv[1], errors="ignore").read()
 addrs = [int(a, 16) for a in sys.argv[2:]]
-slot1, focus_a, acc_a, entry_a, files_a, tz_a, arm_a, persist_a, payload_a = addrs
+slot1, focus_a, acc_a, entry_a, files_a, tz_a, arm_a, persist_a, payload_a, version_a, crc_a = addrs
 vals = {}
 for a, v in re.findall(r"peek 0x([0-9a-fA-F]+) = 0x([0-9a-fA-F]+)", log):
     vals.setdefault(int(a, 16), []).append(bytes.fromhex(v.rjust(16, "0"))[::-1])
@@ -160,7 +164,9 @@ assert u32s(tz_a) and u32s(tz_a)[-1] == 60, u32s(tz_a)
 assert u32s(arm_a) and u32s(arm_a)[-1] == 1, u32s(arm_a)
 assert u32s(persist_a) and u32s(persist_a)[-1] == 0x3130544E, u32s(persist_a)
 assert vals.get(payload_a) and vals[payload_a][-1][:8] == b"hello no", vals.get(payload_a)
-print("  peeked:", vals.get(slot1), u32s(focus_a), u32s(acc_a), u32s(entry_a), u32s(files_a), u32s(tz_a), u32s(arm_a), u32s(persist_a), vals.get(payload_a))
+assert u32s(version_a) and u32s(version_a)[-1] == 1, u32s(version_a)
+assert u32s(crc_a) and u32s(crc_a)[-1] != 0, u32s(crc_a)
+print("  peeked:", vals.get(slot1), u32s(focus_a), u32s(acc_a), u32s(entry_a), u32s(files_a), u32s(tz_a), u32s(arm_a), u32s(persist_a), vals.get(payload_a), u32s(version_a), u32s(crc_a))
 PYEOF
 
 if [ "$fail" -eq 0 ]; then

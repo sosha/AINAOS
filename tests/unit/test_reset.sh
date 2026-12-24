@@ -42,8 +42,10 @@ reg=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_reset_fake_regs" {print "0x"$1}'
 cnt=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_reset_fake_count" {print "0x"$1}')
 pmw=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_pmic_fake_writes" {print "0x"$1}')
 pmc=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_pmic_fake_count" {print "0x"$1}')
-if [ -z "$reg" ] || [ -z "$cnt" ] || [ -z "$pmw" ] || [ -z "$pmc" ]; then
-    echo "  FAIL: fake reset symbols missing (reg=$reg cnt=$cnt pmw=$pmw pmc=$pmc)"
+rpmw=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_reset_pmic_fake_writes" {print "0x"$1}')
+rpmc=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_reset_pmic_fake_count" {print "0x"$1}')
+if [ -z "$reg" ] || [ -z "$cnt" ] || [ -z "$pmw" ] || [ -z "$pmc" ] || [ -z "$rpmw" ] || [ -z "$rpmc" ]; then
+    echo "  FAIL: fake reset symbols missing (reg=$reg cnt=$cnt pmw=$pmw pmc=$pmc rpmw=$rpmw rpmc=$rpmc)"
     exit 1
 fi
 
@@ -57,6 +59,10 @@ a3=$(printf '0x%08x' $((r+12)))
 m=$((16#${pmw#0x}))
 p0=$pmw
 p6=$(printf '0x%08x' $((m+48)))
+# Reset second-layer PMIC write log: pair0=0x0168, pair1=0x80C4
+rm=$((16#${rpmw#0x}))
+rp0=$rpmw
+rp1=$(printf '0x%08x' $((rm+8)))
 
 tmp=$(mktemp -d)
 fifo="$tmp/in.fifo"
@@ -75,8 +81,15 @@ for i in $(seq 1 300); do
 done
 
 send() {
+    local before p i
+    before=$(grep -oF 'AINAOS> ' "$log" 2>/dev/null | wc -l | tr -d ' ')
     printf '%s\r' "$1" >&4
-    sleep 1
+    for i in $(seq 1 300); do
+        p=$(grep -oF 'AINAOS> ' "$log" 2>/dev/null | wc -l | tr -d ' ')
+        if [ "$p" -gt "$before" ]; then return 0; fi
+        sleep 0.1
+    done
+    return 1
 }
 
 send "debug on"
@@ -90,6 +103,9 @@ send "peek $cnt"
 send "peek $p0"
 send "peek $p6"
 send "peek $pmc"
+send "peek $rp0"
+send "peek $rp1"
+send "peek $rpmc"
 
 exec 4>&- 2>/dev/null || true
 kill "$qpid" 2>/dev/null || true
@@ -119,6 +135,12 @@ grep -qF "= 0x0000430900008000" "$log" \
     && ok "PMIC write6 = BBPU pull-low (0x8000=0x4309)" || bad "PMIC BBPU pair wrong"
 grep -qF "= 0x0000000000000008" "$log" \
     && ok "PMIC write count = 8" || bad "PMIC write count wrong"
+grep -qF "= 0x0000000300000168" "$log" \
+    && ok "reset PMIC write0 = TOP_RST_MISC 0x0168=3" || bad "reset PMIC 0x0168 pair wrong"
+grep -qF "= 0x00000003000080C4" "$log" \
+    && ok "reset PMIC write1 = TOP_RST_MISC 0x80C4=3" || bad "reset PMIC 0x80C4 pair wrong"
+grep -qF "= 0x0000000000000002" "$log" \
+    && ok "reset PMIC write count = 2" || bad "reset PMIC write count wrong"
 grep -qF "debug: 1" "$log" \
     && ok "debug gate enabled" || bad "debug gate not enabled"
 
