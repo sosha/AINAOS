@@ -18,6 +18,11 @@ sync_test_waiter_blocked:
     .zero 8
 sync_test_spinlock:
     .zero 8
+sync_test_irq_spinlock:
+    .zero 4
+    .align 3
+sync_test_rwlock:
+    .zero 8
 sync_test_mutex:
     .zero 8
 
@@ -28,6 +33,7 @@ sync_test_mutex:
 .type sync_selftest_setup, @function
 sync_selftest_setup:
     stp x29, x30, [sp, #-16]!
+    stp x19, x20, [sp, #-16]!
     adrp x9, sync_test_counter
     add x9, x9, :lo12:sync_test_counter
     mov x10, #41
@@ -81,6 +87,50 @@ sync_selftest_setup:
     add x0, x0, :lo12:sync_test_mutex
     bl mutex_unlock
 
+    // IRQ-save lock: verify IRQs are masked while held and the caller's
+    // original DAIF.I value is restored by unlock.
+    mrs x20, daif
+    adrp x0, sync_test_irq_spinlock
+    add x0, x0, :lo12:sync_test_irq_spinlock
+    bl spin_lock_irq
+    mov x19, x1
+    mrs x9, daif
+    tbnz x9, #7, 3f
+    b 1f
+3:
+    adrp x0, sync_test_irq_spinlock
+    add x0, x0, :lo12:sync_test_irq_spinlock
+    mov x1, x19
+    bl spin_unlock_irq
+    mrs x9, daif
+    and x9, x9, #0x80
+    and x20, x20, #0x80
+    cmp x9, x20
+    b.ne 1f
+
+    // Reader and writer state transitions: 0 -> 1 -> 0 -> -1 -> 0.
+    adrp x0, sync_test_rwlock
+    add x0, x0, :lo12:sync_test_rwlock
+    bl rwlock_read_lock
+    adrp x9, sync_test_rwlock
+    add x9, x9, :lo12:sync_test_rwlock
+    ldr x10, [x9]
+    cmp x10, #1
+    b.ne 1f
+    mov x0, x9
+    bl rwlock_read_unlock
+    ldr x10, [x9]
+    cbnz x10, 1f
+    mov x0, x9
+    bl rwlock_write_lock
+    ldr x10, [x9]
+    cmn x10, #1
+    b.ne 1f
+    mov x0, x9
+    bl rwlock_write_unlock
+    ldr x10, [x9]
+    cbnz x10, 1f
+
     adrp x9, sync_test_primitives_ok
     add x9, x9, :lo12:sync_test_primitives_ok
     mov x10, #1
@@ -107,6 +157,7 @@ sync_selftest_setup:
     add x1, x1, :lo12:task_stacks
     add x1, x1, #16, lsl #12
     bl task_create
+    ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
 

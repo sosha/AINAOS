@@ -91,6 +91,23 @@ if grep -qF "SCHED-SELFTEST: FAIL" "$log2"; then
     fail=1
 fi
 
+# --- Part 3: sync primitives and blocked semaphore wake (#211) ------------
+make --no-print-directory PLATFORM=qemu syncelf >/dev/null
+log3=$(mktemp)
+set +e
+timeout 10 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
+    -nographic -nic none -kernel build/ainaos.qemu.sync.elf \
+    </dev/null >"$log3" 2>&1 200>&-
+set -e
+if grep -qF "SYNC_PASS" "$log3" && ! grep -qF "SYNC_FAIL" "$log3"; then
+    echo "  ok: sync primitive and semaphore wake self-test"
+else
+    echo "  FAIL: sync primitive or semaphore wake self-test"
+    sed 's/\r$//' "$log3"
+    fail=1
+fi
+rm -f "$log3"
+
 if [ "$fail" -ne 0 ]; then
     echo "--- serial log ---"
     sed 's/\r$//' "$log2"
@@ -99,4 +116,4 @@ if [ "$fail" -ne 0 ]; then
 fi
 
 rm -f "$log2"
-echo "RESULT: PASS (alternation, register/time/sleep stress, task table)"
+echo "RESULT: PASS (alternation, sleep guard, register/time/sleep stress, task table, sync)"

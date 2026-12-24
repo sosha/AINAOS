@@ -66,6 +66,14 @@ fi
 # (the self-test image compiles the same driver source, but the objects
 # are linked separately — verify the silicon build carries them).
 make --no-print-directory PLATFORM=mt6795 build >/dev/null
+for poll in pio_read_poll pio_write_poll; do
+    if sed -n "/^${poll}:/,/^pio_.*_xfer:/p" hal/mmc_hal.S | grep -qF "bl task_sleep"; then
+        echo "  ok: $poll yields during MT6795 data stalls"
+    else
+        echo "  FAIL: $poll does not yield during MT6795 data stalls"
+        fail=1
+    fi
+done
 for sym in mmc_read_block_once mmc_write_block_once mmc_transfer_recover \
            mmc_error_is_transient mmc_retry_delay_us mmc_clear_status \
            g_mmc_last_error g_mmc_retry_count g_mmc_bus_width g_mmc_clock_hz; do

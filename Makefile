@@ -325,14 +325,14 @@ $(SCHED_ELF): $(PAYLOAD_SRCS) $(LDS) $(SCHED_SYMTAB)
 scheddemo: $(SCHED_ELF)
 
 # Synchronization primitive acceptance (#212), including blocked sem_wait wake.
-$(SYNC_NOSYM): $(SYNC_SRCS) $(LDS)
+$(SYNC_NOSYM): $(SYNC_SRCS) $(LDS) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DSYNC_SELFTEST -T $(LDS) -o $@ $(SYNC_SRCS)
 
 $(SYNC_SYMTAB): $(SYNC_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(SYNC_NOSYM) --out $@
 
-$(SYNC_ELF): $(SYNC_SRCS) $(LDS) $(SYNC_SYMTAB)
+$(SYNC_ELF): $(SYNC_SRCS) $(LDS) $(SYNC_SYMTAB) $(APPDEMO_AINA)
 	$(CC) $(AARCH64_FLAGS) -DSYNC_SELFTEST -T $(LDS) -o $@ $(SYNC_SRCS) $(SYNC_SYMTAB)
 
 syncelf: $(SYNC_ELF)
