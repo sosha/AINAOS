@@ -141,8 +141,9 @@ charger_is_charging:
     mov w0, #1
     ret
 
-// charger_state(w0 = REG08) -> w0 = 0 no-input, 1 charging, 2 full,
-// 3 discharging (UI/test classification; keeps the bit layout here).
+// charger_state(w0 = REG08) -> w0 = 0 unavailable, 1 charging, 2 full,
+// 3 discharging. No VBUS is the normal battery-powered discharging state;
+// REG08 alone cannot tell that apart from a physically absent battery.
 .equ CHG_ST_NOINPUT,     0
 .equ CHG_ST_CHARGING,    1
 .equ CHG_ST_FULL,        2
@@ -163,7 +164,7 @@ charger_state:
     mov w0, #CHG_ST_DISCHARGING
     ret
 1:
-    mov w0, #CHG_ST_NOINPUT
+    mov w0, #CHG_ST_DISCHARGING
     ret
 2:
     mov w0, #CHG_ST_FULL

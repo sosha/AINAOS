@@ -1,10 +1,11 @@
 # Charger, battery and power (issue #47)
 
-Status: partial. The charger register interface and the battery curve are
-implemented and covered in QEMU; the PMIC AUXADC path that turns a real
-battery into millivolts is **not** implemented because its channel
-registers are unverified. This document records what is known, what is assumed, and
-the exact gaps a hardware session needs to close.
+Status: partial. The charger register interface, PMIC AUXADC read path, and
+battery curve are implemented and covered with QEMU mocks. The AUXADC
+register sequence is derived from the MT6795 kernel source, but its result
+and the percentage curve have not yet been compared with stock readings on
+the BLU Pure XL. This document records what is known, what remains
+assumption, and what requires a hardware session.
 
 Evidence base: stock read-only captures in `docs/hardware/stock-runtime/`
 (`i2c-devices.txt` and the bus map summarised in `stock-runtime.md`),
@@ -82,11 +83,11 @@ To convert a channel reading into millivolts we still need:
    The MT6332 fuel gauge register `FGADC_CON0 = 0x8C28` is identified in
    the kernel tree; the scaling itself is still open.
 
-What remains is silicon confirmation: compare `battery` output
-against stock's reading on the same charge state before trusting
-the percentage. Until then `battery_mv()` returns real AUXADC
-millivolts on MT6795 (or `-ENODEV`/`-ETIMEDOUT` when the conversion
-cannot complete, still printing `battery: mv=unknown` in shell).
+What remains is silicon confirmation: compare `battery` output against
+stock's reading on the same charge state before trusting the percentage.
+`battery_mv()` executes the AUXADC sequence on MT6795 and returns
+`-ENODEV`/`-ETIMEDOUT` when the conversion cannot complete; the shell then
+prints `battery: mv=unknown`.
 
 **PMIC reset (answers #48's PMIC map, kernel-sourced):** `TOP_RST_MISC`
 MT6331 `0x0166` (SET `0x0168`, CLR `0x016A`), MT6332 `0x80C2` (`0x80C4`);

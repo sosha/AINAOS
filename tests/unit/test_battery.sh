@@ -72,7 +72,7 @@ send "battery"                || true
 
 # ---- Charge-state classification from REG08 ----
 send "battery inject 4200 112" || true    # USB host + done     -> full, 100%
-send "battery inject 3800 0"   || true    # no VBUS             -> no-input, 70%
+send "battery inject 3800 0"   || true    # no VBUS             -> discharging, 70%
 send "battery inject 3000 96"  || true    # USB host + fast     -> charging, 0%
 
 # ---- Malformed inject: usage, and no partial state commit ----
@@ -103,7 +103,7 @@ expect() {
 expect "battery: mv=4020 pct=95 state=charging"  "default charger: 4020 mV, 95%, charging"
 expect "battery: fault=0x0000000000000000"       "REG09 fault byte reads 0"
 expect "battery: mv=4200 pct=100 state=full"     "REG08 done classifies as full"
-expect "battery: mv=3800 pct=70 state=no-input"  "no VBUS classifies as no-input"
+expect "battery: mv=3800 pct=70 state=discharging" "no VBUS classifies as battery-powered discharging"
 expect "battery: mv=3000 pct=0 state=charging"   "fast charge classifies as charging"
 expect "battery: mv=3000 pct=0"                  "failed inject left the mock state untouched"
 expect "usage: battery"                          "malformed inject prints usage"
