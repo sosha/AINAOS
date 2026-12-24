@@ -9,7 +9,7 @@
 //     (PLAN.md, docs/PORTING.md).
 //   - Existing fixed regions below it (hal/mmu_hal.S, platform_init.S,
 //     docs/PORTING.md): user 2 MiB slabs 0x50000000..0x51000000, old
-//     private big window 0x51000000..0x58000000 (now buddy-backed),
+//     private big slabs 0x51000000..0x58000000,
 //     shared SHM 0x58000000..0x59000000, board backbuffer from
 //     0x59000000 to ~0x59E10000.  0x5C000000 leaves that area untouched.
 //

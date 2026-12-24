@@ -234,14 +234,14 @@ mm_cache_loop:
     bl kmem_cache_create
     cbz x0, mm_fail
     mov x19, x0
-    bl kmem_alloc
+    bl kmem_cache_alloc
     cbz x0, mm_fail
     mov x20, x0
     mov x0, x20
-    bl kmem_free
+    bl kmem_cache_free
     cbnz x0, mm_fail
     mov x0, x20
-    bl kmem_free
+    bl kmem_cache_free
     cmn x0, #1
     b.ne mm_fail
     mov x0, #0
