@@ -219,7 +219,9 @@ bl mm_selftest
 #endif
 
 #ifdef FAULT_SELFTEST
+#ifndef FAULT_EXPDB_SELFTEST
 bl fault_selftest
+#endif
 #endif
 
 // Initialize GIC: QEMU virt GIC-400 at 0x08000000/0x08010000, MT6795 GIC-400 at 0x10221000/0x10222000.
@@ -630,6 +632,11 @@ mov x0, #3                         // EXPDB_LVL_INFO
 adr x1, msg_expdb_boot_comp
 adr x2, msg_expdb_boot
 bl expdb_log_str
+#ifdef FAULT_EXPDB_SELFTEST
+// Fault persistence acceptance (#225): exercise guarded and fatal faults only
+// after expdb_init has made the RAM-backed ring available.
+bl fault_selftest
+#endif
 // ---- LED heartbeat bring-up (Phase 1 "Hello silicon") ----
 // Initialize LED GPIO for visible heartbeat debug output beyond UART.
 bl led_init
