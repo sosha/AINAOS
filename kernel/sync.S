@@ -61,6 +61,30 @@ spin_unlock:
     stlr wzr, [x0]
     ret
 
+// IRQ-save spinlock. x0 is a 32-bit lock word. Return the caller's DAIF in
+// x1; preserve it across the critical section and pass it back to unlock.
+// This keeps save state per caller, so concurrent CPUs do not share a slot.
+.global spin_lock_irq
+.type spin_lock_irq, @function
+spin_lock_irq:
+    mrs x1, daif
+    orr x2, x1, #0x80
+    msr daif, x2
+    mov w2, #1
+1:
+    ldaxr w3, [x0]
+    cbnz w3, 1b
+    stlxr w4, w2, [x0]
+    cbnz w4, 1b
+    ret
+
+.global spin_unlock_irq
+.type spin_unlock_irq, @function
+spin_unlock_irq:
+    stlr wzr, [x0]
+    msr daif, x1
+    ret
+
 .global spinlock_init
 .type spinlock_init, @function
 spinlock_init:
@@ -106,20 +130,22 @@ mutex_lock:
     mov x20, #1000
     b 1b
 2:
-    mov x0, x19
-    mov x1, #0
-    mov x2, #1
-    bl atomic_cmpxchg
-    cbz x0, mutex_lock_done
+    ldaxr w1, [x19]
+    cbnz w1, 3f
+    mov w2, #1
+    stlxr w3, w2, [x19]
+    cbz w3, mutex_lock_done
+3:
     mov x20, #1000
     b 1b
 mutex_lock_spin:
-    mov x0, x19
 1:
-    mov x1, #0
-    mov x2, #1
-    bl atomic_cmpxchg
-    cbz x0, mutex_lock_done
+    ldaxr w1, [x19]
+    cbnz w1, 2f
+    mov w2, #1
+    stlxr w3, w2, [x19]
+    cbz w3, mutex_lock_done
+2:
     yield
     b 1b
 mutex_lock_done:
@@ -197,4 +223,49 @@ sem_post:
 2:
     clrex
     mov x0, #-1
+    ret
+
+// Reader-writer lock word: -1 means a writer owns it; nonnegative values
+// count readers. All operations use a naturally aligned 64-bit word.
+.equ RWLOCK_WRITER, -1
+
+.global rwlock_read_lock
+.type rwlock_read_lock, @function
+rwlock_read_lock:
+    mov x1, #1
+1:
+    ldaxr x2, [x0]
+    cmp x2, #0
+    b.lt 1b
+    add x3, x2, x1
+    stlxr w4, x3, [x0]
+    cbnz w4, 1b
+    ret
+
+.global rwlock_read_unlock
+.type rwlock_read_unlock, @function
+rwlock_read_unlock:
+    mov x1, #-1
+1:
+    ldaxr x2, [x0]
+    add x3, x2, x1
+    stlxr w4, x3, [x0]
+    cbnz w4, 1b
+    ret
+
+.global rwlock_write_lock
+.type rwlock_write_lock, @function
+rwlock_write_lock:
+    mov x1, #RWLOCK_WRITER
+1:
+    ldaxr x2, [x0]
+    cbnz x2, 1b
+    stlxr w3, x1, [x0]
+    cbnz w3, 1b
+    ret
+
+.global rwlock_write_unlock
+.type rwlock_write_unlock, @function
+rwlock_write_unlock:
+    stlr xzr, [x0]
     ret
