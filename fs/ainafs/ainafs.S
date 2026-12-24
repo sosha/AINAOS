@@ -272,7 +272,7 @@ afs_write_fs_block:
     add x9, x9, :lo12:g_fs_journal_start
     ldr x9, [x9]
     cmp x19, x9
-    b.hs afs_wfb_direct
+    b.hs afs_wfb_journal_range_fail
 
     bl afs_journal_lock_acquire
     mov x0, x19
@@ -287,6 +287,9 @@ afs_wfb_direct:
     mov x0, x19
     mov x1, x20
     bl afs_write_fs_block_raw
+    b afs_wfb_return
+afs_wfb_journal_range_fail:
+    mov x0, #EIO
 afs_wfb_return:
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16

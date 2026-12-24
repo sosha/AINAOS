@@ -20,6 +20,13 @@ The journal occupies the final two filesystem blocks and the v2 formatter marks
 them allocated in the bitmap. The implementation reserves a single after-image
 slot; it does not support multi-record transactions or online fsck.
 
+The implementation serializes one block write at a time. It protects each
+metadata after-image with a commit record and performs ordered file-data writes.
+It does not group all metadata touched by create, write, unlink, or rename into
+one transaction; a power cut between block commits can leave a partial
+operation. Deterministic reboot-stage injection and hardware eMMC persistence
+validation remain follow-up work.
+
 ## Encryption boundary
 
 - Keep the boot/system image and disposable build/test cache plaintext.
