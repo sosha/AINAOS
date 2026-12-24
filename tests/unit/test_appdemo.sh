@@ -77,6 +77,16 @@ wait_for 'AINAOS> ' 100 || true
 send "debug on"             || true
 send "ui 48000000"          || true
 
+# Simulate MT6795's adjacent g_fb_ovl_en=1 so win_flush_current must
+# load the 32-bit stride rather than combining both globals.
+ovl_en_addr=$(nm build/ainaos.qemu.kshell.elf 2>/dev/null | awk '$3=="g_fb_ovl_en"{print $1}')
+if [ -n "$ovl_en_addr" ]; then
+    send "poke 0x$ovl_en_addr 1" || true
+else
+    echo "  FAIL: g_fb_ovl_en symbol not found in kernshell ELF"
+    fail=1
+fi
+
 # Boot default is Lumen HOME (screen 6). AppDemo tile: row 6 right cell,
 # box x=968..1416 y=2208..2532 -> tap its center to launch (hit=45).
 send "tap 1192 2370"        || true
