@@ -1750,3 +1750,30 @@ updated to state both addresses and the DSI finding.
   coalescing; a 64 MiB contiguous allocation is intentionally unsupported.
 - **Metadata/API:** EL0 page-fault metadata bounds and telemetry totals now
   describe all 24,576 pages (96 MiB). On-device integration remains pending.
+
+## 2026-12-25 — diagnostic boot reached shell; USB did not enumerate
+
+- **Image**: `build/boot-kshell.img`, 94,208 B, SHA-256
+  `04ed0d52c1700d1b3b15047126e7faf9a17ae99e68bb981a894c2e98a048acb2`.
+  The classic boot header and `Image.gz-dtb` payload layout match the
+  packer’s configured MT6795 format; TWRP readback of the written image
+  prefix matched the build.
+- **Observed host result**: after reboot, Windows exposed no ADB or serial
+  device. This was initially treated as a kernel boot failure.
+- **Expdb evidence**: reading p12 from TWRP and decoding it showed records
+  678–706: `platform_init done` at 4.279 s, scheduler initialized, shell
+  task created, touch probe completed, and later touch/power-key diagnostics.
+  The kernel reached its regular shell boot path. Since `platform_init`
+  calls `usb_boot_init` before writing its completion record, that routine
+  returned; USB device enumeration itself was not confirmed.
+- **Conclusion**: the diagnostic image did start. The failure was the
+  hardware USB connection path, not boot-image packaging. USB protocol and
+  register sequences are fake-register tested, but the silicon path has not
+  been validated. `usb_infra_clock_on()` still skips both INFRA USB clocks
+  because their bit positions are unresolved; PERICFG, PHY, and MUSB register
+  behavior also needs hardware confirmation. No guessed clock bits were
+  written.
+- **Recovery**: original 16 MiB p7 backup restored through TWRP; device
+  readback SHA-256 matched
+  `cf2b71c189bdff37da6a46dc9f115481b950142946069fe3f292627e8b2e47e4`.
+  No `mmc flush` command was run.
