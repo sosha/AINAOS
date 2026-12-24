@@ -220,6 +220,12 @@ ka_ret:
     ret
 .size kmem_alloc, . - kmem_alloc
 
+// Cache-specific API aliases required by allocator clients.
+.global kmem_cache_alloc
+.type kmem_cache_alloc, @function
+kmem_cache_alloc:
+    b kmem_alloc
+
 // kmem_free(x0 = object pointer) -> x0 = 0 on success, -1 on error.
 .global kmem_free
 .type kmem_free, @function
@@ -265,3 +271,8 @@ kf_ret:
     ldp x29, x30, [sp], #16
     ret
 .size kmem_free, . - kmem_free
+
+.global kmem_cache_free
+.type kmem_cache_free, @function
+kmem_cache_free:
+    b kmem_free

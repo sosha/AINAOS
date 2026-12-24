@@ -3,7 +3,8 @@
 // NOT a panel driver: fb_lk_probe only READS LK leftovers — the DTB
 // /chosen atag,videolfb properties (fb_lk_find_dtb) and the already-
 // programmed DISP_OVL0 registers at 0x1400C000 — publishes them into the
-// bridge g_fb_* globals, and draws the bring-up test pattern.
+// bridge g_fb_* globals. It does not draw pixels or use a hardcoded fallback;
+// platform_init calls fb_ui_render only after this probe returns.
 // fb_hw_trigger (called only from bridge fb_flush under PLATFORM_MT6795)
 // merely PULSES MM_MUTEX0_EN / DISP_REG_OVL_TRIG / DSI START on hardware
 // LK already initialised. No panel/DSI initialisation lives here.
@@ -342,7 +343,7 @@ flush_done:
     ldp x29, x30, [sp], #16
     ret
 
-// fb_lk_probe() — Log LK DTB + DISP_OVL0 registers and draw test pattern on match.
+// fb_lk_probe() — log LK DTB + DISP_OVL0 and publish a validated framebuffer.
 .global fb_lk_probe
 .type fb_lk_probe, @function
 fb_lk_probe:
