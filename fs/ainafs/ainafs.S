@@ -1210,7 +1210,7 @@ acf_done:
 // ------------------------------------------------------------
 // Helper: afs_get_block_ptr(inode_buf=x0, lbn=x1, alloc_if_missing=x2)
 //   -> x0 = fsblk (>0) or 0 (hole) or <0 (error).
-//   Supports direct[12] and indirect1[512] (covers up to 524 * 4 KiB).
+//   Supports direct[12], indirect1[512], and indirect2[512*512].
 // ------------------------------------------------------------
 afs_get_block_ptr:
     stp x29, x30, [sp, #-16]!
@@ -1243,7 +1243,7 @@ afs_get_block_ptr:
 agbp_indirect1:
     sub x22, x20, #AINAFS_DIRECT_BLOCKS
     cmp x22, #AINAFS_INDIRECT_PER_BLOCK
-    b.hs agbp_efbig
+    b.hs agbp_indirect2
 
     ldr x23, [x19, #0x80]              // indirect1 fsblk
     cbnz x23, agbp_have_ind1
@@ -1284,6 +1284,108 @@ agbp_have_ind1:
     tbnz x0, #63, agbp_done
     str x0, [x24, x22, lsl #3]
     mov x22, x0
+    mov x0, x23
+    mov x1, x24
+    bl afs_write_fs_block
+    cmp x0, #8
+    b.ne agbp_eio
+    ldr w1, [x19, #0x18]
+    add w1, w1, #1
+    str w1, [x19, #0x18]
+    mov x0, x22
+    b agbp_done
+
+agbp_indirect2:
+    sub x22, x20, #AINAFS_DIRECT_BLOCKS
+    sub x22, x22, #AINAFS_INDIRECT_PER_BLOCK
+    mov x9, #262144
+    cmp x22, x9
+    b.hs agbp_efbig
+
+    ldr x23, [x19, #0x88]              // indirect2 root
+    cbnz x23, agbp_have_ind2_root
+    cbz x21, agbp_hole
+    bl afs_alloc_block
+    tbnz x0, #63, agbp_done
+    mov x23, x0
+    str x23, [x19, #0x88]
+    ldr w1, [x19, #0x18]
+    add w1, w1, #1
+    str w1, [x19, #0x18]
+    adrp x24, g_afs_ind_scratch
+    add x24, x24, :lo12:g_afs_ind_scratch
+    mov x0, x24
+    mov x1, #AINAFS_BLOCK_SIZE
+    bl memzero
+    mov x0, x23
+    mov x1, x24
+    bl afs_write_fs_block
+    cmp x0, #8
+    b.ne agbp_eio
+    b agbp_ind2_root_ready
+
+agbp_have_ind2_root:
+    adrp x24, g_afs_ind_scratch
+    add x24, x24, :lo12:g_afs_ind_scratch
+    mov x0, x23
+    mov x1, x24
+    bl afs_read_fs_block
+    cmp x0, #8
+    b.ne agbp_eio
+
+agbp_ind2_root_ready:
+    lsr x9, x22, #9
+    ldr x23, [x24, x9, lsl #3]
+    cbnz x23, agbp_have_ind2_sub
+    cbz x21, agbp_hole
+    bl afs_alloc_block
+    tbnz x0, #63, agbp_done
+    mov x23, x0
+    lsr x9, x22, #9
+    str x23, [x24, x9, lsl #3]
+    ldr x0, [x19, #0x88]
+    mov x1, x24
+    bl afs_write_fs_block
+    cmp x0, #8
+    b.ne agbp_eio
+    ldr w1, [x19, #0x18]
+    add w1, w1, #1
+    str w1, [x19, #0x18]
+    adrp x24, g_afs_ind_scratch
+    add x24, x24, :lo12:g_afs_ind_scratch
+    add x24, x24, #AINAFS_BLOCK_SIZE
+    mov x0, x24
+    mov x1, #AINAFS_BLOCK_SIZE
+    bl memzero
+    mov x0, x23
+    mov x1, x24
+    bl afs_write_fs_block
+    cmp x0, #8
+    b.ne agbp_eio
+    b agbp_ind2_sub_ready
+
+agbp_have_ind2_sub:
+    adrp x24, g_afs_ind_scratch
+    add x24, x24, :lo12:g_afs_ind_scratch
+    add x24, x24, #AINAFS_BLOCK_SIZE
+    mov x0, x23
+    mov x1, x24
+    bl afs_read_fs_block
+    cmp x0, #8
+    b.ne agbp_eio
+
+agbp_ind2_sub_ready:
+    and x9, x22, #511
+    ldr x0, [x24, x9, lsl #3]
+    cbnz x0, agbp_done
+    cbz x21, agbp_hole
+    bl afs_alloc_block
+    tbnz x0, #63, agbp_done
+    mov x22, x0
+    sub x9, x20, #AINAFS_DIRECT_BLOCKS
+    sub x9, x9, #AINAFS_INDIRECT_PER_BLOCK
+    and x9, x9, #511
+    str x22, [x24, x9, lsl #3]
     mov x0, x23
     mov x1, x24
     bl afs_write_fs_block
@@ -1490,6 +1592,7 @@ awf_full_block:
     mov x1, #AINAFS_BLOCK_SIZE
     bl memzero
 awf_copy_in:
+    and x10, x20, #0xFFF
     add x0, x26, x10
     add x1, x21, x27
     mov x2, x28

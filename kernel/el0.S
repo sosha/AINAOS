@@ -647,6 +647,8 @@ msg_el0_nospace:.asciz "EL0: FAIL (no task slot or user table)\r\n"
 #endif
 
 #ifdef EL0_SELFTEST
+.section .text
+.align 4
 .global el0_selftest_setup
 .type el0_selftest_setup, @function
 el0_selftest_setup:

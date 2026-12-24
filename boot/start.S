@@ -757,6 +757,13 @@ bl expdb_log_str
     add x1, x1, #8, lsl #12            // task 1 kernel stack (32768)
     bl task_create
 
+    // Exercise task_sleep before the scheduler's first yield and with IRQs
+    // still masked. The marker is printed only if the bounded fallback returns.
+    mov x0, #2
+    bl task_sleep
+    adr x0, msg_sleepguard
+    bl uart_puts
+
     adr x0, task2_entry
     adrp x1, task_stacks
     add x1, x1, :lo12:task_stacks
@@ -769,6 +776,13 @@ bl expdb_log_str
     msr daifclr, #2
 
     // Yield to task 1 so tasks 1 and 2 alternate.
+    bl task_yield
+    b park_main
+#elif defined(SYNC_SELFTEST)
+    // Synchronization acceptance: the waiter must yield with a zero-count
+    // semaphore and resume only after the poster increments it.
+    bl sync_selftest_setup
+    msr daifclr, #2
     bl task_yield
     b park_main
 #elif defined(SMP_SCHED)
@@ -910,6 +924,8 @@ msg_expdb_sched_comp:
 .asciz "sched"
 msg_expdb_sched:
 .asciz "AINAOS boot: scheduler initialised"
+msg_sleepguard:
+.asciz "SLPGUARD\r\n"
 msg_mk_comp:
 .asciz "boot"
 msg_mk_preuart:
