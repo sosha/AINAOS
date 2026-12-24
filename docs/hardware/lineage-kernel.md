@@ -120,12 +120,13 @@ are the `0xF0000000` virt aliases — bare metal uses the physical bases.
 
 ## 3. Discrepancies to resolve on-device (#137)
 
-1. **USB0 IRQ:** this DTS says SPI **73**; `usb-scoping.md` (from stock
-   DTB) says SPI **154**. The USB3 node here names IRQ 122 `musb-hdrc`
-   and 123 `xhci` (`dtsi:945-954`), which matches neither. Treat all
-   three as unverified for the Pure XL until the stock DTB is re-read on
-   device. AINAOS Phase 1 probing is polled, so this does not block #58
-   Phase 1; it blocks the IRQ-driven Phase 2/3.
+1. **USB controller paths and IRQs:** USB0 MUSB at `0x11200000` uses
+   GIC SPI **73**. The SSUSB/MU3D node at `0x11270000` names IRQ 122
+   `musb-hdrc` and IRQ 123 `xhci` (`dtsi:941-954`). A TWRP runtime check
+   finds the live UDC under `11270000.USB3/musb-hdrc` and Linux IRQ 154
+   for `GIC musb-hdrc`; Linux IRQ 154 maps to GIC SPI 122. This resolves
+   the active gadget path and shows that AINAOS's current USB0 backend is
+   aimed at a different controller.
 2. **RAM size:** DTS (1 GiB / 488 MiB) vs physical 3 GiB — use LK's map.
 3. **I2C4:** commented out here; AINAOS `i2c_hal` supports bus 4. Whether
    the Pure XL routes I2C4 is a board question (check stock DTB / scans).
@@ -288,11 +289,12 @@ not under the usual upstream driver paths.)
   `0x6D=0x3E`. HS slew-rate calibration via ring-osc freq meter at
   SIF+0x800+0x11..0x17 (`usb20_phy.c:195-248`); BC1.2 detect toggles
   `0x1A/0x80`.
-- IRQ: MUSB = **SPI 73** (DTS + ISR `usb20.c:401-447` reads
+- Standalone USB0 MUSB IRQ: **SPI 73** (DTS + ISR `usb20.c:401-447` reads
   `USB_L1INTS & USB_L1INTM`). IDDIG: external EINT **63**, level-low,
   64-unit debounce (`usb20.h:4-9`, `usb20_host.c:346-354`).
-  ⚠️ SPI 73 here vs the stock-DTB-cited SPI 154 in `usb-scoping.md` —
-  unresolved, verify on device (§3.1).
+  This describes the separate USB0 block at `0x11200000`; the live
+  cable-facing SSUSB/MU3D UDC uses SPI 122 (Linux IRQ 154), as recorded in
+  §11.
 - Gadget FIFO defaults (MUSB reference): EP1–4 bulk 512 double-buffered,
   EP5/6 interrupt 512 single, EP7 bulk 512 single, EP8 iso 512 double
   (`usb20.c:65-82`).
@@ -442,9 +444,9 @@ board assignments the kernel tree lacked:
   data (DCT), but line numbers/debounce/trigger are now firm.
 - **I2C4 confirmed present** in shipped DTB (kernel-tree dtsi had it
   commented out): `def_speed=0x8C`, child `ak4375-codec@0x10` status ok.
-- **USB0 IRQ = SPI 73 in the shipped DTB too** (`<0 0x49 8>`) — the
-  stock-DTB-cited SPI 154 in `usb-scoping.md` is now contradicted by
-  two independent DTBs; treat 73 as likely, still verify on device (#137).
+- **Standalone USB0 IRQ = SPI 73 in the shipped DTB too** (`<0 0x49 8>`).
+  The separate SSUSB/MU3D device interrupt is SPI 122, confirmed against
+  TWRP's Linux IRQ 154 for the live UDC; see §11.
 - **BoardConfig boot layout** (cross-checks AINAOS boot work):
   `BOARD_KERNEL_BASE=0x40078000`, kernel_offset `0x80000` → load
   `0x40080000` ✓; ramdisk_offset → `0x44000000` ✓ (matches DTS initrd);
@@ -520,7 +522,7 @@ The sibling `synaptics/` driver dir was copied from the kernel ZIP into
 `gn_s3718` itself is not in that ZIP. `twrp-3.2.1-0-twrp.img` uses a
 different layout (ramdisk-first) and was not mined.
 
-## 11. Stock DTB extraction — USB IRQ resolved (2026-12-14)
+## 11. Stock DTB extraction — USB nodes and IRQs (2026-12-14)
 
 Extracted the appended DTB from the Blu Pure XL stock ROM `boot.img`
 (`STUFF/ROMS/Blu_Pure_XL_Stock_Rom.zip`; `STUFF/ROMS/stock-boot-extracted.img`
@@ -534,10 +536,12 @@ this confirms the family DTB rather than a PureXL-unique one. Contents
 match §2/§7 (memory `0x1E800000`, chosen ttyMT0 bootargs, EINTC
 children, I2C4+AK4375).
 
-**USB0 IRQ verdict: SPI 73** (`interrupts = <0 0x49 0x08>`) in kernel
-DTS + Lineage DTB + TWRP DTB + stock DTB. The SPI 154 figure formerly
-in `usb-scoping.md` has no supporting artifact in any tree we hold and
-is retracted there and in `usb-phase3-blocker.md`. Residual risk is
-only that a retail PureXL unit ships a different DTB revision —
-final check is one `cat /proc/device-tree` (or `/proc/interrupts`)
-look on device (#137), but 73 is the number to wire.
+The standalone USB0 MUSB node uses SPI **73** (`interrupts = <0 0x49
+0x08>`). The distinct SSUSB/MU3D node at `0x11270000` names the MUSB
+device interrupt as SPI **122** and xHCI as SPI **123**. On the device,
+TWRP binds `musb-mtu3d` at `11270000.USB3`, exposes its `musb-hdrc` child
+as the UDC, and reports Linux IRQ **154** for `GIC musb-hdrc`; that is
+the normal Linux mapping of GIC SPI 122 (`122 + 32`). The previously
+reported “SPI 154” mixed a Linux IRQ number with a GIC SPI number. For
+the cable-facing gadget, wire the MU3D SPI 122 path; SPI 73 belongs only
+to the separate USB0 block.
