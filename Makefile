@@ -55,6 +55,8 @@ EXEC_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).exec.nosym.elf
 EXEC_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).exec.S
 FLAT_ELF     := $(BUILD)/flat_hello.elf
 FLAT_AINA    := $(BUILD)/flat_hello.aina
+APPDEMO_ELF  := $(BUILD)/appdemo.elf
+APPDEMO_AINA := $(BUILD)/appdemo.aina
 TYPEAHEAD_ELF := $(BUILD)/ainaos.$(PLATFORM).typeahead.elf
 PREREQ_ELF    := $(BUILD)/ainaos.$(PLATFORM).prereq.elf
 PREREQ_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).prereq.nosym.elf
@@ -196,7 +198,7 @@ build: $(TARGET)
 # the embedded loop-forever init (initd.aina) as task 1 instead of the EL1
 # kernel shell. The kernel shell remains available via `make kernshell`
 # (and the polled variant via `make shellpoll`).
-$(TARGET): $(PAYLOAD_SRCS) $(LDS) $(SYMTAB) $(INITD_AINA)
+$(TARGET): $(PAYLOAD_SRCS) $(LDS) $(SYMTAB) $(INITD_AINA) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SYMTAB)
 	$(OBJCOPY) -O binary $@ $(FLAT)
@@ -205,7 +207,7 @@ $(TARGET): $(PAYLOAD_SRCS) $(LDS) $(SYMTAB) $(INITD_AINA)
 # Two-pass link for the fault symbol table: link once without it, read the
 # text addresses with nm, then link the same sources plus the table. The table
 # lives in .rodata after .text, so text addresses do not move between passes.
-$(NOSYM): $(PAYLOAD_SRCS) $(LDS) $(INITD_AINA)
+$(NOSYM): $(PAYLOAD_SRCS) $(LDS) $(INITD_AINA) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
@@ -282,14 +284,14 @@ shellpoll: $(POLL_ELF)
 # shell as task 1 (interrupt-driven RX). The kernel-shell acceptance tests
 # (test_shell/test_gui/test_llm/test_gpt/test_fb/test_expdb/test_storage)
 # build this target explicitly now that the default boot is init+EL0 sh.
-$(KSHELL_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(KSHELL_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(KSHELL_SYMTAB): $(KSHELL_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(KSHELL_NOSYM) --out $@
 
-$(KSHELL_ELF): $(PAYLOAD_SRCS) $(LDS) $(KSHELL_SYMTAB)
+$(KSHELL_ELF): $(PAYLOAD_SRCS) $(LDS) $(KSHELL_SYMTAB) $(APPDEMO_AINA)
 	$(CC) $(AARCH64_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(KSHELL_SYMTAB)
 
 kernshell: $(KSHELL_ELF)
@@ -409,6 +411,19 @@ $(FBHELLO_AINA): $(FBHELLO_ELF) $(MKAINABIN)
 	$(PYTHON) $(MKAINABIN) --elf $(FBHELLO_ELF) --out $@
 
 fbhello: $(FBHELLO_AINA)
+
+# Windowed EL0 demo app (#56): draws into its compositor surface
+# (SYS_FB_INFO window geometry) and loops on SYS_TOUCH_READ. Embedded
+# into the kernel images via user/appdemo_blob.S; launched by touch
+# from the HOME AppDemo tile (APP.DEMO capability, kernel/win.S).
+$(APPDEMO_ELF): user/appdemo.S user/lib/libaina.S user/flat.ld
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DFLAT_USER_BUILD -DLIBAINA_BUILD -T user/flat.ld -o $@ user/appdemo.S user/lib/libaina.S
+
+$(APPDEMO_AINA): $(APPDEMO_ELF) $(MKAINABIN)
+	$(PYTHON) $(MKAINABIN) --elf $(APPDEMO_ELF) --out $@
+
+appdemo: $(APPDEMO_AINA)
 
 $(EXEC_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(FLAT_AINA)
 	@mkdir -p $(BUILD)

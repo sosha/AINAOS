@@ -1412,7 +1412,10 @@ ts_ret:
 // tp_log_hex(label, value) -> append one expdb record "<label>0x<hex>"
 // (component "touch", level INFO). Survives a reboot, so recovery adb can
 // read the probe result with kernel/expdb.S instead of a console photo.
-// Clobbers x0-x2, x9-x14; preserves x19/x20.
+// Clobbers x0-x2, x9-x14; preserves x19/x20. Global: kernel/win.S logs
+// window launch results through it too.
+.global tp_log_hex
+.type tp_log_hex, @function
 tp_log_hex:
     stp x29, x30, [sp, #-16]!
     mov x29, sp

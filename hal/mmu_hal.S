@@ -323,6 +323,71 @@ user_map_fb:
     ret
 .size user_map_fb, . - user_map_fb
 
+// user_map_fb_surface(x0 = task_id, x1 = pa, x2 = size_bytes)
+//   -> x0 = USER_FB_VA + offset, or 0. Windowed-app variant of
+// user_map_fb (#56): maps an arbitrary offscreen surface [pa, pa+size)
+// into the task's L2[128..143] instead of the shared framebuffer, so an
+// EL0 windowed app draws into its own surface and the kernel composites
+// it on SYS_FB_FLUSH (see kernel/win.S). Same return/end-record contract.
+.global user_map_fb_surface
+.type user_map_fb_surface, @function
+user_map_fb_surface:
+    cmp x0, #USER_MAX_TASKS
+    b.hs 9f
+    cbz x1, 9f
+    cbz x2, 9f
+    mov x16, x1                          // x16 = pa
+    mov x17, x2                          // x17 = size
+
+    mov x9, #0x200000
+    sub x9, x9, #1
+    and x10, x16, x9                     // x10 = offset inside 2 MB block
+    bic x11, x16, x9                     // x11 = aligned start PA
+    add x12, x16, x17                    // end PA
+    add x12, x12, x9
+    bic x12, x12, x9                     // aligned end PA
+    sub x12, x12, x11
+    lsr x12, x12, #21                    // nblocks
+    cbz x12, 9f
+    cmp x12, #16
+    b.ls 1f
+    mov x12, #16                         // cap at 32 MB
+1:
+    lsl x13, x0, #12
+    adrp x14, user_l2_pool
+    add x14, x14, :lo12:user_l2_pool
+    add x14, x14, x13                    // L2 base
+    movz x15, #USER_BLOCK_ATTR
+    mov x4, #0
+2:
+    add x5, x4, #128                     // L2[128 + k]
+    lsl x6, x4, #21
+    add x6, x11, x6
+    orr x6, x6, x15
+    str x6, [x14, x5, lsl #3]
+    add x4, x4, #1
+    cmp x4, x12
+    b.lo 2b
+
+    movz x4, #0x40, lsl #32
+    movk x4, #0x1000, lsl #16            // USER_FB_VA
+    lsl x5, x12, #21
+    add x5, x4, x5
+    adrp x6, user_task_fb_end
+    add x6, x6, :lo12:user_task_fb_end
+    str x5, [x6, x0, lsl #3]
+
+    dsb ishst
+    tlbi vmalle1
+    dsb ish
+    isb
+    add x0, x4, x10                      // USER_FB_VA + offset
+    ret
+9:
+    mov x0, #0
+    ret
+.size user_map_fb_surface, . - user_map_fb_surface
+
 // user_map_shm(x0 = task_id, x1 = region_id, x2 = size_bytes) -> x0 = VA or 0.
 //   region_id 0: private >2MB slab (up to 16 MB) at USER_BIG_VA (0x4020000000)
 //   region_id 1: shared 16 MB IPC/weights window at USER_SHM_VA (0x4030000000)

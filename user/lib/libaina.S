@@ -87,11 +87,32 @@ aina_fb_info:
     ret
 
 // aina_fb_flush() -> 0. SYS_FB_FLUSH (10): cache clean + scanout
-// trigger after direct FB writes.
+// trigger after direct FB writes. Windowed apps: composites the
+// window surface into the frontbuffer first (kernel/win.S, #56).
 .global aina_fb_flush
 .type aina_fb_flush, @function
 aina_fb_flush:
     mov x8, #10
+    svc #0
+    ret
+
+// aina_touch_read(x0 = out{u32 type, u32 x, u32 y, u32 seq},
+//                 x1 = nonblock) -> 0 / -errno. SYS_TOUCH_READ (35, #56).
+// type: 1 = down, 2 = up; x/y are window-local panel coordinates.
+// Only the window-owning task may read (-ESRCH otherwise); empty queue
+// returns -EAGAIN when nonblock != 0, else blocks (yields) for an event.
+.global aina_touch_read
+.type aina_touch_read, @function
+aina_touch_read:
+    mov x8, #35
+    svc #0
+    ret
+
+// aina_sleep(x0 = ms) — SYS_SLEEP (6): block at least x0 milliseconds.
+.global aina_sleep
+.type aina_sleep, @function
+aina_sleep:
+    mov x8, #6
     svc #0
     ret
 
