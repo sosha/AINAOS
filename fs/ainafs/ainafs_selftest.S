@@ -12,6 +12,7 @@ afs_st_case:
     .section .rodata
 afs_st_s_mount:    .asciz "AFS-SELFTEST: case0 mount "
 afs_st_s_bounds:   .asciz "AFS-SELFTEST: partition/block bounds ok\r\n"
+afs_st_s_journal:  .asciz "AFS-SELFTEST: journal replay ok\r\n"
 afs_st_s_create:   .asciz "AFS-SELFTEST: case1 create "
 afs_st_s_wdirect:  .asciz "AFS-SELFTEST: case2 write-direct "
 afs_st_s_wind1:    .asciz "AFS-SELFTEST: case3 write-ind1 "
@@ -148,6 +149,12 @@ afs_write_selftest:
     bl afs_write_fs_block
     cmp x0, #-5                   // -EIO
     b.ne afs_st_fail
+    // The invalid mount probe clears mount state. Restore this self-test's
+    // already validated mount before continuing the block-bound checks.
+    mov x0, #1
+    adrp x9, g_fs_mounted
+    add x9, x9, :lo12:g_fs_mounted
+    str x0, [x9]
     adr x0, afs_st_s_bounds
     bl uart_puts
     bl afs_st_case_ok

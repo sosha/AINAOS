@@ -119,6 +119,7 @@
 .equ CMD1,   1      // SEND_OP_COND (MMC)
 .equ CMD2,   2      // ALL_SEND_CID
 .equ CMD3,   3      // SET_RELATIVE_ADDR
+.equ CMD6,   6      // SWITCH (eMMC EXT_CSD)
 .equ CMD7,   7      // SELECT/DESELECT_CARD
 .equ CMD8,   8      // SEND_IF_COND
 .equ CMD9,   9      // SEND_CSD
@@ -870,6 +871,33 @@ cmd_done:
     ldp x29, x30, [sp], #16
     ret
 .size mmc_send_cmd, . - mmc_send_cmd
+
+// mmc_flush() -> 0 / -errno. Flush the eMMC write cache using the
+// standard EXT_CSD FLUSH_CACHE byte (index 32, value 1, write-byte mode).
+// QEMU's RAM-backed filesystem uses the stub implementation instead.
+.global mmc_flush
+.type mmc_flush, @function
+mmc_flush:
+#ifdef PLATFORM_MT6795
+    adrp x9, g_mmc_initialized
+    add x9, x9, :lo12:g_mmc_initialized
+    ldr x9, [x9]
+    cbz x9, mmc_flush_uninit
+    mov x0, #CMD6
+    movz w1, #0x0100
+    movk w1, #0x0320, lsl #16
+    mov x2, #RSP_R1B
+    mov x3, #0
+    mov x4, #0
+    b mmc_send_cmd
+mmc_flush_uninit:
+    mov x0, #-19                  // -ENODEV
+    ret
+#else
+    mov x0, #0                   // synchronous RAM-backed test device
+    ret
+#endif
+.size mmc_flush, . - mmc_flush
 
 // ------------------------------------------------------------
 // mmc_read_response(response_type) -> reads SDC_RESP0..3 into x0..x3

@@ -12,16 +12,16 @@ give EL0 processes file fds and directory operations (init reads and parses
 `mkdir` and `rename` end-to-end).
 On-device eMMC mount/write/reboot-persistence proof on MT6795 hardware is
 still pending. See [Integration status](#integration-status-and-limitations).
-Crash-recovery and encryption scope for the next format revision is defined
-in [`ainafs-recovery.md`](ainafs-recovery.md); v1 remains non-journaled and
-plaintext.
+AINA-FS v2 adds a two-block metadata redo journal and ordered writes. Its
+recovery contract and limitations are documented in
+[`ainafs-recovery.md`](ainafs-recovery.md). Both versions remain plaintext.
 
 ## Design goals
 
 - Simple enough to implement in AArch64 assembly
 - 4 KiB blocks, 256-byte inodes
 - Direct + single/double/triple indirect blocks
-- No journal (optional later)
+- v2 reserves two tail blocks for one metadata redo record; v1 is non-journaled
 - CRC32 on superblock (implemented, validated at mount)
 
 ## Critical addressing rule
@@ -56,7 +56,8 @@ original #34 write-path failures.
 +------------------+
 | Block bitmap     |  M blocks (1 bit per FS block)
 +------------------+
-| Data blocks      |  remaining space
+| Data blocks      |  remaining space before journal (v2)
+| Journal (v2)     |  2 blocks at filesystem tail
 +------------------+
 ```
 
@@ -69,7 +70,7 @@ blocks start free.
 | Offset | Size | Field | Description |
 |---|---|---|---|
 | 0x000 | 4 | magic | `0x41494E41` ("AINA") |
-| 0x004 | 4 | version | `1` |
+| 0x004 | 4 | version | `1` (legacy) or `2` (journaled) |
 | 0x008 | 4 | block_size | `4096` |
 | 0x00C | 4 | flags | `0` = clean, `1` = dirty (defined; not yet maintained by the mount/write paths) |
 | 0x010 | 8 | total_blocks | Total filesystem blocks (4 KiB units) |
@@ -82,8 +83,10 @@ blocks start free.
 | 0x03C | 4 | crc32 | CRC-32/ISO-HDLC of superblock bytes `[0x000, 0x03C)` (60 bytes, excluding this field) |
 | 0x040 | … | reserved | Zeroed to 4096 (not covered by the CRC) |
 
-`afs_mount` validates magic, `version == 1`, `block_size == 4096`, and
-the CRC32 before caching any field; any mismatch returns `-EINVAL`.
+`afs_mount` validates magic, supported version, `block_size == 4096`, and
+the CRC32 before caching any field; any mismatch returns `-EINVAL`. For v2,
+the final two blocks are excluded from allocation and journal replay runs
+before the mount is exposed to callers.
 
 ### Inode table
 
