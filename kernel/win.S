@@ -74,7 +74,7 @@ win_evt_reset:
     ret
 
 // win_evt_push(w0 = type, w1 = x, w2 = y) — drop if full.
-// Clobbers x9-x12; preserves x19+.
+// Clobbers x9-x13; preserves x19+.
 win_evt_push:
     adrp x9, g_win_evt_count
     add x9, x9, :lo12:g_win_evt_count
@@ -94,10 +94,10 @@ win_evt_push:
     str w2, [x12, #8]
     adrp x11, g_win_evt_seq
     add x11, x11, :lo12:g_win_evt_seq
-    ldr w12, [x11]
-    str w12, [x12, #12]
-    add w12, w12, #1
-    str w12, [x11]
+    ldr w13, [x11]                   // x12 still points at this event slot
+    str w13, [x12, #12]
+    add w13, w13, #1
+    str w13, [x11]
     adrp x11, g_win_evt_head
     add x11, x11, :lo12:g_win_evt_head
     ldr w12, [x11]
@@ -517,7 +517,7 @@ win_flush_current:
     cbz x22, 8f                      // no FB: not handled
     adrp x23, g_fb_stride
     add x23, x23, :lo12:g_fb_stride
-    ldr x23, [x23]
+    ldr w23, [x23]                   // g_fb_stride is a 32-bit global
     cbz x23, 8f
 
     // Clean the surface cache lines to PoC before reading it at EL1.
