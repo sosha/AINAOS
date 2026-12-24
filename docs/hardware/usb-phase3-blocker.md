@@ -37,10 +37,17 @@ behavior only; they do not validate the live MU3D UDC.
 
 The existing CDC descriptors can be reused, but the device-mode backend
 must speak the U3D register and endpoint interface used by the live gadget.
+`hal/usb_mu3d.S` now contains the vendor-derived SIF/MAC accessors and the
+digital IP/device reset sequence. It is deliberately not called from
+`platform_init`: the required analog power stage is not implemented yet.
 
-1. **MU3D/SSUSB clocks, power, reset, and PHY bring-up** for the active
-   `0x11270000` controller, including its `0x11280000`/`0x11290000` SIF
-   windows and vendor clock/regulator dependencies.
+1. **MU3D/SSUSB board power and PHY bring-up** for the active
+   `0x11270000` controller. The vendor path enables top_usb30, peri-usb0,
+   and reference clocks; enables VUSB33/VUSB10 (including efuse-based
+   calibration); and initializes, recovers, and calibrates the U2 PHY.
+   `usb_mu3d_digital_init` covers the subsequent IP/U2-port/device reset
+   stage only. The board clock/regulator/PHY stage and its SIF2 details
+   remain unresolved.
 2. **U3D device-mode control path**: reset, USB2 common interrupts, EP0
    setup/data/status events, address/configuration, and descriptor responses.
 3. **U3D endpoint/FIFO PIO path** for CDC bulk IN/OUT and interrupt IN,
