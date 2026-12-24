@@ -138,6 +138,7 @@ read_prompt()
 s.sendall(b"quit\n")
 s.close()
 PY
+kill "$qpid" 2>/dev/null || true
     wait "$qpid" 2>/dev/null || true
     qpid=""
     echo "  ok: $name fault run completed and ring dumped"

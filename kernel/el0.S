@@ -560,6 +560,7 @@ ef_try_page_in:
 ef_kill_task:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
+    adr x0, msg_el0_pid
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
     mrs x10, mpidr_el1
@@ -656,6 +657,8 @@ msg_el0_nospace:.asciz "EL0: FAIL (no task slot or user table)\r\n"
 #endif
 
 #ifdef EL0_SELFTEST
+.section .text
+.align 4
 .global el0_selftest_setup
 .type el0_selftest_setup, @function
 el0_selftest_setup:
