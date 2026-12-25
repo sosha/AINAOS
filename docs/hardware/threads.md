@@ -33,6 +33,19 @@ process ID, increment one shared counter under an atomic user mutex, exit, and
 are joined with status checks. The test prints `THREADS_PASS` on success.
 
 Thread priorities inherit the creator's effective priority. Thread-local
-storage setup, process-wide exit semantics, and splitting LLM inference across
-threads remain future work. The thread test demonstrates shared state and
-scheduling; it does not claim LLM parallel speedup.
+storage setup and process-wide exit semantics remain future work.
+
+## LLM projection workers
+
+For model dimensions of 128 or larger, `llm_forward_step` starts transient K
+and V projection workers after quantization. The caller computes Q at the same
+time, then joins both workers before attention reads the per-position KV
+cache. K, V, and Q write separate outputs. Worker job records and private
+stacks live in the daemon's mapped state slab; failed worker creation falls
+back to the sequential projection path. Smaller models stay sequential to
+avoid thread startup overhead.
+
+`tests/unit/test_llm_scale_qemu.sh` validates dimensions 32, 128, and 256
+against the Python reference logits and tokens. This checks output parity and
+the thread/join path in QEMU. It does not establish a hardware speedup; that
+still needs measurement on the MT6795 with secondary CPUs online.

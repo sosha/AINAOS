@@ -38,6 +38,10 @@
 .equ ST_LOGITS,    0x2C00            // VOCAB floats (slot 0x800)
 .equ ST_KV_K,      0x3400            // LAYERS*MAX_SEQ*DIM floats (slot 0x60000)
 .equ ST_KV_V,      0x63400           // LAYERS*MAX_SEQ*DIM floats (slot 0x60000)
+.equ ST_GEMV_JOB_K, 0xC4000          // transient K projection job + thread id
+.equ ST_GEMV_JOB_V, 0xC4080          // transient V projection job + thread id
+.equ ST_GEMV_STACK_K, 0xC8000        // private worker user stack top
+.equ ST_GEMV_STACK_V, 0xD0000        // private worker user stack top
 
 // Byte offsets from llm_model_blob (exact match to tools/gen_tiny_llm.py).
 // MOD_TOK_S/MOD_L0_BASE/MOD_RMS_OUT/MOD_WCLS_* and all per-layer LYR_*
@@ -201,6 +205,47 @@ llm_rmsnorm:
     subs x12, x12, #4
     b.hi 2b
     ret
+
+// Transient parallel projection worker. Its argument is a 64-byte job:
+// dst, W, scales, xq, scale_bits, rows, cols, reserved/TID.
+.global llm_gemv_worker
+.type llm_gemv_worker, @function
+llm_gemv_worker:
+    mov x19, x0
+    ldr x0, [x19, #0]
+    ldr x1, [x19, #8]
+    ldr x2, [x19, #16]
+    ldr x3, [x19, #24]
+    ldr w9, [x19, #32]
+    fmov s0, w9
+    ldr x4, [x19, #40]
+    ldr x5, [x19, #48]
+    bl llm_gemv_q8
+    mov x0, #0
+    mov x8, #0                       // SYS_EXIT
+    svc #0
+1:  b 1b
+.size llm_gemv_worker, . - llm_gemv_worker
+
+// llm_spawn_gemv_worker(dst=x0,W=x1,scales=x2,xq=x3,scale_bits=w4,
+// rows=x5,cols=x6,job=x7,stack_top=x8) -> tid / negative syscall error.
+.type llm_spawn_gemv_worker, @function
+llm_spawn_gemv_worker:
+    str x0, [x7, #0]
+    str x1, [x7, #8]
+    str x2, [x7, #16]
+    str x3, [x7, #24]
+    str w4, [x7, #32]
+    str x5, [x7, #40]
+    str x6, [x7, #48]
+    str xzr, [x7, #56]
+    mov x2, x7                       // worker arg
+    mov x1, x8                       // dedicated user stack top
+    adr x0, llm_gemv_worker
+    mov x8, #38                      // SYS_THREAD_CREATE
+    svc #0
+    ret
+.size llm_spawn_gemv_worker, . - llm_spawn_gemv_worker
 
 // llm_expf_s0() — scalar float32 exp(s0) -> s0. Clobbers only s0-s7, w9.
 .global llm_expf_s0
@@ -494,7 +539,77 @@ layer_loop:
     bl llm_quantize_q8
     fmov s8, s0
 
-    // Q = Wq @ xq
+    // KV cache destination for this (layer, position).
+    ldr x9, [sp, #40]
+    mul x9, x23, x9
+    add x9, x9, x22
+    ldr x10, [sp]
+    mul x25, x9, x10
+    lsl x25, x25, #2
+
+    // Larger models compute independent K and V projections on sibling
+    // threads while the caller computes Q. The jobs use disjoint output
+    // buffers and are joined before attention reads the KV cache. Small
+    // models stay on the sequential path to avoid thread startup overhead.
+    ldr x9, [sp]                     // DIM
+    cmp x9, #128
+    b.lo llm_proj_sequential
+    // Spawn K projection worker.
+    movz x9, #ST_KV_K
+    add x0, x20, x9
+    add x0, x0, x25
+    ldr x9, [sp, #64]
+    add x1, x24, x9
+    ldr x9, [sp, #72]
+    add x2, x24, x9
+    movz x9, #ST_XQ
+    add x3, x20, x9
+    fmov w4, s8
+    ldr x5, [sp]
+    ldr x6, [sp]
+    movz x7, #0x4000
+    movk x7, #0xC, lsl #16
+    add x7, x20, x7
+    movz x8, #0x8000
+    movk x8, #0xC, lsl #16
+    add x8, x20, x8
+    bl llm_spawn_gemv_worker
+    cmp x0, #0
+    b.le llm_proj_sequential
+    movz x9, #0x4000
+    movk x9, #0xC, lsl #16
+    add x9, x20, x9
+    str x0, [x9, #56]                // K worker TID
+    // Spawn V projection worker. If task slots are exhausted, join K and
+    // finish V synchronously; correctness is retained under resource pressure.
+    movz x9, #0x3400
+    movk x9, #0x6, lsl #16
+    add x0, x20, x9
+    add x0, x0, x25
+    ldr x9, [sp, #80]
+    add x1, x24, x9
+    ldr x9, [sp, #88]
+    add x2, x24, x9
+    movz x9, #ST_XQ
+    add x3, x20, x9
+    fmov w4, s8
+    ldr x5, [sp]
+    ldr x6, [sp]
+    movz x7, #0x4080
+    movk x7, #0xC, lsl #16
+    add x7, x20, x7
+    movz x8, #0x0000
+    movk x8, #0xD, lsl #16
+    add x8, x20, x8
+    bl llm_spawn_gemv_worker
+    cmp x0, #0
+    b.le llm_proj_join_k_then_v
+    movz x9, #0x4080
+    movk x9, #0xC, lsl #16
+    add x9, x20, x9
+    str x0, [x9, #56]                // V worker TID
+
+    // Q = Wq @ xq on this thread while K/V run independently.
     add x0, x20, #ST_Q
     ldr x9, [sp, #48]                // LYR_WQ_Q (runtime)
     add x1, x24, x9
@@ -507,21 +622,98 @@ layer_loop:
     ldr x5, [sp]
     bl llm_gemv_q8
 
-    // KV cache destination for (layer, pos): slot = (layer * MAX_SEQ + pos) * (DIM*4)
-    ldr x9, [sp, #40]                // MAX_SEQ
-    mul x9, x23, x9                  // layer * MAX_SEQ
-    add x9, x9, x22                  // + pos
-    ldr x10, [sp]                    // DIM
-    mul x25, x9, x10                 // slot * DIM
-    lsl x25, x25, #2                 // slot * DIM * 4 (byte offset)
+    movz x9, #0x4000
+    movk x9, #0xC, lsl #16
+    add x9, x20, x9
+    ldr x0, [x9, #56]
+    mov x1, #0
+    mov x8, #15                       // SYS_WAIT joins K before KV use
+    svc #0
+    movz x9, #0x4080
+    movk x9, #0xC, lsl #16
+    add x9, x20, x9
+    ldr x0, [x9, #56]
+    mov x1, #0
+    mov x8, #15
+    svc #0
+    b llm_proj_done
 
+llm_proj_join_k_then_v:
+    movz x9, #0x4000
+    movk x9, #0xC, lsl #16
+    add x9, x20, x9
+    ldr x0, [x9, #56]
+    mov x1, #0
+    mov x8, #15
+    svc #0
+    // K is complete; compute V on the caller.
+    movz x9, #0x3400
+    movk x9, #0x6, lsl #16
+    add x0, x20, x9
+    add x0, x0, x25
+    ldr x9, [sp, #80]
+    add x1, x24, x9
+    ldr x9, [sp, #88]
+    add x2, x24, x9
+    movz x16, #ST_XQ
+    add x3, x20, x16
+    fmov s0, s8
+    ldr x4, [sp]
+    ldr x5, [sp]
+    bl llm_gemv_q8
+    // Q is independent and still needs to be produced.
+    b llm_proj_q_only
+
+llm_proj_sequential:
+    // Q = Wq @ xq
+    add x0, x20, #ST_Q
+    ldr x9, [sp, #48]
+    add x1, x24, x9
+    ldr x9, [sp, #56]
+    add x2, x24, x9
+    movz x16, #ST_XQ
+    add x3, x20, x16
+    fmov s0, s8
+    ldr x4, [sp]
+    ldr x5, [sp]
+    bl llm_gemv_q8
     // K -> kv_k[layer, pos]
     movz x9, #ST_KV_K
-    add x9, x20, x9
-    add x0, x9, x25
-    ldr x9, [sp, #64]                // LYR_WK_Q (runtime)
+    add x0, x20, x9
+    add x0, x0, x25
+    ldr x9, [sp, #64]
     add x1, x24, x9
-    ldr x9, [sp, #72]                // LYR_WK_S (runtime)
+    ldr x9, [sp, #72]
+    add x2, x24, x9
+    movz x16, #ST_XQ
+    add x3, x20, x16
+    fmov s0, s8
+    ldr x4, [sp]
+    ldr x5, [sp]
+    bl llm_gemv_q8
+    // V -> kv_v[layer, pos]
+    movz x9, #0x3400
+    movk x9, #0x6, lsl #16
+    add x0, x20, x9
+    add x0, x0, x25
+    ldr x9, [sp, #80]
+    add x1, x24, x9
+    ldr x9, [sp, #88]
+    add x2, x24, x9
+    movz x16, #ST_XQ
+    add x3, x20, x16
+    fmov s0, s8
+    ldr x4, [sp]
+    ldr x5, [sp]
+    bl llm_gemv_q8
+    b llm_proj_done
+
+llm_proj_q_only:
+    // Q output for the partial-spawn fallback.
+    add x0, x20, #ST_Q
+    ldr x9, [sp, #48]
+    add x1, x24, x9
+    ldr x9, [sp, #56]
     add x2, x24, x9
     movz x16, #ST_XQ
     add x3, x20, x16
@@ -530,21 +722,7 @@ layer_loop:
     ldr x5, [sp]
     bl llm_gemv_q8
 
-    // V -> kv_v[layer, pos]
-    movz x9, #0x3400
-    movk x9, #0x6, lsl #16          // ST_KV_V = 0x63400
-    add x9, x20, x9
-    add x0, x9, x25
-    ldr x9, [sp, #80]                // LYR_WV_Q (runtime)
-    add x1, x24, x9
-    ldr x9, [sp, #88]                // LYR_WV_S (runtime)
-    add x2, x24, x9
-    movz x16, #ST_XQ
-    add x3, x20, x16
-    fmov s0, s8
-    ldr x4, [sp]
-    ldr x5, [sp]
-    bl llm_gemv_q8
+llm_proj_done:
 
     // Multi-head causal attention (x26 = head 0..HEADS-1)
     // HEAD_DIM = DIM / HEADS; attn_scale = 1/sqrt(HEAD_DIM)

@@ -29,7 +29,11 @@ A personal assistant must do multiple things at once: listen for input, run infe
 - [x] Scheduler schedules threads as independent TCBs in the shared process group
 - [x] Mutex-protected shared data between threads (user atomic mutex; see P0-04 for kernel mutexes)
 - [x] Unit test: two threads in one task increment a shared counter under QEMU
-- [ ] LLM inference split into at least 2 threads (prefill + decode, or matrix rows parallelized)
+- [x] LLM inference runs independent Q/K/V projections across the caller and two sibling threads for dimensions >=128
+
+QEMU parity is verified for dimensions 32, 128, and 256. MT6795 throughput
+measurement with secondary CPUs online remains outstanding; see
+`docs/hardware/threads.md`.
 
 See `docs/hardware/threads.md` for the ABI, shared-state model, test, and remaining limits.
 
