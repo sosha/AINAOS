@@ -1179,7 +1179,7 @@ sys_aina_open:
 #if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
     mov x19, x1                      // flags
     mov x24, x0                      // user path ptr (temp)
-    sub sp, sp, #288                 // path (256), parent, overlay result
+    sub sp, sp, #304                 // path (256), parent, overlay result
     mov x20, sp                      // buf
     and x9, x19, #3                  // access mode must be 0..2
     cmp x9, #3
@@ -1224,6 +1224,20 @@ fs_open_copied:
     cbnz x22, fs_resolve_start
     mov x22, #2                      // mkfs root is always inode 2
 fs_resolve_start:
+    mov x25, #0                      // overlay lower parent, if mounted
+    mov x26, #0                      // overlay upper parent, if mounted
+    adrp x9, g_ovl_mounted
+    add x9, x9, :lo12:g_ovl_mounted
+    ldar x9, [x9]
+    cbz x9, fs_resolve_cursor
+    adrp x9, g_ovl_lower_root
+    add x9, x9, :lo12:g_ovl_lower_root
+    ldr x25, [x9]
+    adrp x9, g_ovl_upper_root
+    add x9, x9, :lo12:g_ovl_upper_root
+    ldr x26, [x9]
+    mov x22, x25
+fs_resolve_cursor:
     mov x23, #0
 fs_resolve_loop:
     cmp x23, x21
@@ -1255,45 +1269,80 @@ fs_comp_scanned:
     b fs_resolve_loop
 fs_lookup_comp:
     str x22, [x20, #256]             // parent dir (for FS_O_CREAT)
-    // Overlay lookup currently covers files directly under the mounted roots.
-    // Upper wins; a lower hit is copied up before a write-open.
     adrp x11, g_ovl_mounted
     add x11, x11, :lo12:g_ovl_mounted
     ldar x11, [x11]
     cbz x11, fs_lookup_plain
-    adrp x11, g_ovl_lower_root
-    add x11, x11, :lo12:g_ovl_lower_root
-    ldr x11, [x11]
-    cmp x22, x11
-    b.ne fs_lookup_plain
-    mov x25, x9                      // component end
-    sub x26, x25, x24                // component length
+    mov x27, x9                      // component end
+    sub x28, x27, x24                // component length
+    str x26, [x20, #296]             // paired upper parent across helper calls
     mov x0, x20
     add x0, x0, x24
-    mov x1, x26
-    add x2, x20, #264                // {inode, origin} result
-    bl afs_overlay_lookup_root
+    mov x1, x26                      // upper parent
+    mov x2, x0                       // component name
+    mov x3, x28
+    mov x0, x25                      // lower parent
+    add x4, x20, #264                // {visible, origin, lower, upper}
+    bl afs_overlay_lookup_at
     cbnz x0, fs_overlay_lookup_error
     ldr x22, [x20, #264]
     ldr w11, [x20, #272]
-    cbz w11, fs_lookup_found         // upper hit
-    // Only copy up a final root-level regular file when opening for writing.
-    mov x27, x25
+    ldr x12, [x20, #280]             // corresponding lower child
+    ldr x13, [x20, #288]             // corresponding upper child
+    mov x9, x27
 fs_overlay_final_scan:
     cmp x27, x21
     b.hs fs_overlay_maybe_copyup
-    ldrb w11, [x20, x27]
-    cmp w11, #0x2F
-    b.ne fs_lookup_found
+    ldrb w14, [x20, x27]
+    cmp w14, #0x2F
+    b.ne fs_overlay_final_scan_end
     add x27, x27, #1
     b fs_overlay_final_scan
+fs_overlay_final_scan_end:
+    // Intermediate directories retain paired lower/upper parents.
+    cmp x27, x21
+    b.lo fs_overlay_intermediate
+    cbz w11, fs_overlay_found         // upper hit
+    b fs_overlay_maybe_copyup
+fs_overlay_intermediate:
+    mov x25, x12
+    cbnz x13, fs_overlay_have_upper_dir
+    mov x26, #0
+    cbz x12, fs_overlay_found
+    and x14, x19, #3
+    cbz x14, fs_overlay_found         // read-only traversal needs no upper dir
+    and x14, x19, #FS_O_CREAT
+    cbz x14, fs_overlay_found
+    cbz x25, fs_overlay_found
+    ldr x1, [x20, #296]
+    cbz x1, fs_overlay_ensure_fail
+    mov x0, x25
+    mov x2, x20
+    add x2, x2, x24
+    mov x3, x28
+    bl afs_overlay_ensure_dir_at
+    cmp x0, #0
+    b.lt fs_open_out
+    mov x13, x0
+    b fs_overlay_have_upper_dir
+fs_overlay_ensure_fail:
+    mov x0, #-30                     // upper counterpart unavailable
+    b fs_open_out
+fs_overlay_have_upper_dir:
+    mov x26, x13
+fs_overlay_found:
+    mov x0, x22
+    b fs_lookup_found
 fs_overlay_maybe_copyup:
-    and x11, x19, #3
-    cbz x11, fs_lookup_found         // read-only open stays on lower inode
-    mov x0, x20
-    add x0, x0, x24
+    and x14, x19, #3
+    cbz x14, fs_overlay_found        // read-only open stays on lower inode
+    cbz x26, fs_overlay_ensure_fail
+    mov x0, x12
     mov x1, x26
-    bl afs_overlay_copy_up_root
+    mov x2, x20
+    add x2, x2, x24
+    mov x3, x28
+    bl afs_overlay_copy_up_at
     cmp x0, #0
     b.lt fs_open_out
     mov x22, x0
@@ -1301,11 +1350,22 @@ fs_overlay_maybe_copyup:
 fs_overlay_lookup_error:
     cmp x0, #ENOENT
     b.ne fs_open_out
+    // O_CREAT may create a missing final path in upper, never an intermediate.
+    // x27 still holds this component's end across the overlay lookup.
+fs_overlay_create_scan:
+    cmp x27, x21
+    b.hs fs_overlay_create_final
+    ldrb w11, [x20, x27]
+    cmp w11, #0x2F
+    b.ne fs_open_out
+    add x27, x27, #1
+    b fs_overlay_create_scan
+fs_overlay_create_final:
     and x11, x19, #FS_O_CREAT
     cbz x11, fs_open_out
-    adrp x11, g_ovl_upper_root
-    add x11, x11, :lo12:g_ovl_upper_root
-    ldr x22, [x11]                   // create new names in upper root
+    cbz x26, fs_overlay_ensure_fail
+    mov x22, x26
+    str x26, [x20, #256]
     b fs_open_create_missing
 fs_lookup_plain:
     mov x0, x22
@@ -1425,7 +1485,7 @@ fs_alloc_found:
     str w13, [x12, #24]              // access mode
     add x0, x10, #FS_FD_BASE         // fd = slot + 3
 fs_open_out:
-    add sp, sp, #288
+    add sp, sp, #304
     b sys_return
 #else
     mov x0, #ENODEV
@@ -1638,7 +1698,7 @@ fs_fstat_err:
 sys_aina_unlink:
 #if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
     mov x19, x0                      // user path ptr (temp)
-    sub sp, sp, #528                 // buf(256) + parent(8) + len(8) + inode scratch(256)
+    sub sp, sp, #560                 // path, parent/end, inode scratch, overlay pair
     mov x20, sp                      // buf
     adrp x9, g_fs_mounted
     add x9, x9, :lo12:g_fs_mounted
@@ -1673,6 +1733,20 @@ fs_unlink_copied:
     cbnz x22, fs_unlink_resolve
     mov x22, #2
 fs_unlink_resolve:
+    mov x25, #0                      // paired lower directory
+    mov x26, #0                      // paired upper directory
+    adrp x9, g_ovl_mounted
+    add x9, x9, :lo12:g_ovl_mounted
+    ldar x9, [x9]
+    cbz x9, fs_unlink_cursor
+    adrp x9, g_ovl_lower_root
+    add x9, x9, :lo12:g_ovl_lower_root
+    ldr x25, [x9]
+    adrp x9, g_ovl_upper_root
+    add x9, x9, :lo12:g_ovl_upper_root
+    ldr x26, [x9]
+    mov x22, x25
+fs_unlink_cursor:
     mov x23, #0                      // cursor
 fs_unlink_loop:
     cmp x23, x21
@@ -1714,6 +1788,38 @@ fs_unlink_peek:
     add x10, x10, #1
     b fs_unlink_peek
 fs_unlink_intermediate:
+    adrp x9, g_ovl_mounted
+    add x9, x9, :lo12:g_ovl_mounted
+    ldar x9, [x9]
+    cbz x9, fs_unlink_plain_intermediate
+    str x26, [x20, #520]             // upper parent for optional directory copy-up
+    mov x0, x25
+    mov x1, x26
+    add x2, x20, x24
+    ldr x9, [x20, #264]
+    sub x3, x9, x24
+    add x4, x20, #528
+    bl afs_overlay_lookup_at
+    cbnz x0, fs_unlink_out
+    ldr x22, [x20, #528]
+    ldr x25, [x20, #544]
+    ldr x26, [x20, #552]
+    cbnz x26, fs_unlink_intermediate_done
+    cbz x25, fs_unlink_intermediate_done
+    ldr x1, [x20, #520]
+    cbz x1, fs_unlink_intermediate_done
+    mov x0, x25
+    add x2, x20, x24
+    ldr x9, [x20, #264]
+    sub x3, x9, x24
+    bl afs_overlay_ensure_dir_at
+    cmp x0, #0
+    b.lt fs_unlink_out
+    mov x26, x0
+fs_unlink_intermediate_done:
+    ldr x23, [x20, #264]
+    b fs_unlink_loop
+fs_unlink_plain_intermediate:
     mov x0, x22                      // current dir
     add x1, x20, x24
     ldr x9, [x20, #264]
@@ -1725,6 +1831,18 @@ fs_unlink_intermediate:
     ldr x23, [x20, #264]             // cursor past this component
     b fs_unlink_loop
 fs_unlink_final:
+    adrp x9, g_ovl_mounted
+    add x9, x9, :lo12:g_ovl_mounted
+    ldar x9, [x9]
+    cbz x9, fs_unlink_plain_final
+    mov x0, x25
+    mov x1, x26
+    add x2, x20, x24
+    ldr x9, [x20, #264]
+    sub x3, x9, x24
+    bl afs_overlay_unlink_at
+    b fs_unlink_out
+fs_unlink_plain_final:
     str x22, [x20, #256]             // parent dir
     // Reject directories (afs_unlink would free them silently).
     mov x0, x22
@@ -1754,7 +1872,7 @@ fs_unlink_do:
 fs_unlink_enoent:
     mov x0, #ENOENT
 fs_unlink_out:
-    add sp, sp, #528
+    add sp, sp, #560
     b sys_return
 #else
     mov x0, #ENODEV
