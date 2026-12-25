@@ -152,14 +152,11 @@ Done (validated against a fake MUSB HDRC regfile on QEMU):
   AUTOCLEAR/DMAENAB/DMAMODE writes), INTR poll+ack completion,
   and the kernel-order abort sequence. Validated by
   `dma-tx`/`dma-rx`/`dma-abort` cases against the fake DMA window.
-- Boot-time bring-up wiring: `usb_boot_init()` (clock ungate →
+- Legacy standalone USB0 MUSB bring-up: `usb_boot_init()` (clock ungate →
   INFRA hook → reset pulse → PHY power-on → HS slew → EP0 →
-  endpoints → `INTRUSBE=0xF7` restore → SPI 73 route) called from
-  `platform/mt6795/platform_init.S` after MMU/GIC init.
-  MT6795-only by construction (excluded from QEMU builds, and the
-  body is `PLATFORM_MT6795`-guarded); compile-verified via the
-  mt6795 kernshell build.
-- CDC-ACM data plane + shell bridge (`hal/usb_cdc.S`):
+  endpoints → `INTRUSBE=0xF7` restore → SPI 73 route). This is retained as
+  the separate USB0 implementation and is no longer called by MT6795 boot.
+- Legacy USB0 CDC-ACM data plane + shell bridge (`hal/usb_cdc.S`):
   `usb_cdc_service()` pumps EP0 (INDEX re-selected to 0 each call),
   then — only after SET_CONFIGURATION (`g_usb_ep0_config != 0`) —
   moves EP2 bulk OUT bytes into the shell UART RX ring
@@ -173,24 +170,19 @@ Done (validated against a fake MUSB HDRC regfile on QEMU):
   after replug needs no reboot. `SET_CONTROL_LINE_STATE`/
   `SEND_BREAK` are accepted as no-data CDC requests. The pump runs
   from the `shell_readline` idle loop and is a no-op until
-  `usb_cdc_init()` (called at the end of `usb_boot_init`). Validated
+  `usb_cdc_init()` in the standalone MUSB path. Validated
   by `cdc-tx`/`cdc-rx`/`cdc-reset` cases in `test_usb_ep0.sh`.
 
-Not done for the active MU3D device path:
-
-- U3D/MU3D MAC register definitions and device-mode reset/interrupt
-  handling for the live `0x11270000` UDC. Existing EP0 and endpoint code
-  writes the distinct standard MUSB register interface at `0x11200000`.
-- SSUSB top/system/PERI clock, PHY, regulator, and power-on sequence from
-  the device's vendor `musb-mtu3d` path, then hardware verification.
-- U3D endpoint FIFO allocation and PIO transfer path. Start with USB2 CDC
-  and no QMU dependency; add QMU only if the PIO path requires it.
-
-The descriptor blob is reusable. The generic USB0 MUSB EP0, endpoint,
-IRQ, PHY, DMA, and CDC code cannot enumerate through the active MU3D UDC.
-Implement the MU3D backend first, then use the device to verify host
-enumeration, CDC shell traffic, and replug without reboot. See
-`usb-phase3-blocker.md` for the current implementation gap.
+Implemented for the active MU3D path: MT6795 board clocks/rails/U2 PHY and
+digital reset in `hal/usb_mu3d.S`; distinct EP0, FIFO layout and CDC PIO
+handling in `hal/usb_mu3d_gadget.S`; shell polling dispatch in
+`hal/usb_cdc.S`; and MT6795 boot wiring in `platform/mt6795/platform_init.S`.
+The data source map and extracted register details are in
+[`mt6795-mu3d-sources.md`](mt6795-mu3d-sources.md). This implementation has
+only been build-checked. Host enumeration, live CSR values, line coding,
+disconnect/reconnect, and full-speed/high-speed behavior remain unverified
+on the BLU Pure XL. CDC SerialState notifications and SPI 122 GIC routing are
+not implemented; service currently polls from the shell idle loop.
 
 ---
 
@@ -213,10 +205,10 @@ enumeration, CDC shell traffic, and replug without reboot. See
   device path under `0x11270000`, with separate SIF windows and U3D-specific
   register/endpoint programming. Moving the current MUSB base address alone
   cannot make these register interfaces compatible.
-- Next implementation target: a U3D/MU3D device-mode backend using the
-  MT6795 vendor sequence, initially PIO with CDC-ACM on USB2, then host
-  enumeration and replug tests on the device. Keep the existing generic
-  MUSB fake-register tests as coverage for the separate USB0 block.
+- Next validation target: boot the MT6795 image, capture U3D EP0/endpoint and
+  USB2 common interrupt registers during enumeration, then test CDC shell
+  traffic and reconnect. Keep generic MUSB fake-register tests scoped to
+  the separate USB0 block.
 
 ## 4. Connection to #106 (Fastboot Cache Loop)
 After CDC-ACM is available over the active MU3D path, fastboot can use its vendor-specific bulk endpoint protocol for **fastboot cache flashing** (`fastboot flash cache stage2.img` + `fastboot reboot`).

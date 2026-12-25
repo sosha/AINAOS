@@ -5,10 +5,10 @@ implemented and QEMU-validated against fake regfiles. That backend targets
 standalone USB0 at `0x11200000`. TWRP runtime evidence shows the Pure XL's
 live UDC is instead the MUSB-compatible device core under SSUSB/MU3D at
 `0x11270000`, bound through `musb-mtu3d` and `musb-hdrc`. The generic MUSB
-backend therefore cannot enumerate on the device. The active U3D/MU3D device
-mode backend, clock/PHY sequence, endpoint path, and IRQ handling remain to
-be implemented and tested. See `docs/hardware/usb-scoping.md` for the
-hardware evidence and corrected target.
+backend therefore cannot enumerate on the device. A separate MU3D board
+sequence and USB2 EP0/CDC PIO path are now implemented, but they have not
+been exercised on the phone. See `mt6795-mu3d-sources.md` for source links
+and register details, and `usb-scoping.md` for device evidence.
 
 ## What is done (host-side, QEMU-representable)
 
@@ -35,28 +35,36 @@ behavior only; they do not validate the live MU3D UDC.
 
 ## What is missing for the active MU3D path
 
-The existing CDC descriptors can be reused, but the device-mode backend
-must speak the U3D register and endpoint interface used by the live gadget.
-`hal/usb_mu3d.S` now contains the vendor-derived SIF/MAC accessors and the
-digital IP/device reset sequence. It is deliberately not called from
-`platform_init`: the required analog power stage is not implemented yet.
+The descriptors are reused by a separate U3D implementation.
+`hal/usb_mu3d.S` contains the board power/clock/U2 PHY setup and digital
+reset. `hal/usb_mu3d_gadget.S` contains EP0 and CDC PIO handling. MT6795
+`platform_init` now uses that path instead of standalone USB0 MUSB.
 
 1. **MU3D/SSUSB board power and PHY bring-up** for the active
-   `0x11270000` controller. The vendor path enables top_usb30, peri-usb0,
-   and reference clocks; enables VUSB33/VUSB10 (including efuse-based
-   calibration); and initializes, recovers, and calibrates the U2 PHY.
-   `usb_mu3d_digital_init` covers the subsequent IP/U2-port/device reset
-   stage only. The board clock/regulator/PHY stage and its SIF2 details
-   remain unresolved.
-2. **U3D device-mode control path**: reset, USB2 common interrupts, EP0
-   setup/data/status events, address/configuration, and descriptor responses.
-3. **U3D endpoint/FIFO PIO path** for CDC bulk IN/OUT and interrupt IN,
-   plus its interrupt dispatch on GIC SPI 122 (Linux IRQ 154).
-4. **Hardware acceptance**: Windows sees the device, enumerates CDC-ACM,
-   shell traffic works, and replug recovers without a reboot.
+   `0x11270000` controller. `hal/usb_mu3d.S` now contains
+   `usb_mu3d_board_power_clock_init`, `usb_mu3d_u2_recover_calibrate`, and
+   `usb_mu3d_vendor_init`. They program MT6332 VUSB33 and MT6331 VUSB10,
+   wait for the PMIC enable status, enable the AD_SSUSB_XTAL_CK and USB30
+   top/peripheral gates, switch the U2 PHY out of UART/isolation state, and
+   run the vendor FM based HS slew calibration with the vendor fallback.
+   The PureXL `gionee6795_lwt_l1` vendor PHY source sets VUSB10 to 1.0 V but
+   contains no devinfo/efuse read or VUSB calibration-field write. The
+   generic MTK efuse sequence is not board-specific evidence, so this port
+   intentionally does not guess an efuse index or write the PHY calibration
+   field. Confirm the board's efuse requirement from silicon documentation
+   or a register dump before adding it.
+2. **MU3D protocol validation and edge cases.** The backend handles EP0
+   descriptors, address/configuration, line coding and control-line state,
+   plus EP2 OUT and EP3 IN PIO. EP1 interrupt IN is allocated but CDC
+   SerialState notifications are not implemented. The current path polls
+   from the shell idle loop and does not route SPI 122 through GIC.
+3. **Hardware acceptance:** capture live CSR values, enumerate CDC-ACM,
+   validate shell traffic and line coding, then test bus reset, unplug,
+   replug and recovery from TWRP.
 
 The reference vendor implementation is under
-`drivers/misc/mediatek/ssusb/mu3d/` in the Android MTK 3.18 tree. Its
+`drivers/misc/mediatek/mu3phy/mt6795/mtk-phy-asic.c` and
+`drivers/misc/mediatek/mu3d/` in the PureXL-relevant MT6795 kernel tree. Its
 `mu3d_hal_hw.h` selects PIO for the device endpoint path and includes the
 U3D MAC, endpoint-control, USB2, and IPPC register headers from
 `drivers/misc/mediatek/ssusb/include/mu3d/`. Port register offsets from
@@ -67,9 +75,9 @@ not the board mapping: use the Pure XL DT SPI 122 confirmed by TWRP.
 ## QEMU limits
 
 QEMU `virt` has no MT6795 MU3D device model. The current tests model the
-separate standard MUSB register block and cannot prove U3D behavior. Add a
-fake U3D regfile for the new backend, then keep device enumeration as the
-silicon acceptance gate.
+separate standard MUSB register block and cannot prove U3D behavior. A fake
+MU3D regfile remains useful for repeatable protocol checks; silicon
+enumeration is still the acceptance gate.
 
 ## Kernel-tree update (2026-12-13; standalone USB0 MUSB path)
 
@@ -101,13 +109,23 @@ are not the active MU3D UDC backend described above.
 
 ## Next step
 
-Implement a separate MU3D backend from the vendor `musb-mtu3d` path:
-U3D reset and event registers, EP0 protocol, endpoint FIFO PIO, and the
-clock/PHY/power sequence. Start with USB2 CDC and avoid QMU until a tested
-PIO path requires it. Build fake U3D register tests, then run an on-device
-enumeration test. Keep the existing USB0 MUSB driver and tests separate.
+Boot the MT6795 image on the BLU Pure XL and capture MU3D EP0, endpoint,
+USB2 common interrupt and device configuration registers during host
+enumeration. Keep DMA/QMU disabled until PIO behavior is confirmed.
 
 ## Hardware evidence (2026-12-25)
+
+The clock and PHY order is based on the `viscropst/android_kernel_mediatek_mt6795`
+PureXL project source (`gionee6795_lwt_l1`): PMIC VUSB33/VUSB10, AP PLL
+SSUSB crystal bits, `MT_CG_PERI_USB0` (whose parent is `MUX_USB30`), 50us
+rail settle, PHYA VUSB10 switch, U2 isolation/UART/BC1.1 recovery, 800us
+session settle, then U2 slew calibration. The calibration uses SIF FMCR0
+`+0x100`, FM_OUT `+0x10c`, FRCK `+0x110`, `REF_CK=26`, and
+`U2_SR_COEF_E60802=28`. A zero/timeout result writes SRCTRL=4, matching the
+vendor routine. The board sequence and gadget path compile in the MT6795
+build, but have not run against the phone. Polling, line coding, FIFO layout
+and timing still need target measurement; see `mt6795-mu3d-sources.md` for
+the source map and outstanding evidence.
 
 The diagnostic image reached `platform_init done`, scheduled the shell, and
 completed touch probing according to expdb read from TWRP. It did not appear

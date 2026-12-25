@@ -90,13 +90,15 @@ platform_init:
     bl board_mm_init
     bl board_irq_init                // x0 = 123 (ignored; start.S re-reads it)
 
-    // USB0 device bring-up (#58): PERI clock ungate + INFRA clocks,
-    // IP reset pulse, PHY power-on + HS slew calibration, EP0 and
-    // bulk endpoints, SPI 73 IRQ route. MT6795-only by construction
-    // (this file is excluded from QEMU builds); body is also
-    // PLATFORM_MT6795-guarded in hal/usb_phy.S.
-    bl usb_boot_init
+    // Active cable-facing UDC is SSUSB/MU3D at 0x11270000 (DT SPI 122),
+    // not standalone USB0 MUSB. Bring up vendor rails/clocks/U2 PHY, then
+    // start the MU3D EP0 + CDC PIO backend. No DMA/QMU is enabled.
+    bl usb_mu3d_vendor_init
+    cbnz x0, platform_usb_init_done
+    bl usb_mu3d_gadget_init
+    bl usb_cdc_init
 
+platform_usb_init_done:
     // Probe LK DTB & active DISP_OVL0 framebuffer and render initial Slab-Metro UI.
     bl fb_lk_probe
     bl fb_ui_render

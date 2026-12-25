@@ -47,6 +47,7 @@ g_usb_frame_len:    .skip 8           // expected payload length
 g_usb_frame_pos:    .skip 8           // received payload bytes
 g_usb_frame_crc:    .skip 4           // expected crc32 (LE)
 g_usb_frame_skip:   .skip 8           // 1 = next payload byte is stuff
+.global cdc_tx_buf
 cdc_tx_buf:         .skip 2048
 cdc_rx_buf:         .skip 64
 cdc_tx_pkt:         .skip 64
@@ -113,6 +114,9 @@ usb_cdc_tx_push:
 .global usb_cdc_service
 .type usb_cdc_service, @function
 usb_cdc_service:
+#ifdef PLATFORM_MT6795
+    b usb_mu3d_cdc_service
+#endif
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
