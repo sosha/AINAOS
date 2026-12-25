@@ -161,6 +161,9 @@ g_task_slice_used:
 .global g_task_saved_daif
 g_task_saved_daif:
     .zero 8 * MAX_TASKS              // interrupt mask saved with coroutine state
+.global g_task_base_prio
+g_task_base_prio:
+    .zero 8 * MAX_TASKS              // configured priority before mutex donation
 
 .align 12
 // Per-CPU idle contexts for secondary CPUs (c > 0). Same TCB prefix layout
@@ -359,7 +362,7 @@ ty_restore_idle:
     ldr x30, [x9, #TCB_X30]
     ldr x10, [x9, #TCB_SP]
     mov sp, x10
-    mov x10, #0x3C0                 // idle loop: IRQ enabled, D/A/F masked
+    mov x10, #0x340                 // idle loop: IRQ enabled, D/A/F masked
     msr daif, x10
     ret
 .size task_yield, . - task_yield
@@ -948,7 +951,11 @@ sched_task_reset_policy:
     str xzr, [x9, x0, lsl #3]
     adrp x9, g_task_saved_daif
     add x9, x9, :lo12:g_task_saved_daif
-    mov x10, #0x3C0                 // start tasks with IRQs enabled
+    mov x10, #0x340                 // start tasks with IRQs enabled
+    str x10, [x9, x0, lsl #3]
+    adrp x9, g_task_base_prio
+    add x9, x9, :lo12:g_task_base_prio
+    mov x10, #SCHED_PRIO_NORMAL
     str x10, [x9, x0, lsl #3]
 1:  ret
 .size sched_task_reset_policy, . - sched_task_reset_policy
@@ -958,14 +965,20 @@ sched_task_reset_policy:
 .global task_set_priority
 .type task_set_priority, @function
 task_set_priority:
+    stp x29, x30, [sp, #-16]!
     cmp x0, #MAX_TASKS
     b.hs 1f
     cmp x1, #SCHED_PRIO_HIGHEST
     b.hi 1f
-    bl tele_task_set_prio
+    adrp x9, g_task_base_prio
+    add x9, x9, :lo12:g_task_base_prio
+    str x1, [x9, x0, lsl #3]
+    bl mutex_pi_recompute_task
     mov x0, #0
+    ldp x29, x30, [sp], #16
     ret
 1:  mov x0, #-1
+    ldp x29, x30, [sp], #16
     ret
 .size task_set_priority, . - task_set_priority
 

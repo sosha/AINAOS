@@ -108,6 +108,23 @@ else
 fi
 rm -f "$log3"
 
+# --- Part 4: EL0 timer preemption --------------------------------------
+make --no-print-directory PLATFORM=qemu preemptelf >/dev/null
+log4=$(mktemp)
+set +e
+timeout 5 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
+    -nographic -nic none -kernel build/ainaos.qemu.preempt.elf \
+    </dev/null >"$log4" 2>&1 200>&-
+set -e
+if grep -qF "TIMER_PREEMPT_PASS" "$log4" && ! grep -qF "TIMER_PREEMPT_FAIL" "$log4"; then
+    echo "  ok: timer wakes and preempts a CPU-bound EL0 task"
+else
+    echo "  FAIL: dedicated EL0 timer-preemption self-test"
+    sed 's/\r$//' "$log4"
+    fail=1
+fi
+rm -f "$log4"
+
 if [ "$fail" -ne 0 ]; then
     echo "--- serial log ---"
     sed 's/\r$//' "$log2"
@@ -116,4 +133,4 @@ if [ "$fail" -ne 0 ]; then
 fi
 
 rm -f "$log2"
-echo "RESULT: PASS (alternation, sleep guard, register/time/sleep stress, task table, sync)"
+echo "RESULT: PASS (alternation, sleep guard, register/time/sleep stress, task table, sync, EL0 timer preemption)"

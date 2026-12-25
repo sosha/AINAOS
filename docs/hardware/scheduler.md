@@ -25,6 +25,11 @@ before their critical sections are ready for task-level concurrency.
 - `task_create_user` defaults to interactive priority; the LLM daemon is
   raised to highest priority and the memory service runs at background
   priority. Kernel tasks default to normal.
+- Each task has a configured base priority and an effective priority. A
+  contended mutex donates its strongest waiter's effective priority to the
+  owner. Effective priority is recomputed across the owner's held mutexes and
+  returns to the configured base when donations end. The bounded PI registry
+  tracks 32 mutexes; nested wait-for chains are not propagated yet.
 - Context is switched with a `ret`-based coroutine switch: `task_yield` saves
   the current task's callee-saved registers and resume point, then restores the
   next task's and `ret`s to its saved `x30`.
@@ -64,6 +69,8 @@ before their critical sections are ready for task-level concurrency.
 
 Priority, quantum, elapsed ticks, and each task's saved DAIF state live in
 side tables so the TCB layout used by the process/syscall code stays stable.
+New task and idle contexts start with IRQs enabled so timer wakeups and
+sleeping synchronization waiters can make progress.
 
 `elr_el1`/`spsr_el1`/`ttbr0_el1`/`tpidr_el0` are used by the EL0 path
 (`task_create_user`, see `docs/hardware/el0.md`); the cooperative kernel-thread
@@ -78,6 +85,7 @@ switch itself only needs the callee-saved registers and `x30`.
 | `task_create_user` | `(x0=entry, x1=kernel_stack_top, x2=user_stack_top) -> x0=id` | Create a `READY` EL0 task with its own `TTBR0` (issue #51) |
 | `task_yield` | `()` | Save current and select the highest-priority READY task |
 | `task_set_priority` | `(x0=id, x1=0..3)` | Set background, normal, interactive, or highest priority |
+| `mutex_lock` / `mutex_unlock` | `(x0=mutex address)` | Acquire/release an owner-tracked mutex with priority donation |
 | `task_set_timeslice_ms` | `(x0=id, x1=10..1000)` | Set quantum, rounded up to 10 ms timer ticks |
 | `task_sleep` | `(x0=ms)` | Block for **at least** `ms`, then yield |
 | `task_exit` | `(x0=id)` | Mark a task `EXITED`, yield away |
@@ -133,6 +141,13 @@ details, ABI and acceptance log are in `docs/hardware/el0.md`.
 
 `task_yield` writes `TTBR0_EL1` and flushes (`tlbi vmalle1`) only when the
 selected task's table differs from the current one.
+
+## Acceptance tests
+
+`tests/unit/test_sched.sh` checks priority donation and restoration during
+mutex contention, plus timer preemption with a CPU-bound background EL0 task
+and a delayed highest-priority EL0 task. The latter must exit after timer wake
+while the background task is still running.
 
 ## Testing
 

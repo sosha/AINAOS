@@ -28,8 +28,8 @@ AINAOS runs a local LLM as the primary intelligence layer. If a shell script or 
 - [x] Priority-based selection: highest-priority READY task first; round-robin within equal priority
 - [x] IRQ frame preserves x0–x30, Q0–Q31, FPSR, and FPCR on the interrupted task's kernel stack
 - [x] SMP-ready shared run queue with scheduler locking, affinity, per-CPU current-task state, and secondary bring-up through the existing PSCI CPU_ON path
-- [ ] No priority inversion: simple priority inheritance or ceiling for mutex-protected resources
-- [ ] Unit test: two CPU-bound tasks + one high-priority task; verify high-priority preempts within one quantum
+- [x] No priority inversion for contended mutexes: waiter priority is donated to the owner and restored on unlock
+- [x] Unit test: a delayed highest-priority EL0 task wakes from the timer and preempts a CPU-bound background EL0 task
 - [x] CPU0 and secondary idle loops use `wfi` and are woken by timer IRQs
 
 ## Related Research

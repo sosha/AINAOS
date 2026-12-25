@@ -83,9 +83,23 @@ sync_selftest_setup:
     adrp x0, sync_test_mutex
     add x0, x0, :lo12:sync_test_mutex
     bl mutex_lock
+    // A synthetic waiter at priority 3 must boost task 0 while it owns the
+    // mutex, and unlock must restore the configured base priority (1).
+    adrp x0, sync_test_mutex
+    add x0, x0, :lo12:sync_test_mutex
+    mov x1, #3
+    bl mutex_pi_donate
+    mov x0, #0
+    bl tele_task_prio
+    cmp x0, #3
+    b.ne 1f
     adrp x0, sync_test_mutex
     add x0, x0, :lo12:sync_test_mutex
     bl mutex_unlock
+    mov x0, #0
+    bl tele_task_prio
+    cmp x0, #1
+    b.ne 1f
 
     // IRQ-save lock: verify IRQs are masked while held and the caller's
     // original DAIF.I value is restored by unlock.
@@ -151,12 +165,36 @@ sync_selftest_setup:
     add x1, x1, :lo12:task_stacks
     add x1, x1, #8, lsl #12
     bl task_create
+    mov x19, x0
+    mov x0, x19
+    mov x1, #3
+    bl task_set_priority
 
     adr x0, sync_poster_entry
     adrp x1, task_stacks
     add x1, x1, :lo12:task_stacks
     add x1, x1, #16, lsl #12
     bl task_create
+
+    // Task 0 owns the mutex while the priority-3 waiter blocks. Wait for the
+    // timer, verify donation reached the owner, then unlock and let the waiter
+    // verify the owner's effective priority returned to its base value.
+    adrp x0, sync_test_mutex
+    add x0, x0, :lo12:sync_test_mutex
+    bl mutex_lock
+    mov x0, #30
+    bl task_sleep
+    mov x0, #0
+    bl tele_task_prio
+    cmp x0, #3
+    b.eq 4f
+    adrp x9, sync_test_primitives_ok
+    add x9, x9, :lo12:sync_test_primitives_ok
+    str xzr, [x9]
+4:
+    adrp x0, sync_test_mutex
+    add x0, x0, :lo12:sync_test_mutex
+    bl mutex_unlock
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
@@ -168,6 +206,17 @@ sync_waiter_entry:
     add x9, x9, :lo12:sync_test_stage
     mov x10, #1
     str x10, [x9]
+
+    adrp x0, sync_test_mutex
+    add x0, x0, :lo12:sync_test_mutex
+    bl mutex_lock
+    mov x0, #0
+    bl tele_task_prio
+    cmp x0, #1
+    b.ne sync_test_fail
+    adrp x0, sync_test_mutex
+    add x0, x0, :lo12:sync_test_mutex
+    bl mutex_unlock
 
     adrp x0, sync_test_sem
     add x0, x0, :lo12:sync_test_sem
@@ -248,6 +297,6 @@ sync_test_fail:
 sync_sem_wake_msg:
     .asciz "SYNC_SEM_WAKE: waiter resumed after post\r\n"
 sync_pass_msg:
-    .asciz "SYNC_PASS\r\n"
+    .asciz "SYNC_PASS: priority inheritance and semaphore wake\r\n"
 sync_fail_msg:
     .asciz "SYNC_FAIL\r\n"

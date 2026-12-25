@@ -668,6 +668,15 @@ bl expdb_log_str
     b el0_idle
 #endif
 
+#ifdef SCHED_PREEMPT_SELFTEST
+    // Timer-preemption acceptance image: run a background CPU-bound EL0 task,
+    // then wake a highest-priority EL0 task from the timer IRQ.
+    msr daifclr, #2
+    bl sched_preempt_selftest_setup
+    bl task_yield
+    b park_main
+#endif
+
 #ifdef PREREQ_SELFTEST
     msr daifclr, #2
     bl prereq_selftest_setup
@@ -788,8 +797,8 @@ bl expdb_log_str
 #elif defined(SYNC_SELFTEST)
     // Synchronization acceptance: the waiter must yield with a zero-count
     // semaphore and resume only after the poster increments it.
-    bl sync_selftest_setup
     msr daifclr, #2
+    bl sync_selftest_setup
     bl task_yield
     b park_main
 #elif defined(SMP_SCHED)

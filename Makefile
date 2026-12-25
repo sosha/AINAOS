@@ -47,6 +47,10 @@ SYNC_ELF     := $(BUILD)/ainaos.$(PLATFORM).sync.elf
 SYNC_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).sync.nosym.elf
 SYNC_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).sync.S
 SYNC_SRCS    = $(PAYLOAD_SRCS) tests/unit/sync_selftest.S
+PREEMPT_ELF  := $(BUILD)/ainaos.$(PLATFORM).preempt.elf
+PREEMPT_NOSYM := $(BUILD)/ainaos.$(PLATFORM).preempt.nosym.elf
+PREEMPT_SYMTAB := $(BUILD)/symtab.$(PLATFORM).preempt.S
+PREEMPT_SRCS = $(PAYLOAD_SRCS) tests/unit/sched_preempt_selftest.S
 SMP_SCHED_ELF    := $(BUILD)/ainaos.$(PLATFORM).smpsched.elf
 SMP_SCHED_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).smpsched.nosym.elf
 SMP_SCHED_SYMTAB := $(BUILD)/symtab.$(PLATFORM).smpsched.S
@@ -212,7 +216,7 @@ ifeq ($(START_MARKERS),1)
     AARCH64_FLAGS += -DSTART_MARKERS
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf faultexpdbelf el0expdbelf coreelf buddyelf soakelf scheddemo syncelf smpsched smpschedelf shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf ledelf
+.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf faultexpdbelf el0expdbelf coreelf buddyelf soakelf scheddemo syncelf preemptelf smpsched smpschedelf shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf ledelf
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -336,6 +340,19 @@ $(SYNC_ELF): $(SYNC_SRCS) $(LDS) $(SYNC_SYMTAB) $(APPDEMO_AINA)
 	$(CC) $(AARCH64_FLAGS) -DSYNC_SELFTEST -T $(LDS) -o $@ $(SYNC_SRCS) $(SYNC_SYMTAB)
 
 syncelf: $(SYNC_ELF)
+
+# Dedicated EL0 timer-preemption acceptance image.
+$(PREEMPT_NOSYM): $(PREEMPT_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DSCHED_PREEMPT_SELFTEST -T $(LDS) -o $@ $(PREEMPT_SRCS)
+
+$(PREEMPT_SYMTAB): $(PREEMPT_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(PREEMPT_NOSYM) --out $@
+
+$(PREEMPT_ELF): $(PREEMPT_SRCS) $(LDS) $(PREEMPT_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DSCHED_PREEMPT_SELFTEST -T $(LDS) -o $@ $(PREEMPT_SRCS) $(PREEMPT_SYMTAB)
+
+preemptelf: $(PREEMPT_ELF)
 
 # SMP scheduler / load-balancing acceptance image (#182): four CPU-bound
 # kernel tasks spread across four cores. QEMU only (-smp 4).
