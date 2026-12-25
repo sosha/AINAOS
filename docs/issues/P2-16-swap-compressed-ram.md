@@ -6,6 +6,17 @@
 **Target Device:** Production device  
 **Status:** Open  
 
+## Implementation progress (2026-12-25)
+
+- Added a 1 MiB bounded compressed-RAM swap tier: 2,048 slots with 512 bytes
+  reserved per slot, using byte-run RLE. The shared 4,096-slot index range
+  reserves its upper half for disk-backed pages.
+- Pages that do not fit their RLE slot, and pages allocated in the disk tier,
+  use the existing AINA-FS swap file. Slot release clears compressed metadata.
+- This does not yet implement pressure-driven background reclaim or the
+  allocate-beyond-RAM stress criterion. The issue remains open until those are
+  integrated and exercised.
+
 ## Problem
 
 AINAOS has no swap or compressed RAM. When memory is full, allocations fail. The research covers page replacement and virtual memory, but AINAOS has neither implemented yet.

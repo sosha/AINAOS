@@ -258,11 +258,7 @@ po_candidate:
 
     mov x0, x25
     mov x1, x19
-#ifdef EL0_SELFTEST
-    bl el0test_swap_write_page
-#else
-    bl afs_swap_write_page
-#endif
+    bl mm_swap_write_page
     cbnz x0, po_io_failed
 
     // Replace the live PTE with an invalid software swap marker.
@@ -366,6 +362,9 @@ mm_swap_slot_alloc:
 mm_swap_slot_free:
     cmp x0, #SWAP_MAX_SLOTS
     b.hs 2f
+    stp x0, x30, [sp, #-16]!
+    bl mm_swap_forget_slot
+    ldp x0, x30, [sp], #16
     adrp x9, g_swap_slot_bitmap
     add x9, x9, :lo12:g_swap_slot_bitmap
     lsr x10, x0, #3
@@ -481,11 +480,7 @@ pi_have_page:
     b.eq pi_zero_page
     mov x0, x27
     mov x1, x25
-#ifdef EL0_SELFTEST
-    bl el0test_swap_read_page
-#else
-    bl afs_swap_read_page
-#endif
+    bl mm_swap_read_page
     cbnz x0, pi_free_fail
     bl mm_lock_acquire
     mov x0, x27
@@ -892,6 +887,7 @@ afs_write_file:
 
 #ifdef EL0_SELFTEST
 .type el0test_swap_init, @function
+.global el0test_swap_init
 el0test_swap_init:
     adrp x9, g_swap_ready
     add x9, x9, :lo12:g_swap_ready
@@ -902,6 +898,7 @@ el0test_swap_init:
 .size el0test_swap_init, . - el0test_swap_init
 
 .type el0test_swap_read_page, @function
+.global el0test_swap_read_page
 el0test_swap_read_page:
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
@@ -928,6 +925,7 @@ el0test_swap_read_page:
 .size el0test_swap_read_page, . - el0test_swap_read_page
 
 .type el0test_swap_write_page, @function
+.global el0test_swap_write_page
 el0test_swap_write_page:
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!

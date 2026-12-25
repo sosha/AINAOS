@@ -46,6 +46,7 @@
 //  30: aina_rename(x0 = oldpath, x1 = newpath) -> 0 / -errno                  (#53)
 //  35: touch_read(x0 = out{type,x,y,seq}, x1 = nonblock) -> 0 / -errno        (#56 windowed apps)
 //  36: ai_start   () -> daemon pid / -EPERM unless PID 1 (#56 supervision)
+//  39: aina_overlay_mount(x0=lower root inode, x1=upper root inode) -> 0 / -errno
 
 // System call numbers (must match PLAN.md §3.6 and docs/hardware/el0.md)
 .equ SYS_EXIT,       0
@@ -86,6 +87,7 @@
 .equ SYS_TOUCH_READ,   35
 .equ SYS_AI_START,     36
 .equ SYS_MMAP,         37
+.equ SYS_AINA_OVERLAY_MOUNT, 39
 
 .equ EPERM,   -1
 .equ ENOENT,  -2
@@ -233,6 +235,8 @@ syscall_dispatch:
     b.eq sys_ai_start
     cmp x8, #SYS_MMAP
     b.eq sys_mmap
+    cmp x8, #SYS_AINA_OVERLAY_MOUNT
+    b.eq sys_aina_overlay_mount
 #ifdef EL0_SELFTEST
     cmp x8, #38                    // test-only forced page eviction
     b.eq sys_test_evict
@@ -1116,6 +1120,19 @@ aina_mount_ok:
     b sys_return
 #endif
 
+// aina_overlay_mount(lower_root_inode=x0, upper_root_inode=x1) -> 0 / -errno.
+// PID 1 configures an AINA-FS root overlay; root-level writes use copy-up.
+sys_aina_overlay_mount:
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x9, [x9, x10, lsl #3]
+    cmp x9, #1
+    b.ne sys_eperm
+    bl afs_overlay_mount
+    b sys_return
+
 // ---- AINA-FS file syscalls (#53): open/read/write/close --------------------
 // fd table slots are owner-checked (fs_fd_lookup) and carry the file
 // position. Paths are copied to a kernel buffer first (byte-wise range
@@ -1162,7 +1179,7 @@ sys_aina_open:
 #if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
     mov x19, x1                      // flags
     mov x24, x0                      // user path ptr (temp)
-    sub sp, sp, #272                 // kernel path copy (256) + parent slot
+    sub sp, sp, #288                 // path (256), parent, overlay result
     mov x20, sp                      // buf
     and x9, x19, #3                  // access mode must be 0..2
     cmp x9, #3
@@ -1238,6 +1255,59 @@ fs_comp_scanned:
     b fs_resolve_loop
 fs_lookup_comp:
     str x22, [x20, #256]             // parent dir (for FS_O_CREAT)
+    // Overlay lookup currently covers files directly under the mounted roots.
+    // Upper wins; a lower hit is copied up before a write-open.
+    adrp x11, g_ovl_mounted
+    add x11, x11, :lo12:g_ovl_mounted
+    ldar x11, [x11]
+    cbz x11, fs_lookup_plain
+    adrp x11, g_ovl_lower_root
+    add x11, x11, :lo12:g_ovl_lower_root
+    ldr x11, [x11]
+    cmp x22, x11
+    b.ne fs_lookup_plain
+    mov x25, x9                      // component end
+    sub x26, x25, x24                // component length
+    mov x0, x20
+    add x0, x0, x24
+    mov x1, x26
+    add x2, x20, #264                // {inode, origin} result
+    bl afs_overlay_lookup_root
+    cbnz x0, fs_overlay_lookup_error
+    ldr x22, [x20, #264]
+    ldr w11, [x20, #272]
+    cbz w11, fs_lookup_found         // upper hit
+    // Only copy up a final root-level regular file when opening for writing.
+    mov x27, x25
+fs_overlay_final_scan:
+    cmp x27, x21
+    b.hs fs_overlay_maybe_copyup
+    ldrb w11, [x20, x27]
+    cmp w11, #0x2F
+    b.ne fs_lookup_found
+    add x27, x27, #1
+    b fs_overlay_final_scan
+fs_overlay_maybe_copyup:
+    and x11, x19, #3
+    cbz x11, fs_lookup_found         // read-only open stays on lower inode
+    mov x0, x20
+    add x0, x0, x24
+    mov x1, x26
+    bl afs_overlay_copy_up_root
+    cmp x0, #0
+    b.lt fs_open_out
+    mov x22, x0
+    b fs_lookup_found
+fs_overlay_lookup_error:
+    cmp x0, #ENOENT
+    b.ne fs_open_out
+    and x11, x19, #FS_O_CREAT
+    cbz x11, fs_open_out
+    adrp x11, g_ovl_upper_root
+    add x11, x11, :lo12:g_ovl_upper_root
+    ldr x22, [x11]                   // create new names in upper root
+    b fs_open_create_missing
+fs_lookup_plain:
     mov x0, x22
     add x1, x20, x24
     sub x2, x9, x24
@@ -1248,6 +1318,7 @@ fs_lookup_comp:
     b.ne fs_open_out                 // propagate ENOTDIR/EIO/...
     and x10, x19, #FS_O_CREAT
     cbz x10, fs_open_out             // x0 = -ENOENT
+fs_open_create_missing:
     // Create only works for the final component: rescan end of this one.
     mov x9, x24
 fs_scan2:
@@ -1354,7 +1425,7 @@ fs_alloc_found:
     str w13, [x12, #24]              // access mode
     add x0, x10, #FS_FD_BASE         // fd = slot + 3
 fs_open_out:
-    add sp, sp, #272
+    add sp, sp, #288
     b sys_return
 #else
     mov x0, #ENODEV
