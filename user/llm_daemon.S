@@ -465,9 +465,14 @@ do_launch:
     b.eq launch_fail
     mov x19, x0                      // pid
 
+    mov x0, x19
+    mov x1, #3                       // highest: keep inference responsive
+    bl task_set_priority
+
     // CPU affinity hint (#182): prefer CPU2 for the LLM daemon so its
     // inference loop runs alongside GUI/other cores. sched_pin_cpu falls
     // back to the online mask on single-core boots.
+    mov x0, x19
     mov x1, #2
     bl sched_pin_cpu
 

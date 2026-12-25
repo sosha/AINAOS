@@ -12,7 +12,7 @@
 // the scheduler TCB layout (and its consumers in syscall.S/llm_daemon.S)
 // stays untouched:
 //   g_tele_cpu_ticks[id]  timer ticks charged to the running task
-//   g_tele_task_prio[id]  scheduling priority (0 = normal)
+//   g_tele_task_prio[id]  fixed priority (0=background..3=highest)
 //   g_tele_idle_ticks     timer ticks while the idle task (0) was current
 //
 // tele_tick() is called from the timer IRQ path (kernel/irq/irq.S) after
@@ -25,7 +25,7 @@ g_tele_cpu_ticks:
     .zero 8 * 8                        // per-task CPU time, 100 Hz ticks
 .global g_tele_task_prio
 g_tele_task_prio:
-    .zero 8 * 8                        // per-task priority (0 = normal)
+    .zero 8 * 8                        // per-task effective scheduler priority
 .global g_tele_idle_ticks
 g_tele_idle_ticks:
     .zero 8 * 8                        // per-CPU idle ticks (#182)
@@ -82,13 +82,14 @@ tele_task_reset:
     adrp x9, g_tele_task_prio
     add x9, x9, :lo12:g_tele_task_prio
     add x9, x9, x0, lsl #3
-    str xzr, [x9]
+    mov x10, #1                         // normal priority by default
+    str x10, [x9]
 tele_task_reset_ret:
     ret
 .size tele_task_reset, . - tele_task_reset
 
 // ---------------------------------------------------------------------------
-// tele_task_set_prio(x0 = task id, x1 = priority) — set scheduling priority.
+// tele_task_set_prio(x0 = task id, x1 = priority) — set scheduler priority.
 // ---------------------------------------------------------------------------
 .global tele_task_set_prio
 .type tele_task_set_prio, @function

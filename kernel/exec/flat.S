@@ -135,7 +135,8 @@ flat_exec:
 
     // ---- create the process -----------------------------------------
     // The task is READY but cannot run until the caller yields, so filling the
-    // slab after task_create_user is safe (the IRQ handler never switches).
+    // slab after task_create_user is safe: new tasks are still READY, and
+    // timer preemption only switches away from the currently running EL0 task.
     ldr x0, [x19, #H_ENTRY]
     mov x1, x21
     movz x2, #0x40, lsl #32          // initial SP_EL0 = base + STACK_BLOCK_OFF

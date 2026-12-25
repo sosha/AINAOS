@@ -8,7 +8,7 @@
 
 ## Problem
 
-`kernel/sched/sched.S` implements purely cooperative round-robin: tasks run until they call `task_yield()`. The timer IRQ (PPI 30) only ticks and re-arms; it never preempts (`irq.S` issue #96 explicitly states IRQs do not preempt the scheduler). 
+The original scheduler was cooperative round-robin. The current implementation adds timer-driven preemption for EL0 tasks and fixed-priority selection. Kernel EL1 execution remains cooperative until kernel and driver critical sections can safely be preempted.
 
 For a personal intelligence device:
 - The background LLM daemon must run continuously without blocking the shell or GUI
@@ -22,15 +22,15 @@ AINAOS runs a local LLM as the primary intelligence layer. If a shell script or 
 
 ## Acceptance Criteria
 
-- [ ] Preemptive timer-driven scheduler: timer IRQ handler calls `task_yield()` or directly switches to next READY task
-- [ ] Time slices (quantum) per task, configurable (default 10–50 ms)
-- [ ] Task priorities: LLM daemon = highest, input/UI = high, shell = normal, background = low
-- [ ] Priority-based selection: highest-priority READY task runs first; round-robin within same priority
-- [ ] Context switch saves/restores full state including NEON registers (already partially in `sched.S`)
-- [ ] SMP-ready: per-core run queues or at least safe secondary core bring-up via PSCI CPU_ON
+- [x] Timer-driven preemption for EL0 tasks: the timer handler yields to another READY task when a higher-priority task appears or an equal-priority peer's quantum ends
+- [x] Per-task configurable time slices through `task_set_timeslice_ms` (10–1000 ms; default 20 ms)
+- [x] Fixed task priorities: LLM daemon highest, user/UI tasks high, kernel/shell tasks normal, memory service background
+- [x] Priority-based selection: highest-priority READY task first; round-robin within equal priority
+- [x] IRQ frame preserves x0–x30, Q0–Q31, FPSR, and FPCR on the interrupted task's kernel stack
+- [x] SMP-ready shared run queue with scheduler locking, affinity, per-CPU current-task state, and secondary bring-up through the existing PSCI CPU_ON path
 - [ ] No priority inversion: simple priority inheritance or ceiling for mutex-protected resources
 - [ ] Unit test: two CPU-bound tasks + one high-priority task; verify high-priority preempts within one quantum
-- [ ] Idle task uses `wfi` and is woken by timer IRQ
+- [x] CPU0 and secondary idle loops use `wfi` and are woken by timer IRQs
 
 ## Related Research
 

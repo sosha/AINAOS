@@ -1,17 +1,30 @@
 # Scheduler and context switch (AINAOS)
 
-Issue #24 [P2-05]. Status: implemented and tested under QEMU.
+Issue #24 [P2-05], extended for #169. Status: fixed-priority scheduling and
+EL0 timer preemption are implemented; kernel execution remains cooperative.
 
 ## Model
 
-Cooperative, round-robin kernel threads on a single core. A task runs until it
-calls `task_yield` (or `task_sleep`, which yields). The IRQ handler does **not**
-preempt (issue #96): it re-arms the timer, counts the tick and wakes sleepers,
-then returns to the interrupted instruction.
+Tasks use four fixed priorities (background 0, normal 1, interactive 2,
+highest 3). `task_yield` picks the highest-priority READY task and rotates
+through equal-priority tasks. The generic timer runs at 100 Hz, giving each
+task a configurable quantum in 10 ms ticks (default 20 ms). When an EL0 task's
+quantum expires, or a higher-priority task becomes READY, the IRQ handler
+saves the complete integer and NEON context on that task's kernel stack and
+switches through `task_yield`. On resumption, the handler restores the frame
+and returns with `eret` to the interrupted user instruction.
+
+Kernel EL1 code stays cooperative. Timer IRQs wake sleepers and account time
+while kernel code runs, but do not switch tasks until the kernel yields or
+returns to EL0. This avoids preempting shared kernel and driver operations
+before their critical sections are ready for task-level concurrency.
 
 - **Task 0** is `main` / the idle task. It is `RUNNING` at boot, becomes `IDLE`
   after its first yield, and is the fallback when nothing else is `READY`.
 - **Tasks 1..7** are created with `task_create(entry, stack_top)`.
+- `task_create_user` defaults to interactive priority; the LLM daemon is
+  raised to highest priority and the memory service runs at background
+  priority. Kernel tasks default to normal.
 - Context is switched with a `ret`-based coroutine switch: `task_yield` saves
   the current task's callee-saved registers and resume point, then restores the
   next task's and `ret`s to its saved `x30`.
@@ -27,7 +40,7 @@ then returns to the interrupted instruction.
 | 4 | `EXITED` | Finished via `task_exit` |
 | 5 | `SLEEPING` | Blocked until `wake_ns` (see below) |
 
-## TCB layout (160 bytes, 16-byte aligned)
+## TCB layout (688 bytes, 16-byte aligned)
 
 | Offset | Size | Field |
 |---|---|---|
@@ -43,6 +56,14 @@ then returns to the interrupted instruction.
 | +140 | 4 | `state` |
 | +144 | 8 | `stack_top` |
 | +152 | 8 | `wake_ns` (absolute `timer_uptime_ns` deadline) |
+| +160 | 512 | Q0–Q31, saved by context switches |
+| +672 | 4 | `fpsr` |
+| +676 | 4 | `fpcr` |
+| +680 | 4 | parent task id |
+| +684 | 4 | exit status |
+
+Priority, quantum, elapsed ticks, and each task's saved DAIF state live in
+side tables so the TCB layout used by the process/syscall code stays stable.
 
 `elr_el1`/`spsr_el1`/`ttbr0_el1`/`tpidr_el0` are used by the EL0 path
 (`task_create_user`, see `docs/hardware/el0.md`); the cooperative kernel-thread
@@ -55,7 +76,9 @@ switch itself only needs the callee-saved registers and `x30`.
 | `sched_init` | `()` | Zero the TCB array, make task 0 `RUNNING` |
 | `task_create` | `(x0=entry, x1=stack_top) -> x0=id` | Create a `READY` task, or 0 on failure |
 | `task_create_user` | `(x0=entry, x1=kernel_stack_top, x2=user_stack_top) -> x0=id` | Create a `READY` EL0 task with its own `TTBR0` (issue #51) |
-| `task_yield` | `()` | Save current, round-robin to the next `READY` task |
+| `task_yield` | `()` | Save current and select the highest-priority READY task |
+| `task_set_priority` | `(x0=id, x1=0..3)` | Set background, normal, interactive, or highest priority |
+| `task_set_timeslice_ms` | `(x0=id, x1=10..1000)` | Set quantum, rounded up to 10 ms timer ticks |
 | `task_sleep` | `(x0=ms)` | Block for **at least** `ms`, then yield |
 | `task_exit` | `(x0=id)` | Mark a task `EXITED`, yield away |
 | `sched_wake` | `()` | IRQ hook: `SLEEPING → READY` when `wake_ns <= now` |
@@ -82,11 +105,11 @@ and dispatched on the next pass through the idle loop.
 
 ## Idle fallback and task 0
 
-`task_yield` scans from `(current+1) % MAX_TASKS` for the first `READY` task.
-If none exists and the caller is not task 0, it switches to task 0 so a blocked
-task actually stops running. `found_ready` recomputes the TCB from the selected
-id, so the idle fallback does not resume whatever TCB the scan happened to stop
-on.
+The scheduler scans from the task after the current one and chooses the
+highest-priority READY task; scan order rotates equal-priority tasks. The
+current task is considered last after a handoff, so it keeps the CPU when only
+lower-priority work is ready. If the caller blocks and no task is ready, task
+0 or the per-CPU idle context runs.
 
 ## task_dump output
 
