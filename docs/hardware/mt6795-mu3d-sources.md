@@ -59,8 +59,9 @@ codes 4 for 16 bytes and 6 for 64 bytes. EP0's FIFO is separate.
 
 `hal/usb_mu3d.S` contains power, clock, U2 recovery/calibration and digital
 reset. `hal/usb_mu3d_gadget.S` contains the distinct MU3D EP0 and CDC endpoint
-PIO backend. MT6795 boot now selects this backend, and the shell idle service
-polls EP0, EP2 OUT and EP3 IN. DMA and QMU are not enabled. The existing
+PIO backend. MT6795 boot now selects this backend. The shell idle service
+asserts soft-connect on its first poll, then polls EP0, EP2 OUT and EP3 IN.
+DMA and QMU are not enabled. The existing
 USB0 MUSB fake-register path remains separate for QEMU protocol tests.
 
 The following still require target evidence before claiming reliable USB

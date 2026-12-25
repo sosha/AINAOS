@@ -80,6 +80,7 @@ mu3d_linecode:       .skip 8
 mu3d_rx_packet:      .skip 64
 mu3d_fifo_cache_pos: .skip 8
 mu3d_fifo_cache_word: .skip 8
+mu3d_connected:     .skip 8
 
 .section .text
 .align 4
@@ -240,9 +241,6 @@ usb_mu3d_gadget_init:
     mov w1, #USB2_RESET_CONN_DIS
     bl usb_mu3d_common_wr
     dsb sy
-    mov x0, #U3D_POWER_MGMT
-    mov w1, #USB2_SOFT_CONN_HS
-    bl usb_mu3d_common_wr
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     mov x0, #0
@@ -611,6 +609,16 @@ usb_mu3d_cdc_service:
     mov x29, sp
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
+    adrp x9, mu3d_connected
+    add x9, x9, :lo12:mu3d_connected
+    ldr x10, [x9]
+    cbnz x10, 0f
+    mov x10, #1
+    str x10, [x9]
+    mov x0, #U3D_POWER_MGMT
+    mov w1, #USB2_SOFT_CONN_HS
+    bl usb_mu3d_common_wr
+0:
     bl usb_mu3d_ep0_service
     // Reset/disconnect returns endpoint toggles and config to zero.
     mov x0, #U3D_COMMON_INTR

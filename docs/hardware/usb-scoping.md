@@ -177,6 +177,7 @@ Implemented for the active MU3D path: MT6795 board clocks/rails/U2 PHY and
 digital reset in `hal/usb_mu3d.S`; distinct EP0, FIFO layout and CDC PIO
 handling in `hal/usb_mu3d_gadget.S`; shell polling dispatch in
 `hal/usb_cdc.S`; and MT6795 boot wiring in `platform/mt6795/platform_init.S`.
+Soft-connect is deferred until the shell polling service begins.
 The data source map and extracted register details are in
 [`mt6795-mu3d-sources.md`](mt6795-mu3d-sources.md). This implementation has
 only been build-checked. Host enumeration, live CSR values, line coding,
