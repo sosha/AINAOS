@@ -142,6 +142,10 @@ details, ABI and acceptance log are in `docs/hardware/el0.md`.
 `task_yield` writes `TTBR0_EL1` and flushes (`tlbi vmalle1`) only when the
 selected task's table differs from the current one.
 
+User threads are separate schedulable TCBs that share the creator's TTBR0 and
+process-group ID. See `docs/hardware/threads.md` for the create/join ABI and
+current limits.
+
 ## Acceptance tests
 
 `tests/unit/test_sched.sh` checks priority donation and restoration during

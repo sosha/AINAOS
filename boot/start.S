@@ -677,6 +677,14 @@ bl expdb_log_str
     b park_main
 #endif
 
+#ifdef THREAD_SELFTEST
+    // One parent process creates and joins two user threads sharing TTBR0.
+    msr daifclr, #2
+    bl thread_selftest_setup
+    bl task_yield
+    b park_main
+#endif
+
 #ifdef PREREQ_SELFTEST
     msr daifclr, #2
     bl prereq_selftest_setup

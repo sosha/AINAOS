@@ -20,7 +20,7 @@
 //   4: poke   (x0 = register/index, x1 = value) [monitor placeholder]
 //   5: read   (x0 = fd, x1 = buf, x2 = count) -> x0 = bytes read
 //   6: sleep  (x0 = milliseconds)
-//   7: getpid     () -> x0 = task id
+//   7: getpid     () -> x0 = process/address-space group id
 //   8: time       () -> x0 = monotonic nanoseconds since boot
 //   9: fb_info    (x0 = out_buf{va,w,h,stride,fmt}) -> 0 / -ENODEV / -EFAULT
 //  10: fb_flush   () -> 0
@@ -46,6 +46,7 @@
 //  30: aina_rename(x0 = oldpath, x1 = newpath) -> 0 / -errno                  (#53)
 //  35: touch_read(x0 = out{type,x,y,seq}, x1 = nonblock) -> 0 / -errno        (#56 windowed apps)
 //  36: ai_start   () -> daemon pid / -EPERM unless PID 1 (#56 supervision)
+//  38: thread_create(x0=entry, x1=user_stack_top, x2=arg) -> thread id/-errno (#170)
 
 // System call numbers (must match PLAN.md §3.6 and docs/hardware/el0.md)
 .equ SYS_EXIT,       0
@@ -86,6 +87,7 @@
 .equ SYS_TOUCH_READ,   35
 .equ SYS_AI_START,     36
 .equ SYS_MMAP,         37
+.equ SYS_THREAD_CREATE, 38
 
 .equ EPERM,   -1
 .equ ENOENT,  -2
@@ -233,6 +235,8 @@ syscall_dispatch:
     b.eq sys_ai_start
     cmp x8, #SYS_MMAP
     b.eq sys_mmap
+    cmp x8, #SYS_THREAD_CREATE
+    b.eq sys_thread_create
 
     mov x0, #ENOSYS
     b sys_return
@@ -387,13 +391,34 @@ sys_sleep:
     mov x0, #0
     b sys_return
 
-// getpid() -> current task id
+// thread_create(entry=x0, user_stack_top=x1, arg=x2) -> tid / -errno.
+// Entry and stack are validated against the caller's mapped user windows.
+sys_thread_create:
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    tst x19, #3
+    b.ne sys_inval
+    mov x0, x19
+    mov x1, #4
+    bl user_range_ok
+    cbnz x0, sys_return
+    cbz x20, sys_inval
+    tst x20, #15
+    b.ne sys_inval
+    sub x0, x20, #1
+    mov x1, #1
+    bl user_range_ok
+    cbnz x0, sys_return
+    mov x0, x19
+    mov x1, x20
+    mov x2, x21
+    bl thread_create_user
+    b sys_return
+
+// getpid() -> process/address-space group id (same for sibling threads)
 sys_getpid:
-    adrp x9, g_current_task
-    add x9, x9, :lo12:g_current_task
-    mrs x10, mpidr_el1
-    and x10, x10, #0xff
-    ldr x0, [x9, x10, lsl #3]
+    bl sched_current_group
     b sys_return
 
 // time() -> monotonic nanoseconds
@@ -420,21 +445,14 @@ sys_fb_info:
 
     // Windowed app (#56): map the compositor surface + window geometry
     // instead of the shared framebuffer when the caller owns the window.
+    bl sched_current_group
+    mov x1, x0
     mov x0, x19
-    adrp x9, g_current_task
-    add x9, x9, :lo12:g_current_task
-    mrs x10, mpidr_el1
-    and x10, x10, #0xff
-    ldr x1, [x9, x10, lsl #3]
     bl win_fb_info                   // x0 = 0 ok / 1 not-owner / -ENODEV
     cmp x0, #1
     b.ne sys_return
 
-    adrp x9, g_current_task
-    add x9, x9, :lo12:g_current_task
-    mrs x10, mpidr_el1
-    and x10, x10, #0xff
-    ldr x0, [x9, x10, lsl #3]
+    bl sched_current_group
     bl user_map_fb
     mov x20, x0                      // mapped user VA (0 if no FB)
     mov x0, #0
@@ -470,11 +488,7 @@ sys_touch_read:
 // via llm_launch_daemon; init supervises + respawns it on exit. The
 // shell never spawns it -- queries resolve the running pid instead.
 sys_ai_start:
-    adrp x9, g_current_task
-    add x9, x9, :lo12:g_current_task
-    mrs x10, mpidr_el1
-    and x10, x10, #0xff
-    ldr x0, [x9, x10, lsl #3]
+    bl sched_current_group
     cmp x0, #1
     b.ne 1f
     bl llm_launch_daemon
@@ -509,11 +523,8 @@ sys_mmap:
     mov x21, x2                      // fd (unused for now, reserved)
     mov x22, x3                      // len
     // Validate: va must be within USER_MMAP_BASE..USER_MMAP_END
-    adrp x9, g_current_task
-    add x9, x9, :lo12:g_current_task
-    mrs x10, mpidr_el1
-    and x10, x10, #0xff
-    ldr x9, [x9, x10, lsl #3]        // current task id
+    bl sched_current_group
+    mov x9, x0                       // address-space group id
     mov x25, x9                      // save task id in callee-saved x25
     cbz x9, sys_mm_inval             // kernel task cannot mmap
     movz x10, #0x4000, lsl #16
@@ -653,11 +664,8 @@ sys_ipc_send:
     bl user_range_ok
     cbnz x0, sys_return              // -EFAULT
 
-    adrp x9, g_current_task
-    add x9, x9, :lo12:g_current_task
-    mrs x10, mpidr_el1
-    and x10, x10, #0xff
-    ldr x1, [x9, x10, lsl #3]                     // src_pid
+    bl sched_current_group
+    mov x1, x0                      // shared process/mailbox id
     mov x0, x19
     mov x2, x20
     mov x3, x21
@@ -681,18 +689,16 @@ sys_ipc_recv:
     bl user_range_ok
     cbnz x0, sys_return
 1:
-    adrp x23, g_current_task
-    add x23, x23, :lo12:g_current_task
-    mrs x10, mpidr_el1
-    and x10, x10, #0xff
-    ldr x23, [x23, x10, lsl #3]                   // cur_pid
+    bl sched_current_group
+    mov x23, x0                      // shared process/mailbox id
     adrp x24, ipc_count
     add x24, x24, :lo12:ipc_count
 recv_wait:
     ldr w9, [x24, x23, lsl #2]
     cbnz w9, recv_pop
     cbnz x22, sys_again
-    bl task_yield
+    mov x0, #1                       // block briefly; don't monopolize by priority
+    bl task_sleep
     b recv_wait
 recv_pop:
     adrp x10, ipc_head
@@ -742,11 +748,8 @@ sys_shm_map:
     movz x9, #0x0100, lsl #16        // 16 MiB window max
     cmp x20, x9
     b.hi sys_inval
-    adrp x9, g_current_task
-    add x9, x9, :lo12:g_current_task
-    mrs x10, mpidr_el1
-    and x10, x10, #0xff
-    ldr x21, [x9, x10, lsl #3]                    // current task id
+    bl sched_current_group
+    mov x21, x0                      // address-space group id
     cbz x21, sys_inval
     cbnz x19, shm_region_other
     // region 0: buddy-backed private >2MB slab (#168)
@@ -761,11 +764,7 @@ sys_shm_map:
     bl buddy_alloc
     cbz x0, sys_inval
     mov x23, x0                      // buddy PA
-    adrp x9, g_current_task
-    add x9, x9, :lo12:g_current_task
-    mrs x10, mpidr_el1
-    and x10, x10, #0xff
-    ldr x0, [x9, x10, lsl #3]
+    bl sched_current_group
     mov x1, #0                       // region 0
     mov x2, x23                      // buddy-backed PA
     mov x3, x22                      // size
@@ -779,11 +778,7 @@ shm_big_fail:
 shm_region_other:
     cmp x19, #1
     b.ne sys_inval
-    adrp x9, g_current_task
-    add x9, x9, :lo12:g_current_task
-    mrs x10, mpidr_el1
-    and x10, x10, #0xff
-    ldr x0, [x9, x10, lsl #3]
+    bl sched_current_group
     mov x1, #1                       // region 1 shared window
     movz x2, #0x5800, lsl #16        // USER_SHM_PA 0x58000000
     mov x3, x20
@@ -987,11 +982,8 @@ sys_kill:
 // guest runs without EL3). Function IDs match the EL1 shell's
 // do_reboot/do_poweroff.
 sys_reboot:
-    adrp x9, g_current_task
-    add x9, x9, :lo12:g_current_task
-    mrs x10, mpidr_el1
-    and x10, x10, #0xff
-    ldr x9, [x9, x10, lsl #3]
+    bl sched_current_group
+    mov x9, x0
     cmp w9, #1
     b.ne sys_eperm                  // only PID 1 (init) may reboot
     movz x0, #0x0009
@@ -1008,11 +1000,8 @@ sys_reboot:
     b sys_return
 
 sys_poweroff:
-    adrp x9, g_current_task
-    add x9, x9, :lo12:g_current_task
-    mrs x10, mpidr_el1
-    and x10, x10, #0xff
-    ldr x9, [x9, x10, lsl #3]
+    bl sched_current_group
+    mov x9, x0
     cmp w9, #1
     b.ne sys_eperm                  // only PID 1 (init) may power off
     movz x0, #0x0008
@@ -1044,11 +1033,8 @@ sys_aina_mount:
 #if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
     // (real handler: ainafs.S is linked in these builds)
     // Only PID 1 may mount (supervision policy).
-    adrp x19, g_current_task
-    add x19, x19, :lo12:g_current_task
-    mrs x10, mpidr_el1
-    and x10, x10, #0xff
-    ldr x19, [x19, x10, lsl #3]                   // current pid
+    bl sched_current_group
+    mov x19, x0
     cmp x19, #1
     b.ne sys_eperm                 // only init can mount
 
@@ -1123,7 +1109,10 @@ fs_fd_lookup:
     add x12, x12, :lo12:g_current_task
     mrs x13, mpidr_el1
     and x13, x13, #0xff
-    ldr x12, [x12, x13, lsl #3]      // current pid
+    ldr x12, [x12, x13, lsl #3]      // current TID
+    adrp x13, g_task_group_id
+    add x13, x13, :lo12:g_task_group_id
+    ldr x12, [x13, x12, lsl #3]      // shared fd owner id
     ldr w11, [x10, #4]               // owner pid
     cmp w11, w12
     b.ne fd_lookup_bad
@@ -1321,11 +1310,8 @@ fs_open_emfile:
 fs_alloc_found:
     mov w13, #1
     str w13, [x12, #0]               // valid
-    adrp x11, g_current_task
-    add x11, x11, :lo12:g_current_task
-    mrs x13, mpidr_el1
-    and x13, x13, #0xff
-    ldr x13, [x11, x13, lsl #3]
+    bl sched_current_group
+    mov x13, x0
     str w13, [x12, #4]               // owner pid
     str x22, [x12, #8]               // inode
     str xzr, [x12, #16]              // pos = 0
@@ -2416,6 +2402,9 @@ user_range_ok:
     mrs x10, mpidr_el1
     and x10, x10, #0xff
     ldr x12, [x12, x10, lsl #3]
+    adrp x13, g_task_group_id
+    add x13, x13, :lo12:g_task_group_id
+    ldr x12, [x13, x12, lsl #3]
     cmp x12, #MAX_TASKS
     b.hs ur_bad
 

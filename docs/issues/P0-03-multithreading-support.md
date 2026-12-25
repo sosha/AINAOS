@@ -1,10 +1,10 @@
 # Issue: Multithreading Support
 
-**Title:** Add kernel threads / lightweight threading model  
-**Priority:** P0 (Critical — LLM inference parallelism, concurrent device drivers)  
-**Labels:** `threads`, `scheduler`, `performance`, `p0`  
-**Target Device:** BLU Pure XL (MT6795, octa-core Cortex-A53), then production device  
-**Status:** Open  
+**Title:** Add kernel threads / lightweight threading model
+**Priority:** P0 (Critical — LLM inference parallelism, concurrent device drivers)
+**Labels:** `threads`, `scheduler`, `performance`, `p0`
+**Target Device:** BLU Pure XL (MT6795, octa-core Cortex-A53), then production device
+**Status:** In progress — one-to-one user threads are implemented; LLM inference is not yet split across threads.
 
 ## Problem
 
@@ -22,14 +22,16 @@ A personal assistant must do multiple things at once: listen for input, run infe
 
 ## Acceptance Criteria
 
-- [ ] `thread_create(entry, stack, arg)` — create a thread within an existing task
-- [ ] Threads share the parent task's address space (TTBR0), file descriptor table, and IPC mailbox
-- [ ] Each thread has its own stack, PC, SP, callee-saved registers, and NEON state
-- [ ] `thread_yield()`, `thread_exit()`, `thread_join()` syscalls or library calls
-- [ ] Scheduler schedules threads, not just tasks (or tasks contain a thread list)
-- [ ] Mutex-protected shared data between threads (see P0-04)
-- [ ] Unit test: two threads in one task increment a shared counter under QEMU
+- [x] `thread_create(entry, stack, arg)` — create a thread within an existing task
+- [x] Threads share the parent task's address space (TTBR0), file descriptor table, and IPC mailbox
+- [x] Each thread has its own stack, PC, SP, callee-saved registers, and NEON state
+- [x] `thread_yield()`, `thread_exit()`, `thread_join()` library calls
+- [x] Scheduler schedules threads as independent TCBs in the shared process group
+- [x] Mutex-protected shared data between threads (user atomic mutex; see P0-04 for kernel mutexes)
+- [x] Unit test: two threads in one task increment a shared counter under QEMU
 - [ ] LLM inference split into at least 2 threads (prefill + decode, or matrix rows parallelized)
+
+See `docs/hardware/threads.md` for the ABI, shared-state model, test, and remaining limits.
 
 ## Related Research
 
