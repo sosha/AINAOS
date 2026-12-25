@@ -91,7 +91,7 @@
 
 // Page descriptor attributes for user pages (EL0/EL1 RW)
 // AttrIdx=1 (Normal WB), AP=01 (EL0/EL1 RW), SH=inner, AF=1, nG=1, UXN=1, PXN=1, DBM=1
-.equ USER_PAGE_ATTR,     0x0000000000000F53  // Page | AttrIdx1 | AP=01 | SH=inner | AF | nG | UXN | PXN | DBM
+.equ USER_PAGE_ATTR,     0x0000000000000F47  // Page | AttrIdx1 | AP=01 | SH=inner | AF | nG
 
 // Page descriptor attributes for kernel pages (EL1 RW only, executable)
 // AttrIdx=1, AP=00, SH=inner, AF=1, nG=0, PXN=0, DBM=1
@@ -865,6 +865,7 @@ page_table_walk:
     stp x19, x20, [sp, #-16]!
     stp x21, x22, [sp, #-16]!
     stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
 
     mov x19, x0          // task_id
     mov x20, x1          // VA
@@ -874,40 +875,43 @@ page_table_walk:
     cmp x19, #USER_MAX_TASKS
     b.hs pt_walk_fail
 
-    // Get task's L0 table
+    // Active tasks use a cloned L1 root. Walk L1 -> L2 -> L3.
     lsl x9, x19, #12
-    adrp x10, user_l0_pool
-    add x10, x10, :lo12:user_l0_pool
-    add x22, x10, x9     // x22 = L0 table base
-
-    // ---- L0 index (VA[47:39]) ----
-    lsr x23, x20, #PT_L0_SHIFT
-    and x23, x23, #PT_INDEX_MASK
-    ldr x24, [x22, x23, lsl #3]  // L0 entry
-    cbz x24, pt_walk_l0_missing
-    // Check it's a table descriptor
-    and x9, x24, #3
-    cmp x9, #PTE_TYPE_TABLE
-    b.ne pt_walk_fail
-    // Extract next table PA (bits 47:12)
-    lsr x22, x24, #12
-    lsl x22, x22, #12
-
-    // ---- L1 index (VA[38:30]) ----
+    adrp x10, user_l1_pool
+    add x10, x10, :lo12:user_l1_pool
+    add x22, x10, x9
     lsr x23, x20, #PT_L1_SHIFT
     and x23, x23, #PT_INDEX_MASK
-    ldr x24, [x22, x23, lsl #3]  // L1 entry
+    ldr x24, [x22, x23, lsl #3]
     cbz x24, pt_walk_l1_missing
+    and x9, x24, #3
+    cmp x9, #PTE_TYPE_BLOCK
+    b.ne pt_walk_l1_table
+    // Split only the high user mmap range; preserve all fixed identity blocks.
+    movz x9, #0x4000, lsl #16
+    movk x9, #0x0040, lsl #32
+    cmp x20, x9
+    b.lo pt_walk_fail
+    tst x21, #7
+    beq pt_walk_fail
+    mov x0, x19
+    mov x1, #2
+    bl pt_alloc_table
+    cbz x0, pt_walk_fail
+    movz x25, #USER_TABLE_ATTR
+    orr x24, x0, x25
+    str x24, [x22, x23, lsl #3]
+pt_walk_l1_table:
     and x9, x24, #3
     cmp x9, #PTE_TYPE_TABLE
     b.ne pt_walk_fail
     lsr x22, x24, #12
     lsl x22, x22, #12
 
-    // ---- L2 index (VA[29:21]) ----
+    // ---- L2 index ----
     lsr x23, x20, #PT_L2_SHIFT
     and x23, x23, #PT_INDEX_MASK
-    ldr x24, [x22, x23, lsl #3]  // L2 entry
+    ldr x24, [x22, x23, lsl #3]
     cbz x24, pt_walk_l2_missing
     and x9, x24, #3
     cmp x9, #PTE_TYPE_TABLE
@@ -915,56 +919,24 @@ page_table_walk:
     lsr x22, x24, #12
     lsl x22, x22, #12
 
-    // ---- L3 index (VA[20:12]) ----
+    // ---- L3 index ----
     lsr x23, x20, #PT_L3_SHIFT
     and x23, x23, #PT_INDEX_MASK
-    // x22 = L3 table base, x23 = L3 index
-    add x0, x22, x23, lsl #3  // return pointer to L3 entry
+    add x0, x22, x23, lsl #3
     b pt_walk_ret
-
-// ---- L0 missing ----
-pt_walk_l0_missing:
-    tst x21, #1
-    beq pt_walk_fail
-    mov x0, x19
-    mov x1, #1
-    bl pt_alloc_table
-    cbz x0, pt_walk_fail
-    // Create table descriptor
-    movz x25, #0x1C3
-    orr  x24, x0, x25
-    str  x24, [x22, x23, lsl #3]
-    lsr x22, x24, #12
-    lsl x22, x22, #12
-    b pt_walk_l1
 
 // ---- L1 missing ----
 pt_walk_l1_missing:
-    tst x21, #2
+    tst x21, #1
     beq pt_walk_fail
     mov x0, x19
     mov x1, #2
     bl pt_alloc_table
     cbz x0, pt_walk_fail
-    movz x25, #0x1C3
+    movz x25, #USER_TABLE_ATTR
     orr  x24, x0, x25
     str  x24, [x22, x23, lsl #3]
-    lsr x22, x24, #12
-    lsl x22, x22, #12
-    b pt_walk_l2
-
-pt_walk_l1:
-    // Continue to L1 walk
-    lsr x23, x20, #PT_L1_SHIFT
-    and x23, x23, #PT_INDEX_MASK
-    ldr x24, [x22, x23, lsl #3]
-    cbz x24, pt_walk_l1_missing
-    and x9, x24, #3
-    cmp x9, #PTE_TYPE_TABLE
-    b.ne pt_walk_fail
-    lsr x22, x24, #12
-    lsl x22, x22, #12
-    b pt_walk_l2
+    b pt_walk_l1_table
 
 // ---- L2 missing ----
 pt_walk_l2_missing:
@@ -974,26 +946,11 @@ pt_walk_l2_missing:
     mov x1, #3
     bl pt_alloc_table
     cbz x0, pt_walk_fail
-    movz x25, #0x1C3
+    movz x25, #USER_TABLE_ATTR
     orr  x24, x0, x25
     str  x24, [x22, x23, lsl #3]
     lsr x22, x24, #12
     lsl x22, x22, #12
-    b pt_walk_l3
-
-pt_walk_l2:
-    lsr x23, x20, #PT_L2_SHIFT
-    and x23, x23, #PT_INDEX_MASK
-    ldr x24, [x22, x23, lsl #3]
-    cbz x24, pt_walk_l2_missing
-    and x9, x24, #3
-    cmp x9, #PTE_TYPE_TABLE
-    b.ne pt_walk_fail
-    lsr x22, x24, #12
-    lsl x22, x22, #12
-    b pt_walk_l3
-
-pt_walk_l3:
     lsr x23, x20, #PT_L3_SHIFT
     and x23, x23, #PT_INDEX_MASK
     add x0, x22, x23, lsl #3
@@ -1003,6 +960,7 @@ pt_walk_fail:
     mov x0, #0
 
 pt_walk_ret:
+    ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
@@ -1059,6 +1017,7 @@ umap_rw:
     bic x9, x9, #(0x3 << 12)
 umap_noexec:
     orr x9, x9, x21      // add PA
+    mov x22, x9          // keep descriptor across the page-table walk
     // Walk page tables, creating intermediate tables
     mov x0, x19
     mov x1, x20
@@ -1066,7 +1025,7 @@ umap_noexec:
     bl page_table_walk
     cbz x0, umap_fail
     // x0 = L3 entry pointer
-    str x9, [x0]
+    str x22, [x0]
     dsb ishst
     // Invalidate TLB for this VA (ASID-tagged)
     mov x10, x19

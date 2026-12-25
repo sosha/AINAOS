@@ -233,6 +233,10 @@ syscall_dispatch:
     b.eq sys_ai_start
     cmp x8, #SYS_MMAP
     b.eq sys_mmap
+#ifdef EL0_SELFTEST
+    cmp x8, #38                    // test-only forced page eviction
+    b.eq sys_test_evict
+#endif
 
     mov x0, #ENOSYS
     b sys_return
@@ -503,68 +507,81 @@ sys_ai_start:
 //   demand paging is performed by el0_fault -> page_in on first access.
 //   Builds without PLATFORM_MT6795/AFS_SELFTEST return -ENODEV.
 sys_mmap:
-#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
     mov x19, x0                      // va
-    mov x20, x1                      // flags
-    mov x21, x2                      // fd (unused for now, reserved)
     mov x22, x3                      // len
-    // Validate: va must be within USER_MMAP_BASE..USER_MMAP_END
+    cbz x22, sys_mm_inval
+    tst x19, #0xFFF
+    b.ne sys_mm_inval
+    tst x22, #0xFFF
+    b.ne sys_mm_inval
+    // Anonymous mappings only for now; file-backed mmap is not implemented.
+    cbnz x2, sys_mm_inval
+
+    // Validate the complete non-wrapping range inside USER_MMAP_BASE..END.
+    movz x10, #0x4000, lsl #16
+    movk x10, #0x0040, lsl #32
+    cmp x19, x10
+    b.lo sys_mm_inval
+    adds x23, x19, x22
+    b.cs sys_mm_inval
+    movz x10, #0x0080, lsl #32
+    cmp x23, x10
+    b.hi sys_mm_inval
+
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
     mrs x10, mpidr_el1
     and x10, x10, #0xff
     ldr x9, [x9, x10, lsl #3]        // current task id
-    mov x25, x9                      // save task id in callee-saved x25
     cbz x9, sys_mm_inval             // kernel task cannot mmap
-    movz x10, #0x4000, lsl #16
-    movk x10, #0x0040, lsl #32
-    cmp x19, x10
-    b.lt sys_mm_inval
-    movz x10, #0x0080, lsl #32       // USER_MMAP_END
-    cmp x19, x10
-    b.ge sys_mm_inval
-    // Validate len > 0 and page-aligned
-    cbz x22, sys_mm_inval
-    tst x22, #0xFFF
-    b.ne sys_mm_inval
-    // Round len up to page size
-    add x23, x22, #0xFFF
-    lsr x23, x23, #12
-    lsl x23, x23, #12                // page-aligned len
-    mov x24, #0                      // page offset cursor
-sys_mm_loop:
-    cmp x24, x23
-    b.ge sys_mm_done
-    mov x0, x25                     // task id (saved by buddy_alloc)
-    add x10, x19, x24                // current VA
-    mov x1, x10
-    // Allocate a physical page for the mapping
-    mov x2, #0x1000                  // size
-    bl buddy_alloc
-    cbz x0, sys_mm_oom
-    mov x21, x0                      // allocated PA
-    // Map page with USER flag (read/write, no execute)
-    mov x2, #1                       // USER flag
-    bl user_map_page
-    cbz x0, sys_mm_map_fail          // user_map_page returns 0 on success
-    add x24, x24, #0x1000
-    b sys_mm_loop
-sys_mm_done:
-    mov x0, x19                      // return mapped VA
-    b sys_return
-sys_mm_map_fail:
-    // Unmap any pages already mapped in this syscall
-    // (simplified: just return -ENOMEM)
-    mov x0, #ENOMEM
-    b sys_return
-sys_mm_oom:
-    mov x0, #ENOMEM
+    cmp x9, #8
+    b.hs sys_mm_inval
+    mov x24, x9                      // task id
+    adrp x9, g_user_vma_base
+    add x9, x9, :lo12:g_user_vma_base
+    ldr x10, [x9, x24, lsl #3]
+    cbnz x10, sys_mm_inval           // one anonymous VMA per task for now
+    str x19, [x9, x24, lsl #3]
+    adrp x9, g_user_vma_length
+    add x9, x9, :lo12:g_user_vma_length
+    str x22, [x9, x24, lsl #3]
+    mov x0, x19
     b sys_return
 sys_mm_inval:
     mov x0, #EINVAL
     b sys_return
-#else
-    mov x0, #ENODEV
+
+#ifdef EL0_SELFTEST
+// Test-only syscall: evict the calling task's mapping at VA x0.
+sys_test_evict:
+    mov x19, x0
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x20, [x9, x10, lsl #3]
+    adrp x21, mm_page_frames
+    add x21, x21, :lo12:mm_page_frames
+    mov x22, #0
+1:
+    cmp x22, #0x6000
+    b.hs 3f
+    mov x9, #40
+    madd x10, x22, x9, x21
+    ldr w11, [x10, #28]
+    cmp w11, w20
+    b.ne 2f
+    ldr x11, [x10, #32]
+    cmp x11, x19
+    b.ne 2f
+    mov x0, x22
+    bl page_out
+    cbz x0, 3f
+    mov x0, #0
+    b sys_return
+2:  add x22, x22, #1
+    b 1b
+3:  mov x0, #ENOMEM
     b sys_return
 #endif
 
@@ -1085,7 +1102,11 @@ sys_aina_mount:
     mov x0, x19
     mov x1, x21
     bl afs_mount
-    b sys_return                   // 0 on success, -EINVAL/-EIO on failure
+    cbnz x0, sys_return
+    mov x0, #0
+    bl afs_swap_init                // swap is optional; mount stays successful
+    mov x0, #0
+    b sys_return
 
 aina_mount_ok:
     mov x0, #0

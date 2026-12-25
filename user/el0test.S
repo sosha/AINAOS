@@ -79,6 +79,56 @@ user_program_start:
     mov x2, #(msg_sleep_end - msg_sleep)
     bl u_write
 
+    // SYS_MMAP reserves two anonymous pages without mapping either one.
+    movz x0, #0x4000, lsl #16
+    movk x0, #0x0040, lsl #32       // USER_MMAP_BASE = 0x4040000000
+    mov x1, #1                      // anonymous mapping
+    mov x2, #0                      // no file descriptor
+    mov x3, #0x2000                 // two pages
+    mov x8, #37                     // SYS_MMAP
+    svc #0
+    movz x19, #0x4000, lsl #16
+    movk x19, #0x0040, lsl #32
+    cmp x0, x19
+    b.ne u_mmap_fail
+    movz w9, #0x51A5
+    str w9, [x19]                   // first lazy page-in
+    ldr w11, [x19]
+    movz w12, #0x51A5
+    cmp w11, w12
+    b.ne u_first_touch_fail
+    add x20, x19, #0x1000
+    movz w10, #0xA17E
+    str w10, [x20]                  // second lazy page-in
+    ldr w11, [x19]
+    movz w12, #0x51A5
+    cmp w11, w12
+    b.ne u_pre_evict1_fail
+    ldr w11, [x20]
+    movz w12, #0xA17E
+    cmp w11, w12
+    b.ne u_pre_evict2_fail
+    mov x0, #1
+    adr x1, msg_mmap_faulted
+    mov x2, #(msg_mmap_faulted_end - msg_mmap_faulted)
+    bl u_write
+    mov x0, x19                     // force page 1 through swap-out
+    mov x8, #38                     // EL0_SELFTEST-only syscall
+    svc #0
+    cbnz x0, u_evict_fail
+    ldr w11, [x19]
+    movz w12, #0x51A5
+    cmp w11, w12
+    b.ne u_swapin1_fail
+    ldr w11, [x20]
+    movz w12, #0xA17E
+    cmp w11, w12
+    b.ne u_swapin2_fail
+    mov x0, #1
+    adr x1, msg_mmap
+    mov x2, #(msg_mmap_end - msg_mmap)
+    bl u_write
+
     // fb_info(): map the framebuffer into our user window, draw a
     // 40x20 brand-orange rect at (100,100) by direct pixel writes,
     // fb_flush(), then read the centre pixel back (#56 EL0 draw path).
@@ -142,6 +192,49 @@ fb_x:
     bl u_write
     b u_fail
 
+u_mmap_fail:
+    mov x0, #1
+    adr x1, msg_mmap_fail
+    mov x2, #(msg_mmap_fail_end - msg_mmap_fail)
+    bl u_write
+    b u_fail
+u_pre_evict1_fail:
+    mov x0, #1
+    adr x1, msg_pre_evict1_fail
+    mov x2, #(msg_pre_evict1_fail_end - msg_pre_evict1_fail)
+    bl u_write
+    b u_fail
+u_first_touch_fail:
+    mov x0, #1
+    adr x1, msg_first_touch_fail
+    mov x2, #(msg_first_touch_fail_end - msg_first_touch_fail)
+    bl u_write
+    b u_fail
+u_pre_evict2_fail:
+    mov x0, #1
+    adr x1, msg_pre_evict2_fail
+    mov x2, #(msg_pre_evict2_fail_end - msg_pre_evict2_fail)
+    bl u_write
+    b u_fail
+u_evict_fail:
+    mov x0, #1
+    adr x1, msg_evict_fail
+    mov x2, #(msg_evict_fail_end - msg_evict_fail)
+    bl u_write
+    b u_fail
+u_swapin1_fail:
+    mov x0, #1
+    adr x1, msg_swapin1_fail
+    mov x2, #(msg_swapin1_fail_end - msg_swapin1_fail)
+    bl u_write
+    b u_fail
+u_swapin2_fail:
+    mov x0, #1
+    adr x1, msg_swapin2_fail
+    mov x2, #(msg_swapin2_fail_end - msg_swapin2_fail)
+    bl u_write
+    b u_fail
+
 u_fail:
     mov x0, #1
     adr x1, msg_fail
@@ -171,6 +264,33 @@ msg_yield_end:
 msg_sleep:
     .ascii "EL0-USER: sleep ok\r\n"
 msg_sleep_end:
+msg_mmap:
+    .ascii "EL0-USER: swap eviction+in ok\r\n"
+msg_mmap_end:
+msg_mmap_faulted:
+    .ascii "EL0-USER: mmap pages touched\r\n"
+msg_mmap_faulted_end:
+msg_mmap_fail:
+    .ascii "EL0-USER: mmap failed\r\n"
+msg_mmap_fail_end:
+msg_pre_evict1_fail:
+    .ascii "EL0-USER: resident page 1 mismatch\r\n"
+msg_pre_evict1_fail_end:
+msg_pre_evict2_fail:
+    .ascii "EL0-USER: resident page 2 mismatch\r\n"
+msg_pre_evict2_fail_end:
+msg_first_touch_fail:
+    .ascii "EL0-USER: first-touch data mismatch\r\n"
+msg_first_touch_fail_end:
+msg_evict_fail:
+    .ascii "EL0-USER: eviction failed\r\n"
+msg_evict_fail_end:
+msg_swapin1_fail:
+    .ascii "EL0-USER: first swap-in mismatch\r\n"
+msg_swapin1_fail_end:
+msg_swapin2_fail:
+    .ascii "EL0-USER: second page mismatch\r\n"
+msg_swapin2_fail_end:
 msg_fb:
     .ascii "EL0-USER: fb draw ok\r\n"
 msg_fb_end:

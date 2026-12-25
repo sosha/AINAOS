@@ -36,7 +36,7 @@
 .equ MM_MAX_ORDER,     13                // 2^(12+13) = 32 MiB
 .equ MM_PAGE_COUNT,    0x6000            // MM_SIZE / 4 KiB
 
-.equ PF_SIZE,          32
+.equ PF_SIZE,          40
 .equ PF_OFF_PA,        0
 .equ PF_OFF_REF,       8
 .equ PF_OFF_FLAGS,     9
@@ -44,6 +44,8 @@
 .equ PF_OFF_INODE,     16
 .equ PF_OFF_FILE_OFF,  20
 .equ PF_OFF_CLOCK_NXT, 24
+.equ PF_OFF_TASK,      28
+.equ PF_OFF_VA,        32
 
 .equ PF_PRESENT,       (1 << 0)
 .equ PF_ACCESSED,      (1 << 1)
@@ -76,7 +78,7 @@ mm_clock_count:
     .balign 8
 .global mm_page_frames
 mm_page_frames:
-    .zero MM_PAGE_COUNT * PF_SIZE      // 768 KiB, 8-byte aligned
+    .zero MM_PAGE_COUNT * PF_SIZE      // 960 KiB, 8-byte aligned
 
 .section .text
 .align 4
@@ -272,6 +274,8 @@ pf_init_loop:
     str xzr, [x9, #PF_OFF_REF]         // ref_count, flags, _pad0, swap_offset = 0
     str xzr, [x9, #PF_OFF_INODE]       // file_inode, file_offset = 0
     strh w13, [x9, #PF_OFF_CLOCK_NXT]
+    str wzr, [x9, #PF_OFF_TASK]
+    str xzr, [x9, #PF_OFF_VA]
     add x10, x10, #0x1000
     add x9, x9, #PF_SIZE
     add x11, x11, #1
@@ -392,6 +396,8 @@ ba_pf_loop:
     strb w17, [x15, #PF_OFF_FLAGS]
     str wzr, [x15, #PF_OFF_SWAP_OFF]
     str xzr, [x15, #PF_OFF_INODE]
+    str wzr, [x15, #PF_OFF_TASK]
+    str xzr, [x15, #PF_OFF_VA]
     add x15, x15, #PF_SIZE
     add x16, x16, #1
     b ba_pf_loop
@@ -487,6 +493,8 @@ bf_pf_clear_loop:
     madd x15, x14, x17, x15
     str xzr, [x15, #PF_OFF_REF]
     str xzr, [x15, #PF_OFF_INODE]
+    str wzr, [x15, #PF_OFF_TASK]
+    str xzr, [x15, #PF_OFF_VA]
     add x25, x25, #1
     b bf_pf_clear_loop
 bf_pf_clear_done:

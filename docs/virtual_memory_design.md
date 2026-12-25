@@ -10,6 +10,17 @@ This document describes the implementation of virtual memory with demand paging 
 - `mmap` syscall for mapping weight files
 - ASID-tagged TLB entries for efficient context switches
 
+## Verified lazy paging slice
+
+The active task tables use an L1 root cloned from the kernel map. `SYS_MMAP`
+currently reserves one anonymous VMA per task without allocating frames.
+The first EL0 access is handled by `page_in`: it allocates and zeroes a frame,
+splits the kernel-only L1 block for the high mmap range, installs an EL0
+read/write PTE, invalidates the VA, and retries the faulting instruction.
+`tests/unit/test_mmap_demand_paging.sh` exercises this path in QEMU with two
+separate pages and verifies each stored value after its retry. File-backed
+mapping, swap-in/out, and clock eviction still need independent verification.
+
 ## Current State Analysis
 
 ### MMU Configuration (hal/mmu_hal.S)
@@ -29,7 +40,7 @@ This document describes the implementation of virtual memory with demand paging 
 
 ## Design Decisions
 
-### 1. Page Table Structure: 3-Level Hierarchy
+### 1. Page Table Structure: Active L1-rooted 3-Level Hierarchy
 ```
 39-bit VA: | L0[8:0] | L1[8:0] | L2[8:0] | L3[8:0] | offset[11:0] |
             9 bits    9 bits    9 bits    9 bits    12 bits
