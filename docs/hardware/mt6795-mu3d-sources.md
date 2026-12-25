@@ -70,14 +70,15 @@ enumeration:
 - Capture live `EP0CSR`, `EPISR`, `EPIER`, USB2 common interrupt, `DEVICE_CONF`,
   and endpoint CSR values after reset on the BLU Pure XL.
 - Confirm the PHY U2-only/device-mode settings and that soft-connect produces
-  the expected host-visible full/high-speed attach. The current implementation
-  does not enable or use the GIC SPI 122 handler; service is polling from the
-  shell idle loop.
+  the expected host-visible full/high-speed attach. The implementation routes
+  GIC INTID 154 (DT SPI 122) to the MU3D IRQ top half. It drains endpoint and
+  USB2 child status; USB2 events are latched for the shell service while PIO
+  endpoint work stays outside IRQ context.
 - Verify address assignment, descriptor enumeration, `SET_LINE_CODING`,
   `SET_CONTROL_LINE_STATE`, bulk OUT input and bulk IN shell output with a host.
-- The interrupt IN endpoint is allocated, but CDC SerialState notifications
-  are not implemented. Current Windows behavior and the need for notifications
-  must be observed.
+- EP1 sends the 10-byte CDC SERIAL_STATE notification with DCD and DSR set
+  while configured and cleared on reset/disconnect. Confirm host handling and
+  notification timing on Windows and Linux.
 - Check whether the PureXL board requires any PHY trim/efuse application. The
   project PHY source inspected here does not read devinfo or write a VUSB trim;
   a generic MTK routine is insufficient evidence for applying one.

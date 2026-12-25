@@ -9,6 +9,10 @@
 .equ U3D_USB2,            0x11273400
 .equ U3D_EPISR,           0x80
 .equ U3D_EPIER,           0x84
+.equ U3D_LV1IER,          0x04
+.equ U3D_LV1IESR,         0x08
+.equ U3D_BMU_INTR,        0x01
+.equ U3D_MAC2_INTR,       0x10
 .equ U3D_EP0CSR,          0x100
 .equ U3D_RXCOUNT0,        0x108
 .equ U3D_TX1CSR0,         0x110
@@ -62,6 +66,9 @@
 .equ EP_FIFO_SIZE_64,     6
 .equ EP_TYPE_BULK,        0
 .equ EP_TYPE_INT,         1
+.equ CDC_NOTIFY_SERIAL,   0x20
+.equ CDC_SERIAL_READY,    0x03          // DCD + DSR while configured
+.equ MU3D_USB_INTID,      (32 + 122)    // MT6795 SSUSB SPI 122
 .equ USB2_SOFT_CONN_HS,   0x60
 .equ USB2_RESET_CONN_DIS, 0x34
 .equ U3D_POLL_LIMIT,      0x20000
@@ -81,6 +88,12 @@ mu3d_rx_packet:      .skip 64
 mu3d_fifo_cache_pos: .skip 8
 mu3d_fifo_cache_word: .skip 8
 mu3d_connected:     .skip 8
+mu3d_pending_common: .skip 8
+mu3d_serial_state:   .skip 8
+mu3d_serial_pending: .skip 8
+
+.global g_mu3d_usb_irq
+g_mu3d_usb_irq:      .skip 8
 
 .section .text
 .align 4
@@ -157,6 +170,15 @@ usb_mu3d_gadget_init:
     str xzr, [x9]
     adrp x9, mu3d_ep0_config
     add x9, x9, :lo12:mu3d_ep0_config
+    str xzr, [x9]
+    adrp x9, mu3d_pending_common
+    add x9, x9, :lo12:mu3d_pending_common
+    str xzr, [x9]
+    adrp x9, mu3d_serial_state
+    add x9, x9, :lo12:mu3d_serial_state
+    str xzr, [x9]
+    adrp x9, mu3d_serial_pending
+    add x9, x9, :lo12:mu3d_serial_pending
     str xzr, [x9]
     adrp x9, mu3d_ep0_addr_pending
     add x9, x9, :lo12:mu3d_ep0_addr_pending
@@ -240,6 +262,26 @@ usb_mu3d_gadget_init:
     mov x0, #U3D_COMMON_EN
     mov w1, #USB2_RESET_CONN_DIS
     bl usb_mu3d_common_wr
+    // Clear stale endpoint/common status, then enable the MU3D level-1
+    // endpoint (BMU) and USB2 common (MAC2) sources before routing SPI 122.
+    mov x0, #U3D_EPISR
+    mov x1, #-1
+    bl usb_mu3d_wr
+    mov x0, #U3D_COMMON_INTR
+    bl usb_mu3d_common_rd
+    mov x1, x0
+    mov x0, #U3D_COMMON_INTR
+    bl usb_mu3d_common_wr
+    mov x0, #U3D_LV1IESR
+    mov w1, #(U3D_BMU_INTR | U3D_MAC2_INTR)
+    bl usb_mu3d_wr
+    adrp x9, g_mu3d_usb_irq
+    add x9, x9, :lo12:g_mu3d_usb_irq
+    mov x10, #MU3D_USB_INTID
+    str x10, [x9]
+    mov x0, #MU3D_USB_INTID
+    mov x1, #0x40
+    bl gic_route
     dsb sy
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
@@ -405,6 +447,17 @@ mu3d_set_config:
     adrp x9, mu3d_ep0_config
     add x9, x9, :lo12:mu3d_ep0_config
     str x10, [x9]
+    adrp x9, mu3d_serial_state
+    add x9, x9, :lo12:mu3d_serial_state
+    cbz x10, 14f
+    mov x11, #CDC_SERIAL_READY
+    str x11, [x9]
+    b 15f
+14: str xzr, [x9]
+15: adrp x9, mu3d_serial_pending
+    add x9, x9, :lo12:mu3d_serial_pending
+    mov x11, #1
+    str x11, [x9]
     adrp x9, g_usb_ep0_config
     add x9, x9, :lo12:g_usb_ep0_config
     str x10, [x9]
@@ -621,9 +674,16 @@ usb_mu3d_cdc_service:
 0:
     bl usb_mu3d_ep0_service
     // Reset/disconnect returns endpoint toggles and config to zero.
+    // Atomically take IRQ-latched common events, then merge a fresh status
+    // read so polling remains a fallback if an interrupt was masked.
+1:  adrp x9, mu3d_pending_common
+    add x9, x9, :lo12:mu3d_pending_common
+    ldxr x19, [x9]
+    stxr w10, xzr, [x9]
+    cbnz w10, 1b
     mov x0, #U3D_COMMON_INTR
     bl usb_mu3d_common_rd
-    mov x19, x0
+    orr x19, x19, x0
     cbz x19, 1f
     mov x0, #U3D_COMMON_INTR
     mov x1, x19
@@ -646,6 +706,13 @@ usb_mu3d_cdc_service:
     adrp x9, mu3d_cdc_dtr
     add x9, x9, :lo12:mu3d_cdc_dtr
     str xzr, [x9]
+    adrp x9, mu3d_serial_state
+    add x9, x9, :lo12:mu3d_serial_state
+    str xzr, [x9]
+    adrp x9, mu3d_serial_pending
+    add x9, x9, :lo12:mu3d_serial_pending
+    mov x10, #1
+    str x10, [x9]
     adrp x9, g_usb_cdc_tx_head
     add x9, x9, :lo12:g_usb_cdc_tx_head
     ldr x10, [x9]
@@ -657,7 +724,58 @@ usb_mu3d_cdc_service:
     ldr x9, [x9]
     cbz x9, 9f
 
-    // RX EP2: read count and bytes, then W1C RXPKTRDY.
+    // CDC SERIAL_STATE notification on interrupt IN EP1 (10-byte class
+    // notification; DCD/DSR indicate a configured, ready device).
+    adrp x9, mu3d_serial_pending
+    add x9, x9, :lo12:mu3d_serial_pending
+    ldr x10, [x9]
+    cbz x10, 2f
+    mov x0, #U3D_TX1CSR0
+    bl usb_mu3d_rd
+    tst w0, #EP_TX_READY
+    b.ne 2f
+    mov x0, #0x10
+    mov w1, #0xA1
+    bl usb_mu3d_fifo_write
+    mov x0, #0x10
+    mov w1, #CDC_NOTIFY_SERIAL
+    bl usb_mu3d_fifo_write
+    mov x0, #0x10
+    mov w1, #0
+    bl usb_mu3d_fifo_write
+    mov x0, #0x10
+    mov w1, #0
+    bl usb_mu3d_fifo_write
+    mov x0, #0x10
+    mov w1, #0
+    bl usb_mu3d_fifo_write
+    mov x0, #0x10
+    mov w1, #0
+    bl usb_mu3d_fifo_write
+    mov x0, #0x10
+    mov w1, #2
+    bl usb_mu3d_fifo_write
+    mov x0, #0x10
+    mov w1, #0
+    bl usb_mu3d_fifo_write
+    adrp x9, mu3d_serial_state
+    add x9, x9, :lo12:mu3d_serial_state
+    ldr x10, [x9]
+    mov x0, #0x10
+    and w1, w10, #0xFF
+    bl usb_mu3d_fifo_write
+    mov x0, #0x10
+    lsr w1, w10, #8
+    bl usb_mu3d_fifo_write
+    dsb sy
+    mov x0, #U3D_TX1CSR0
+    mov w1, #EP_TX_READY
+    bl usb_mu3d_wr
+    adrp x9, mu3d_serial_pending
+    add x9, x9, :lo12:mu3d_serial_pending
+    str xzr, [x9]
+
+2:  // RX EP2: read count and bytes, then W1C RXPKTRDY.
     mov x0, #(U3D_RX1CSR0 + 0x10)
     bl usb_mu3d_rd
     tst w0, #EP_RX_READY
@@ -726,5 +844,47 @@ usb_mu3d_common_rd:
     movk x9, #0x1127, lsl #16
     ldr w0, [x9, x0]
     dsb sy
+    ret
+
+// MU3D IRQ top half. SPI 122 is level-sensitive: drain the enabled child
+// status registers here, latch their bits for the cooperative CDC service,
+// and let that service do endpoint/control work outside IRQ context.
+.global usb_mu3d_irq_handler
+.type usb_mu3d_irq_handler, %function
+usb_mu3d_irq_handler:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    movz x9, #0x1000
+    movk x9, #0x1127, lsl #16
+    ldr w19, [x9, #U3D_LV1IER]
+    ldr w20, [x9, #0x00]
+    and w20, w20, w19
+    tst w20, #U3D_BMU_INTR
+    b.eq 1f
+    ldr w10, [x9, #U3D_EPIER]
+    ldr w11, [x9, #U3D_EPISR]
+    and w13, w11, w10
+    cbz w13, 1f
+    str w13, [x9, #U3D_EPISR]
+    dsb sy
+1:  tst w20, #U3D_MAC2_INTR
+    b.eq 3f
+    movz x10, #0x3400
+    movk x10, #0x1127, lsl #16
+    ldr w11, [x10, #U3D_COMMON_INTR]
+    ldr w12, [x10, #U3D_COMMON_EN]
+    and w11, w11, w12
+    cbz w11, 3f
+    str w11, [x10, #U3D_COMMON_INTR]
+    dsb sy
+    adrp x10, mu3d_pending_common
+    add x10, x10, :lo12:mu3d_pending_common
+4:  ldxr x12, [x10]
+    orr x12, x12, x11
+    stxr w13, x12, [x10]
+    cbnz w13, 4b
+3:  ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
     ret
 

@@ -152,9 +152,21 @@ irq_not_sgi:
     cbz x9, irq_usb_done
     and w10, w19, #0x3ff
     cmp w10, w9
-    b.ne irq_usb_done
+    b.ne irq_usb_mu3d
     bl usb_irq_handler
 irq_usb_done:
+irq_usb_mu3d:
+    // MU3D SSUSB (SPI 122, #211/USB backend). Keep its top half separate:
+    // it drains and latches controller status without running CDC service in
+    // IRQ context.
+    adrp x9, g_mu3d_usb_irq
+    add x9, x9, :lo12:g_mu3d_usb_irq
+    ldr x9, [x9]
+    cbz x9, 1f
+    and w10, w19, #0x3ff
+    cmp w10, w9
+    b.ne 1f
+    bl usb_mu3d_irq_handler
 1:
 irq_eoi_common:
     mov x0, x19

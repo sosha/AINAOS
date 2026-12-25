@@ -55,9 +55,10 @@ reset. `hal/usb_mu3d_gadget.S` contains EP0 and CDC PIO handling. MT6795
    or a register dump before adding it.
 2. **MU3D protocol validation and edge cases.** The backend handles EP0
    descriptors, address/configuration, line coding and control-line state,
-   plus EP2 OUT and EP3 IN PIO. EP1 interrupt IN is allocated but CDC
-   SerialState notifications are not implemented. The current path polls
-   from the shell idle loop and does not route SPI 122 through GIC.
+   plus EP2 OUT and EP3 IN PIO. EP1 sends the CDC SERIAL_STATE notification
+   when configuration state changes. SPI 122 is routed through the GIC;
+   the IRQ top half drains MU3D child status and latches USB2 events for the
+   shell service, which continues endpoint work outside IRQ context.
 3. **Hardware acceptance:** capture live CSR values, enumerate CDC-ACM,
    validate shell traffic and line coding, then test bus reset, unplug,
    replug and recovery from TWRP.
