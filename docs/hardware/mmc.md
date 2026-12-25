@@ -1,6 +1,7 @@
 # MT6795 eMMC (MSDC0) driver — issue #29, multi-block #30, error recovery #103, register-map fix #108
 
-Status: implemented (single + multi-block PIO read/write, no DMA),
+Status: implemented (single + multi-block PIO read/write with a guarded
+descriptor-DMA path and PIO fallback),
 with classified errors and bounded retries (#103). **Hardware
 verification of the #108 register-map rewrite is pending** — the
 device still needs a reflash + two-boot expdb dump (see Testing).
@@ -19,7 +20,7 @@ cross-checked against upstream Linux `mtk-sd.c`).
 | 0x04 | MSDC_IOCON | IO configuration (DDLSEL bit3) |
 | 0x08 | MSDC_PS | Power/status: CDEN[0], DAT0 busy bit16, CMD busy bit24, CDSTS[1] |
 | 0x0C | MSDC_INT | Latched events, write-1-to-clear: ACMDRDY3, ACMDTMO4, ACMDCRCERR5, CMDRDY8, CMDTMO9, RSPCRCERR10, XFER_COMPL12, DATTMO14, DATCRCERR15 |
-| 0x10 | MSDC_INTEN | Interrupt enable (driver polls; kept 0) |
+| 0x10 | MSDC_INTEN | Interrupt enable (DMA data/error sources enabled per transfer) |
 | 0x14 | MSDC_FIFOCS | FIFO counts: RXCNT[7:0] bytes, TXCNT[23:16] bytes, CLR[31] (self-clearing) |
 | 0x18 | MSDC_TXDATA | TX data port (write) |
 | 0x1C | MSDC_RXDATA | RX data port (read) |
@@ -37,6 +38,7 @@ cross-checked against upstream Linux `mtk-sd.c`).
 | 0x90 | MSDC_DMA_SA | DMA start address |
 | 0x98 | MSDC_DMA_CTRL | DMA control |
 | 0x9C | MSDC_DMA_CFG | DMA config |
+| 0xA8 | MSDC_DMA_LEN | DMA transfer length |
 | 0xB0 | MSDC_PATCH_BIT0 | Patch bit 0 (driver sets bit30 DETWR_CRCTMO) |
 | 0xB4 | MSDC_PATCH_BIT1 | Patch bit 1 (`0xFFFF00C9` for eMMC) |
 | 0xEC | MSDC_PAD_TUNE | Pad tune (vendor probe writes 0) |
@@ -80,7 +82,8 @@ divisor mode), polls CKSTB bounded (failure tolerated per vendor —
 CMD0 classifies a dead clock), retries once with div+1 (vendor quirk),
 and finishes with `mmc_hw_reset()`. Identification runs at 400 kHz;
 after CMD9 the bus is raised to 25 MHz (legacy SDR maximum; the bus
-stays 1-bit throughout, `BUSWIDTH=0`, PIO only, no DMA).
+stays 1-bit throughout, `BUSWIDTH=0`. DMA is selected only for validated
+low-DRAM buffers; other buffers retain the PIO path).
 
 > **On-device bug found 2026-12-10 (#105/#137):** the divider clamp
 > used `csinc x22, xzr, x22, eq`, whose non-zero path takes Rn (xzr)
@@ -134,12 +137,26 @@ the map above and adds, reference-only unless noted:
    capacity = (C_SIZE+1) × 512 KiB); **CMD7** SELECT_CARD;
    raise bus clock to 25 MHz; **CMD16** SET_BLOCKLEN = 512
 
-## Data transfers (PIO)
+## Data transfers (PIO and descriptor DMA)
 
 - `SDC_BLK_NUM` is programmed **before** the data command
   (CMD17/18/24/25); the BLKSZ field in SDC_CMD carries 512 per command.
 - One PIO transfer covers the whole request (`count`×512 bytes), so
   `XFER_COMPL` applies per transfer as in the vendor PIO path.
+- The descriptor path uses the vendor MSDC GPD/BD format: one 28-byte
+  GPD followed by linked 16-byte BDs. Each BD covers at most 65,024
+  bytes (127 whole sectors), and the list is bounded to 1,024
+  descriptors. Descriptors are 64-byte aligned; data buffers must be
+  64-byte aligned, sector sized, and wholly inside the identity-mapped
+  low-DRAM window `0x40000000..0x5fffffff`. Unsupported or unsafe
+  buffers use PIO.
+- Before DMA, TX data and descriptors are cleaned to the point of
+  coherency; RX buffers are cleaned/invalidated before device access and
+  invalidated after completion. DMA mode disables PIO, enables data and
+  descriptor error interrupts, and starts after command response. The
+  IRQ handler records and clears observed W1C status; bounded polling is
+  retained as a lost-interrupt fallback. Errors stop the engine and
+  disable later DMA attempts, leaving PIO available.
 - Reads drain `MSDC_RXDATA` while `MSDC_FIFOCS.RXCNT` allows, watching
   `MSDC_INT` DATCRCERR/DATTMO; writes fill `MSDC_TXDATA` while the
   128-byte FIFO has room (`TXCNT` < 128). Both are bounded by
@@ -166,8 +183,8 @@ the map above and adds, reference-only unless noted:
 | Function | Signature | Description |
 |---|---|---|
 | `mmc_init()` | `x0 = 0 ok, <0 error` | Full initialization, stores CID/CSD/capacity/RCA and the bus width/clock |
-| `mmc_read_block(lba, buf, count)` | `x0 = blocks read, <0 error` | PIO read, CMD17 (count=1) / CMD18+CMD12 (multi), with retries; `-ERANGE` past capacity |
-| `mmc_write_block(lba, buf, count)` | `x0 = blocks written, <0 error` | PIO write, CMD24 / CMD25+CMD12, with retries; `-ERANGE` past capacity |
+| `mmc_read_block(lba, buf, count)` | `x0 = blocks read, <0 error` | Descriptor DMA for eligible buffers, otherwise PIO; CMD17 / CMD18+CMD12, with retries; `-ERANGE` past capacity |
+| `mmc_write_block(lba, buf, count)` | `x0 = blocks written, <0 error` | Descriptor DMA for eligible buffers, otherwise PIO; CMD24 / CMD25+CMD12, with retries; `-ERANGE` past capacity |
 | `mmc_print_info()` | — | Dumps CID, CSD, capacity, bus width/clock, last error and retry count via UART |
 
 `mmc_read_block_once` / `mmc_write_block_once` are the single-attempt
@@ -211,6 +228,8 @@ Every classified result is recorded in `g_mmc_last_error`
 - `mmc_wait_cmd_done(timeout_ms)`, `mmc_wait_data_done(timeout_ms)`,
   `mmc_wait_cmd_idle(timeout_ms)` — poll MSDC_INT / SDC_STS
 - `mmc_pio_read_block(buf, size)` / `mmc_pio_write_block(buf, size)` — FIFOCS-driven FIFO PIO
+- `mmc_dma_prepare(buf, bytes, read)`, `mmc_dma_finish()`,
+  `mmc_dma_cancel()` — bounded descriptor-DMA lifecycle
 - `mmc_hw_reset()`, `mmc_clock_set_div(hclk, target)`, `mmc_topckgen_hclk()`
 - `mmc_transfer_recover(count)`, `mmc_clear_status()`, `mmc_drain_rx()`
 - `mmc_error_is_transient(rc)`, `mmc_retry_delay_us(attempt)` (pure helpers)
