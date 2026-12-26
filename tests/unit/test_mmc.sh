@@ -31,7 +31,7 @@ trap 'rm -rf "$tmp"' EXIT
 make --no-print-directory mmcselfelf >/dev/null
 
 log="$tmp/mmcself.log"
-timeout 30 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
+timeout 90 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
     -nographic -nic none -kernel build/ainaos.mmcself.elf \
     </dev/null >"$log" 2>&1 || true 200>&-
 

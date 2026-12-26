@@ -168,6 +168,12 @@ irq_usb_mu3d:
     cmp w10, w9
     b.ne 1f
     bl usb_mu3d_irq_handler
+
+    // MSDC0 data/DMA completion (stock MT6795 DT SPI 79 -> INTID 111).
+    and w10, w19, #0x3ff
+    cmp w10, #111
+    b.ne 1f
+    bl mmc_irq_handler
 1:
 irq_eoi_common:
     mov x0, x19

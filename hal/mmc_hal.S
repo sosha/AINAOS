@@ -217,6 +217,23 @@
 // MSDC base address:
 .equ MSDC0_BASE, 0x11230000
 .equ MSDC_REG_SIZE, 0x10000
+.equ MSDC_DMA_SA, 0x90
+.equ MSDC_DMA_CTRL, 0x98
+.equ MSDC_DMA_CFG, 0x9C
+.equ MSDC_DMA_LEN, 0xA8
+.equ DMA_CTRL_START, (1 << 0)
+.equ DMA_CTRL_STOP, (1 << 1)
+.equ DMA_CTRL_MODE_DESC, (1 << 8)
+.equ DMA_CTRL_BURST_64B, (6 << 12)
+.equ DMA_CFG_DECSEN, (1 << 1)
+.equ DMA_INT_GPDCSERR, (1 << 18)
+.equ DMA_INT_DMAPRO, (1 << 19)
+.equ DMA_INT_MASK, (DMA_INT_GPDCSERR | DMA_INT_DMAPRO | INT_DAT_MASK)
+.equ DMA_MAX_BD, 1024
+.equ DMA_BD_BYTES, 16
+.equ DMA_BD_CHUNK, 65024             // 127 whole 512-byte blocks
+.equ DMA_PHYS_BASE, 0x40000000
+.equ DMA_PHYS_END, 0x60000000
 
 .section .bss
 .align 8
@@ -292,6 +309,37 @@ g_mmc_diag_sts:
 g_mmc_markers_on:
     .zero 8
 
+.balign 64
+.global g_mmc_dma_gpd
+g_mmc_dma_gpd:
+    .skip 56                         // active GPD + null terminator (28 B each)
+.balign 64
+.global g_mmc_dma_bd
+g_mmc_dma_bd:
+    .skip (DMA_MAX_BD * DMA_BD_BYTES)
+.balign 8
+.global g_mmc_dma_irq_status
+g_mmc_dma_irq_status:
+    .zero 8
+.global g_mmc_dma_active
+g_mmc_dma_active:
+    .zero 8
+.global g_mmc_dma_disabled
+g_mmc_dma_disabled:
+    .zero 8                         // set after hardware DMA error; PIO fallback
+.global g_mmc_dma_buffer
+g_mmc_dma_buffer:
+    .zero 8
+.global g_mmc_dma_bytes
+g_mmc_dma_bytes:
+    .zero 8
+.global g_mmc_dma_direction
+g_mmc_dma_direction:
+    .zero 8                         // 1=read (device -> memory), 0=write
+.global g_mmc_dma_prepare_count
+g_mmc_dma_prepare_count:
+    .zero 8
+
 .section .text
 .align 4
 
@@ -354,9 +402,11 @@ g_mmc_fake_ptr:
 .global g_mmc_fake_data_cmd
 g_mmc_fake_data_cmd:
     .zero 8
+.balign 64
 .global g_mmc_test_wbuf
 g_mmc_test_wbuf:
     .skip (1 << 20)
+.balign 64
 .global g_mmc_test_rbuf
 g_mmc_test_rbuf:
     .skip (1 << 20)
@@ -630,7 +680,14 @@ fake_wr_ok:
     add x2, x2, :lo12:g_mmc_fake_resp0
     mov x3, #0x900                 // READY_FOR_DATA | tran state 4, no errors
     str x3, [x2]
+    adrp x2, g_mmc_dma_active
+    add x2, x2, :lo12:g_mmc_dma_active
+    ldr x4, [x2]                   // DMA is active only for eligible buffers
+    cbnz x4, fake_wr_dma_cmd
     mov w3, #(INT_CMDRDY | INT_XFER_COMPL)
+    b fake_wr_set_sts
+fake_wr_dma_cmd:
+    mov w3, #INT_CMDRDY
 fake_wr_set_sts:
     adrp x2, g_mmc_fake_sts
     add x2, x2, :lo12:g_mmc_fake_sts
@@ -638,6 +695,90 @@ fake_wr_set_sts:
     str x3, [x2]
     ret
 .size mmc_reg_write, . - mmc_reg_write
+
+.global mmc_fake_dma_complete
+.type mmc_fake_dma_complete, @function
+mmc_fake_dma_complete:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    adrp x9, g_mmc_fake_mode
+    add x9, x9, :lo12:g_mmc_fake_mode
+    ldr x9, [x9]
+    cmp x9, #2                       // scripted timeout
+    b.eq 8f
+    adrp x9, g_mmc_fake_sts
+    add x9, x9, :lo12:g_mmc_fake_sts
+    ldr w10, [x9]
+    tst w10, #0xC000                // data CRC/timeout injected by command
+    b.ne 7f
+
+    adrp x9, g_mmc_dma_buffer
+    add x9, x9, :lo12:g_mmc_dma_buffer
+    ldr x19, [x9]
+    adrp x9, g_mmc_dma_bytes
+    add x9, x9, :lo12:g_mmc_dma_bytes
+    ldr x20, [x9]
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_crlf
+    bl uart_puts
+    adrp x9, g_mmc_fake_lba
+    add x9, x9, :lo12:g_mmc_fake_lba
+    ldr x21, [x9]
+    lsl x21, x21, #9
+    add x22, x21, x20
+    mov x23, #(1 << 20)
+    cmp x22, x23
+    b.hi 8f
+    adrp x22, g_mmc_fake_store
+    add x22, x22, :lo12:g_mmc_fake_store
+    add x22, x22, x21
+    adrp x9, g_mmc_dma_direction
+    add x9, x9, :lo12:g_mmc_dma_direction
+    ldr x24, [x9]
+    cbz x24, 2f
+    mov x25, #0
+1:  cmp x25, x20
+    b.hs 3f
+    add x28, x22, x25
+    add x9, x19, x25
+    ldp x26, x27, [x28]
+    stp x26, x27, [x9]
+    ldp x26, x27, [x28, #16]
+    stp x26, x27, [x9, #16]
+    add x25, x25, #32
+    b 1b
+2:  mov x25, #0
+4:  cmp x25, x20
+    b.hs 3f
+    add x28, x19, x25
+    add x9, x22, x25
+    ldp x26, x27, [x28]
+    stp x26, x27, [x9]
+    ldp x26, x27, [x28, #16]
+    stp x26, x27, [x9, #16]
+    add x25, x25, #32
+    b 4b
+3:  nop
+    adrp x9, g_mmc_fake_sts
+    add x9, x9, :lo12:g_mmc_fake_sts
+    ldr w10, [x9]
+    orr w10, w10, #INT_XFER_COMPL
+    str w10, [x9]
+7:  bl mmc_irq_handler
+8:  ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size mmc_fake_dma_complete, . - mmc_fake_dma_complete
 
 #else // !MMC_SELFTEST
 .global mmc_reg_read
@@ -991,6 +1132,395 @@ wdd_tout:
     ldp x29, x30, [sp], #16
     ret
 .size mmc_wait_data_done, . - mmc_wait_data_done
+
+// MSDC0 DMA IRQ (GIC SPI 79 -> INTID 111). The handler publishes the W1C
+// status here; the waiting transfer also polls MSDC_INT as a lost-IRQ fallback.
+.global mmc_irq_handler
+.type mmc_irq_handler, @function
+mmc_irq_handler:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    mov x0, #0x0C                    // MSDC_INT
+    bl mmc_reg_read
+    movz w9, #0xD000
+    movk w9, #0xC, lsl #16
+    and w10, w0, w9
+    cbz w10, 1f
+    adrp x9, g_mmc_dma_irq_status
+    add x9, x9, :lo12:g_mmc_dma_irq_status
+    stlr w10, [x9]
+    mov x0, #0x0C
+    mov w1, w10
+    bl mmc_reg_write                 // W1C only observed MSDC events
+1:  ldp x29, x30, [sp], #16
+    ret
+.size mmc_irq_handler, . - mmc_irq_handler
+
+// mmc_dma_prepare(buffer=x0,bytes=x1,read=x2) -> 1 ready, 0 use PIO.
+// Build one GPD and a linked list of 16-byte BDs, each <=65024 bytes. The
+// accepted buffer range is the identity-mapped low DRAM window used by EL1;
+// arbitrary EL0 VAs and non-contiguous mappings fall back to PIO.
+.global mmc_dma_prepare
+.type mmc_dma_prepare, @function
+mmc_dma_prepare:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    mov x19, x0                      // buffer
+    mov x20, x1                      // byte count
+    mov x21, x2                      // direction
+    cbz x20, mdp_no
+    tst x19, #3
+    b.ne mdp_no
+    // Read buffers must be cache-line isolated: invalidating an unaligned
+    // edge could discard unrelated dirty bytes sharing its line.
+    tst x19, #63
+    b.ne mdp_no
+    tst x20, #63
+    b.ne mdp_no
+    add x9, x19, x20
+    cmp x9, x19
+    b.lo mdp_no
+    movz x10, #0x4000, lsl #16      // 0x40000000
+    cmp x19, x10
+    b.lo mdp_no
+    movz x11, #0x6000, lsl #16      // 0x60000000
+    cmp x9, x11
+    b.hi mdp_no
+    adrp x9, g_mmc_dma_disabled
+    add x9, x9, :lo12:g_mmc_dma_disabled
+    ldr x9, [x9]
+    cbnz x9, mdp_no
+
+    // nbd = ceil(bytes / 65024), bounded by the 1024-entry BD array.
+    mov x10, #DMA_BD_CHUNK
+    sub x10, x10, #1
+    add x9, x20, x10
+    add x10, x10, #1
+    udiv x22, x9, x10
+    cmp x22, #DMA_MAX_BD
+    b.hi mdp_no
+    adrp x23, g_mmc_dma_gpd
+    add x23, x23, :lo12:g_mmc_dma_gpd
+    adrp x24, g_mmc_dma_bd
+    add x24, x24, :lo12:g_mmc_dma_bd
+
+    // One active GPD (HWO|BDP), followed by the vendor-required null GPD.
+    stp xzr, xzr, [x23]
+    stp xzr, xzr, [x23, #16]
+    str xzr, [x23, #24]
+    mov w9, #3
+    str w9, [x23]
+    add x9, x23, #28
+    str w9, [x23, #4]
+    str w24, [x23, #8]               // first BD PA
+
+    mov x25, #0                      // bytes consumed
+    mov x26, x20                     // bytes remaining
+    mov x27, #0                      // descriptor index
+mdp_bd_loop:
+    cmp x27, x22
+    b.hs mdp_bd_done
+    mov x9, #DMA_BD_CHUNK
+    cmp x26, x9
+    csel x28, x26, x9, ls            // this BD byte length
+    lsl x10, x27, #4
+    add x10, x24, x10                // BD address
+    mov w11, #0
+    sub x12, x22, #1
+    cmp x27, x12
+    b.ne 1f
+    mov w11, #1                      // EOL on final descriptor
+1:  str w11, [x10]
+    add x12, x10, #DMA_BD_BYTES
+    sub x13, x22, #1
+    cmp x27, x13
+    csel x12, x12, xzr, lo
+    str w12, [x10, #4]               // next BD, zero for EOL
+    add x12, x19, x25
+    str w12, [x10, #8]               // buffer PA (identity mapped)
+    str w28, [x10, #12]              // length in low 16 bits
+    add x25, x25, x28
+    sub x26, x26, x28
+    add x27, x27, #1
+    b mdp_bd_loop
+
+mdp_bd_done:
+    // Clean descriptors, and clean/invalidate data before device ownership.
+    mov x0, x23
+    mov x1, #56
+    bl mmc_dma_cache_clean
+    mov x0, x24
+    lsl x1, x22, #4
+    bl mmc_dma_cache_clean
+    mov x0, x19
+    mov x1, x20
+    cbz x21, mdp_clean_data
+    bl mmc_dma_cache_civac
+    b mdp_cache_done
+mdp_clean_data:
+    bl mmc_dma_cache_clean
+mdp_cache_done:
+    dsb sy
+
+    adrp x9, g_mmc_dma_buffer
+    add x9, x9, :lo12:g_mmc_dma_buffer
+    str x19, [x9]
+    adrp x9, g_mmc_dma_bytes
+    add x9, x9, :lo12:g_mmc_dma_bytes
+    str x20, [x9]
+    adrp x9, g_mmc_dma_direction
+    add x9, x9, :lo12:g_mmc_dma_direction
+    str x21, [x9]
+    adrp x9, g_mmc_dma_irq_status
+    add x9, x9, :lo12:g_mmc_dma_irq_status
+    stlr xzr, [x9]
+    adrp x9, g_mmc_dma_active
+    add x9, x9, :lo12:g_mmc_dma_active
+    mov x10, #1
+    stlr x10, [x9]
+    adrp x9, g_mmc_dma_prepare_count
+    add x9, x9, :lo12:g_mmc_dma_prepare_count
+    ldr x10, [x9]
+    add x10, x10, #1
+    str x10, [x9]
+
+    // Select descriptor DMA, disable PIO, and arm data/error interrupts.
+    mov x0, #0x00                    // MSDC_CFG
+    bl mmc_reg_read
+    bic w1, w0, #CFG_PIO
+    mov x0, #0x00
+    bl mmc_reg_write
+    mov x0, #MSDC_DMA_CFG
+    mov w1, #0                       // vendor checksum optional; use none
+    bl mmc_reg_write
+    adrp x9, g_mmc_dma_gpd
+    add x9, x9, :lo12:g_mmc_dma_gpd
+    mov x0, #MSDC_DMA_SA
+    mov w1, w9
+    bl mmc_reg_write
+    mov x0, #0x0C
+    movz w1, #0xD000
+    movk w1, #0xC, lsl #16
+    bl mmc_reg_write                 // clear stale DMA/data events
+    mov x0, #0x10                    // MSDC_INTEN
+    movz w1, #0xD000
+    movk w1, #0xC, lsl #16
+    bl mmc_reg_write
+#ifdef PLATFORM_MT6795
+    mov x0, #111                     // MSDC0 SPI 79 + GIC SPI base 32
+    mov x1, #0xA0
+    bl gic_route
+#endif
+    mov x0, #1
+    b mdp_done
+mdp_no:
+    mov x0, #0
+mdp_done:
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size mmc_dma_prepare, . - mmc_dma_prepare
+
+// Cache-line helpers (64-byte Cortex-A53 line). x0=buffer, x1=length.
+.type mmc_dma_cache_clean, @function
+mmc_dma_cache_clean:
+    bic x9, x0, #63
+    add x10, x0, x1
+    add x10, x10, #63
+    bic x10, x10, #63
+1:  cmp x9, x10
+    b.hs 2f
+    dc cvac, x9
+    add x9, x9, #64
+    b 1b
+2:  dsb sy
+    ret
+.size mmc_dma_cache_clean, . - mmc_dma_cache_clean
+
+.type mmc_dma_cache_civac, @function
+mmc_dma_cache_civac:
+    bic x9, x0, #63
+    add x10, x0, x1
+    add x10, x10, #63
+    bic x10, x10, #63
+1:  cmp x9, x10
+    b.hs 2f
+    dc civac, x9
+    add x9, x9, #64
+    b 1b
+2:  dsb sy
+    ret
+.size mmc_dma_cache_civac, . - mmc_dma_cache_civac
+
+// Finish a prepared transfer, returns full byte count or negative errno.
+.global mmc_dma_finish
+.type mmc_dma_finish, @function
+mmc_dma_finish:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    adrp x9, g_mmc_dma_active
+    add x9, x9, :lo12:g_mmc_dma_active
+    ldar x10, [x9]
+    cbz x10, mdf_no_active
+    mov x0, #MSDC_DMA_CTRL
+    movz w1, #(DMA_CTRL_MODE_DESC | DMA_CTRL_BURST_64B | DMA_CTRL_START)
+    bl mmc_reg_write
+#ifdef MMC_SELFTEST
+    bl mmc_fake_dma_complete
+#endif
+    mov x20, #DATA_TIMEOUT_MS
+mdf_wait:
+    adrp x9, g_mmc_dma_irq_status
+    add x9, x9, :lo12:g_mmc_dma_irq_status
+    ldar w21, [x9]
+    cbnz w21, mdf_event
+    mov x0, #0x0C
+    bl mmc_reg_read
+    movz w9, #0xD000
+    movk w9, #0xC, lsl #16
+    and w21, w0, w9
+    cbz w21, mdf_poll
+    mov x0, #0x0C
+    mov w1, w21
+    bl mmc_reg_write                 // bounded polling fallback if IRQ was lost
+    b mdf_event
+mdf_poll:
+    mov x0, #1000
+    bl udelay
+    subs x20, x20, #1
+    b.ne mdf_wait
+    mov x21, #INT_DATTMO
+mdf_event:
+    // Stop DMA, mask its sources and restore the safe PIO setting.
+    mov x0, #MSDC_DMA_CTRL
+    mov w1, #DMA_CTRL_STOP
+    bl mmc_reg_write
+    mov x0, #0x10
+    mov w1, #0
+    bl mmc_reg_write
+    mov x0, #0x00
+    bl mmc_reg_read
+    orr w1, w0, #CFG_PIO
+    mov x0, #0x00
+    bl mmc_reg_write
+    mov x0, #0x0C
+    movz w1, #0xD000
+    movk w1, #0xC, lsl #16
+    bl mmc_reg_write
+    adrp x9, g_mmc_dma_active
+    add x9, x9, :lo12:g_mmc_dma_active
+    stlr xzr, [x9]
+
+    // Device writes must be invalidated before CPU reads the result.
+    adrp x9, g_mmc_dma_direction
+    add x9, x9, :lo12:g_mmc_dma_direction
+    ldr x22, [x9]
+    cbz x22, mdf_check
+    adrp x9, g_mmc_dma_buffer
+    add x9, x9, :lo12:g_mmc_dma_buffer
+    ldr x0, [x9]
+    adrp x9, g_mmc_dma_bytes
+    add x9, x9, :lo12:g_mmc_dma_bytes
+    ldr x1, [x9]
+    bl mmc_dma_cache_invalidate
+mdf_check:
+    tbnz w21, #15, mdf_crc
+    tbnz w21, #14, mdf_timeout
+    tbnz w21, #18, mdf_error
+    tbnz w21, #19, mdf_error
+    tbnz w21, #12, mdf_success
+    // A DMA completion without XFER_COMPL is not a successful transfer.
+mdf_error:
+    adrp x9, g_mmc_dma_disabled
+    add x9, x9, :lo12:g_mmc_dma_disabled
+    mov x10, #1
+    str x10, [x9]
+    mov x0, #EIO
+    b mdf_done
+mdf_crc:
+    mov x0, #EILSEQ
+    b mdf_disable
+mdf_timeout:
+    mov x0, #ETIMEDOUT
+mdf_disable:
+    adrp x9, g_mmc_dma_disabled
+    add x9, x9, :lo12:g_mmc_dma_disabled
+    mov x10, #1
+    str x10, [x9]
+    b mdf_done
+mdf_success:
+    adrp x9, g_mmc_dma_bytes
+    add x9, x9, :lo12:g_mmc_dma_bytes
+    ldr x0, [x9]
+mdf_done:
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+mdf_no_active:
+    mov x0, #ETIMEDOUT
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size mmc_dma_finish, . - mmc_dma_finish
+
+.type mmc_dma_cache_invalidate, @function
+mmc_dma_cache_invalidate:
+    bic x9, x0, #63
+    add x10, x0, x1
+    add x10, x10, #63
+    bic x10, x10, #63
+1:  cmp x9, x10
+    b.hs 2f
+    dc ivac, x9
+    add x9, x9, #64
+    b 1b
+2:  dsb sy
+    ret
+.size mmc_dma_cache_invalidate, . - mmc_dma_cache_invalidate
+
+.global mmc_dma_cancel
+.type mmc_dma_cancel, @function
+mmc_dma_cancel:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    adrp x9, g_mmc_dma_active
+    add x9, x9, :lo12:g_mmc_dma_active
+    ldar x10, [x9]
+    cbz x10, 1f
+    mov x0, #MSDC_DMA_CTRL
+    mov w1, #DMA_CTRL_STOP
+    bl mmc_reg_write
+    mov x0, #0x10
+    mov w1, #0
+    bl mmc_reg_write
+    mov x0, #0x00
+    bl mmc_reg_read
+    orr w1, w0, #CFG_PIO
+    mov x0, #0x00
+    bl mmc_reg_write
+    stlr xzr, [x9]
+1:  ldp x29, x30, [sp], #16
+    ret
+.size mmc_dma_cancel, . - mmc_dma_cancel
 
 // ------------------------------------------------------------
 // mmc_clear_status() — clear latched MSDC_INT event bits (#103/#108).
@@ -1975,6 +2505,35 @@ mmc_read_block_once:
     b.hi read_fail_range
 read_range_ok:
 
+#ifdef MMC_SELFTEST
+    // Keep fault-injection cases on their established PIO path. Only the
+    // aligned global 1 MiB round-trip buffers exercise descriptor DMA.
+    adrp x9, g_mmc_test_wbuf
+    add x9, x9, :lo12:g_mmc_test_wbuf
+    cmp x20, x9
+    b.eq read_dma_prepare
+    adrp x9, g_mmc_test_rbuf
+    add x9, x9, :lo12:g_mmc_test_rbuf
+    cmp x20, x9
+    b.ne read_dma_skip
+read_dma_prepare:
+#endif
+    // Prepare descriptor DMA when the destination is low, contiguous DRAM.
+    adrp x9, g_mmc_block_size
+    add x9, x9, :lo12:g_mmc_block_size
+    ldr w1, [x9]
+    mul x1, x1, x21
+    mov x0, x20
+    mov x2, #1                       // read: device writes memory
+    bl mmc_dma_prepare
+    mov x23, x0                      // 1=DMA prepared, 0=PIO fallback
+#ifdef MMC_SELFTEST
+    b read_dma_ready
+read_dma_skip:
+    mov x23, #0
+read_dma_ready:
+#endif
+
     // #108: SDC_BLK_NUM is programmed BEFORE the data command
     // (vendor sets the block count ahead of CMD17/18/24/25; the
     // BLKSZ field in SDC_CMD alone does not count blocks).
@@ -2024,6 +2583,17 @@ read_single:
     cbnz w22, read_r1_perm_single
 
 read_pio:
+    cbz x23, read_pio_cpu
+    bl mmc_dma_finish
+    cmp x0, #0
+    b.gt read_ok
+    mov x24, x0
+    cmp x21, #1
+    b.eq read_fail_rc
+    b read_once_stop_fail
+read_pio_cpu:
+    // A failed DMA attempt may have left partial data; recovery resets the
+    // controller/card before the retry wrapper starts another attempt.
     // One PIO transfer for the whole request (count*512 bytes);
     // XFER_COMPL then covers the full multi-block transfer (#108).
     mov x0, x20                      // buffer
@@ -2062,6 +2632,13 @@ read_fail_rc:
     b read_done
 
 read_done:
+    mov x24, x0
+    adrp x9, g_mmc_dma_active
+    add x9, x9, :lo12:g_mmc_dma_active
+    ldar x10, [x9]
+    cbz x10, 1f
+    bl mmc_dma_cancel
+1:  mov x0, x24
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
@@ -2216,6 +2793,27 @@ mmc_write_block_once:
     b.hi write_fail_range
 write_range_ok:
 
+#ifdef MMC_SELFTEST
+    adrp x9, g_mmc_test_wbuf
+    add x9, x9, :lo12:g_mmc_test_wbuf
+    cmp x20, x9
+    b.ne write_dma_skip
+#endif
+    adrp x9, g_mmc_block_size
+    add x9, x9, :lo12:g_mmc_block_size
+    ldr w1, [x9]
+    mul x1, x1, x21
+    mov x0, x20
+    mov x2, #0                       // write: memory -> device
+    bl mmc_dma_prepare
+    mov x23, x0
+#ifdef MMC_SELFTEST
+    b write_dma_ready
+write_dma_skip:
+    mov x23, #0
+write_dma_ready:
+#endif
+
     // #108: SDC_BLK_NUM before the data command (see read path).
     mov x0, #0x50                    // SDC_BLK_NUM
     mov x1, x21
@@ -2261,6 +2859,15 @@ write_single:
     cbnz w22, write_r1_perm_single
 
 write_pio:
+    cbz x23, write_pio_cpu
+    bl mmc_dma_finish
+    cmp x0, #0
+    b.gt write_ok
+    mov x24, x0
+    cmp x21, #1
+    b.eq write_fail_rc
+    b write_once_stop_fail
+write_pio_cpu:
     // One PIO transfer for the whole request (count*512 bytes);
     // FIFO-space handling lives in mmc_pio_write_block (#108 —
     // the old stub poll of FIFOCS bit1 is gone).
@@ -2300,6 +2907,14 @@ write_fail_rc:
     b write_done
 
 write_done:
+    mov x24, x0
+    adrp x9, g_mmc_dma_active
+    add x9, x9, :lo12:g_mmc_dma_active
+    ldar x10, [x9]
+    cbz x10, 1f
+    bl mmc_dma_cancel
+1:
+    mov x0, x24
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
@@ -2688,6 +3303,7 @@ mmc_fault_selftest:
     mov x1, x20
     mov x2, #1
     bl mmc_read_block
+    mov x22, x0
     cmp x0, #1
     b.ne cs1_bad
     adrp x9, g_mmc_fake_cmd_count
@@ -2704,6 +3320,12 @@ mmc_fault_selftest:
     bl uart_puts
     b cs1_done
 cs1_bad:
+    mov x0, x22
+    bl uart_puthex
+    adrp x0, g_mmc_retry_count
+    add x0, x0, :lo12:g_mmc_retry_count
+    ldr x0, [x0]
+    bl uart_putdec
     adr x0, msg_cs1_bad
     bl uart_puts
     add x19, x19, #1
@@ -2932,6 +3554,9 @@ cs9_done:
     mov x0, #0
     mov x1, #0
     bl mmc_fake_reset
+    adrp x9, g_mmc_dma_disabled
+    add x9, x9, :lo12:g_mmc_dma_disabled
+    str xzr, [x9]
     // Pattern: byte i = i & 0xFF, so any dropped/swapped word shows.
     adrp x9, g_mmc_test_wbuf
     add x9, x9, :lo12:g_mmc_test_wbuf
@@ -2945,16 +3570,25 @@ cs9_done:
     adrp x1, g_mmc_test_wbuf
     add x1, x1, :lo12:g_mmc_test_wbuf
     mov x2, #2048                    // 1 MiB
+    adrp x9, g_mmc_dma_prepare_count
+    add x9, x9, :lo12:g_mmc_dma_prepare_count
+    ldr x23, [x9]
     bl mmc_write_block
     cmp x0, #2048
-    b.ne cs10_bad
+    b.ne cs10_write_bad
     mov x0, #0
     adrp x1, g_mmc_test_rbuf
     add x1, x1, :lo12:g_mmc_test_rbuf
     mov x2, #2048
     bl mmc_read_block
     cmp x0, #2048
-    b.ne cs10_bad
+    b.ne cs10_read_bad
+    adrp x9, g_mmc_dma_prepare_count
+    add x9, x9, :lo12:g_mmc_dma_prepare_count
+    ldr x9, [x9]
+    add x23, x23, #2
+    cmp x9, x23                      // both 1 MiB directions prepared DMA
+    b.lo cs10_dma_bad
     adrp x9, g_mmc_test_wbuf
     add x9, x9, :lo12:g_mmc_test_wbuf
     adrp x10, g_mmc_test_rbuf
@@ -2963,7 +3597,7 @@ cs9_done:
 2:  ldrb w12, [x9, x11]
     ldrb w13, [x10, x11]
     cmp w12, w13
-    b.ne cs10_bad
+    b.ne cs10_data_bad
     add x11, x11, #1
     mov x14, #(1 << 20)
     cmp x11, x14
@@ -2972,12 +3606,37 @@ cs9_done:
     add x9, x9, :lo12:g_mmc_fake_cmd_count
     ldr x9, [x9]
     cmp x9, #2                       // one CMD25 + one CMD18
-    b.ne cs10_bad
+    b.ne cs10_cmd_bad
     adr x0, msg_cs10_ok
     bl uart_puts
     b cs10_done
 cs10_bad:
     adr x0, msg_cs10_bad
+    bl uart_puts
+    add x19, x19, #1
+    b cs10_done
+cs10_write_bad:
+    adr x0, msg_cs10_write_bad
+    bl uart_puts
+    add x19, x19, #1
+    b cs10_done
+cs10_read_bad:
+    adr x0, msg_cs10_read_bad
+    bl uart_puts
+    add x19, x19, #1
+    b cs10_done
+cs10_dma_bad:
+    adr x0, msg_cs10_dma_bad
+    bl uart_puts
+    add x19, x19, #1
+    b cs10_done
+cs10_data_bad:
+    adr x0, msg_cs10_data_bad
+    bl uart_puts
+    add x19, x19, #1
+    b cs10_done
+cs10_cmd_bad:
+    adr x0, msg_cs10_cmd_bad
     bl uart_puts
     add x19, x19, #1
 cs10_done:
@@ -3019,6 +3678,11 @@ msg_cs9_ok:  .asciz "MMC-SELFTEST: case9 range-refused ok\r\n"
 msg_cs9_bad: .asciz "MMC-SELFTEST: case9 FAIL\r\n"
 msg_cs10_ok: .asciz "MMC-SELFTEST: case10 1MiB-round-trip ok\r\n"
 msg_cs10_bad: .asciz "MMC-SELFTEST: case10 FAIL\r\n"
+msg_cs10_write_bad: .asciz "MMC-SELFTEST: case10 write failed\r\n"
+msg_cs10_read_bad: .asciz "MMC-SELFTEST: case10 read failed\r\n"
+msg_cs10_dma_bad: .asciz "MMC-SELFTEST: case10 DMA not prepared\r\n"
+msg_cs10_data_bad: .asciz "MMC-SELFTEST: case10 data mismatch\r\n"
+msg_cs10_cmd_bad: .asciz "MMC-SELFTEST: case10 command count\r\n"
 msg_mmcst_pass: .asciz "MMC-SELFTEST: PASS\r\n"
 msg_mmcst_fail: .asciz "MMC-SELFTEST: FAIL\r\n"
 #endif // MMC_SELFTEST
