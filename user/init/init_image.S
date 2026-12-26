@@ -13,10 +13,14 @@
 .balign 8
 .global init_image_start
 init_image_start:
+#ifdef AFS_OVERLAY_SELFTEST
+    .incbin "build/init.ovl.aina"
+#else
 #ifdef INIT_LOOP_DEFAULT
     .incbin "build/initd.aina"
 #else
     .incbin "build/init.aina"
+#endif
 #endif
 .global init_image_end
 init_image_end:

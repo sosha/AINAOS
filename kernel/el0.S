@@ -34,8 +34,9 @@
 
 // ARMv8-A PTE / descriptor flags
 .equ PTE_VALID,     (1 << 0)
-.equ PTE_TABLE,     (1 << 1)
+.equ PTE_TABLE,     3               // table descriptors have bits[1:0] = 0b11
 .equ PTE_PAGE,      (1 << 1)
+.equ PTE_ATTR_NORMAL, (1 << 2)      // MAIR Attr1 = Normal WB
 .equ PTE_AF,        (1 << 10)
 .equ PTE_SH_INNER,  (3 << 8)
 .equ PTE_AP_EL0_RW, (1 << 6)
@@ -62,7 +63,7 @@
 // Per-page metadata constants (must match kernel/mm/buddy.S)
 .equ MM_BASE,          0x5A000000
 .equ MM_PAGE_COUNT,    0x6000
-.equ PF_SIZE,          32
+.equ PF_SIZE,          40
 .equ PF_OFF_PA,        0
 .equ PF_OFF_REF,       8
 .equ PF_OFF_FLAGS,     9
@@ -70,6 +71,11 @@
 .equ PF_OFF_INODE,     16
 .equ PF_OFF_FILE_OFF,  20
 .equ PF_OFF_CLOCK_NXT, 24
+.equ PF_OFF_TASK,      28
+.equ PF_OFF_VA,        32
+.equ PF_EVICTING,      (1 << 5)
+.equ SWAP_PTE_TAG,     2
+.equ SWAP_MAX_SLOTS,   4096
 
 .equ PF_PRESENT,       (1 << 0)
 .equ PF_ACCESSED,      (1 << 1)
@@ -77,6 +83,19 @@
 .equ PF_SWAPPED,       (1 << 3)
 .equ PF_FILE_BACKED,   (1 << 4)
 .equ PF_CLOCK_NONE,    0xFFFF
+.equ VMA_TASKS,        8
+
+.section .bss
+.balign 8
+.global g_user_vma_base
+g_user_vma_base:
+    .zero VMA_TASKS * 8
+.global g_user_vma_length
+g_user_vma_length:
+    .zero VMA_TASKS * 8
+.balign 8
+g_swap_slot_bitmap:
+    .zero SWAP_MAX_SLOTS / 8
 
 .section .text
 .align 4
@@ -92,32 +111,36 @@
 el0_page_table_walk:
     and x9, x0, #PT_ADDR_MASK
     cbz x9, ptw_missing
-
-    // L0
-    lsr x10, x1, #PT_L0_SHIFT
-    and x10, x10, #PT_INDEX_MASK
-    add x11, x9, x10, lsl #3
-    ldr x12, [x11]
-    tst x12, #PTE_VALID
-    b.eq ptw_missing_l0
-    and x9, x12, #PT_ADDR_MASK
-
-    // L1
+    // Active task TTBR0 points at a cloned L1 root.
     lsr x10, x1, #PT_L1_SHIFT
     and x10, x10, #PT_INDEX_MASK
     add x11, x9, x10, lsl #3
     ldr x12, [x11]
-    tst x12, #PTE_VALID
-    b.eq ptw_missing_l1
+    cbz x12, ptw_missing_l1
+    and x13, x12, #3
+    cmp x13, #PTE_TABLE
+    b.eq ptw_l1_table
+    mov x0, #0                       // L1 block, no L3 PTE pointer
+    mov x1, x12
+    mov x2, #1
+    ret
+ptw_l1_table:
     and x9, x12, #PT_ADDR_MASK
 
-    // L2
+    // L2: return a block descriptor directly when this is a mapped 2 MiB page.
     lsr x10, x1, #PT_L2_SHIFT
     and x10, x10, #PT_INDEX_MASK
     add x11, x9, x10, lsl #3
     ldr x12, [x11]
-    tst x12, #PTE_VALID
-    b.eq ptw_missing_l2
+    cbz x12, ptw_missing_l2
+    and x13, x12, #3
+    cmp x13, #PTE_TABLE
+    b.eq ptw_l2_table
+    mov x0, #0
+    mov x1, x12
+    mov x2, #2
+    ret
+ptw_l2_table:
     and x9, x12, #PT_ADDR_MASK
 
     // L3
@@ -128,11 +151,6 @@ el0_page_table_walk:
     mov x2, #3
     ret
 
-ptw_missing_l0:
-    mov x0, #0
-    mov x1, #0
-    mov x2, #0
-    ret
 ptw_missing_l1:
     mov x0, #0
     mov x1, #0
@@ -167,8 +185,9 @@ page_out:
     stp x21, x22, [sp, #-16]!
     stp x23, x24, [sp, #-16]!
     stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
 
-    mov x19, x0                        // optional hint/start index
+    mov x19, x0                        // optional frame index hint
 
     bl mm_lock_acquire
 
@@ -201,53 +220,63 @@ po_scan_loop:
     b.eq po_advance_fallback
 
     ldrb w12, [x26, #PF_OFF_FLAGS]
+    tst w12, #PF_EVICTING
+    b.ne po_advance
     tst w12, #PF_ACCESSED
-    b.eq po_victim_found
+    b.eq po_candidate
 
     // Second-chance: clear PF_ACCESSED and advance clock hand.
     bic w12, w12, #PF_ACCESSED
     strb w12, [x26, #PF_OFF_FLAGS]
+po_advance:
     str w11, [x20]
     mov w22, w11
     subs x25, x25, #1
     b.ne po_scan_loop
 
-po_victim_found:
-    str w11, [x20]
-    mov w0, w22
-    bl mm_clock_remove
-
-    adrp x24, mm_page_frames
-    add x24, x24, :lo12:mm_page_frames
-    mov x10, #PF_SIZE
-    madd x26, x22, x10, x24
-    ldr x19, [x26, #PF_OFF_PA]         // victim PA
-    ldrb w12, [x26, #PF_OFF_FLAGS]
-
-    tst w12, #PF_DIRTY
-    b.eq po_clear_meta
-
+po_candidate:
+    mov w22, w11                         // frame index selected by the clock scan
+    ldr w27, [x26, #PF_OFF_TASK]
+    cbz w27, po_advance
+    ldr x28, [x26, #PF_OFF_VA]
+    cbz x28, po_advance
     adrp x9, g_swap_ready
     add x9, x9, :lo12:g_swap_ready
     ldr x9, [x9]
-    cbz x9, po_clear_meta
-
-    ldr w21, [x26, #PF_OFF_SWAP_OFF]
-    cbnz w21, po_have_slot
-    mov w21, w22
-    str w21, [x26, #PF_OFF_SWAP_OFF]
-po_have_slot:
+    cbz x9, po_advance
+    bl mm_swap_slot_alloc               // caller holds mm_lock
+    cmn x0, #1
+    b.eq po_advance
+    mov x25, x0                         // swap slot
+    mov x21, x25
+    ldr x19, [x26, #PF_OFF_PA]          // victim PA
+    ldrb w12, [x26, #PF_OFF_FLAGS]
+    orr w12, w12, #PF_EVICTING
+    strb w12, [x26, #PF_OFF_FLAGS]
+    str w11, [x20]                      // advance hand while I/O runs
     bl mm_lock_release
 
-    adrp x9, g_swap_inode
-    add x9, x9, :lo12:g_swap_inode
-    ldr x0, [x9]
-    lsl x1, x21, #12
-    mov x2, x19
-    mov x3, #0x1000
-    bl afs_write_file
-    cmp x0, #0x1000
-    b.ne po_write_failed
+    mov x0, x25
+    mov x1, x19
+    bl mm_swap_write_page
+    cbnz x0, po_io_failed
+
+    // Replace the live PTE with an invalid software swap marker.
+    mov x0, x27
+    mov x1, x28
+    mov x2, #0
+    bl page_table_walk
+    cbz x0, po_io_failed
+    lsl x9, x21, #12
+    orr x9, x9, #SWAP_PTE_TAG
+    str x9, [x0]
+    dsb ishst
+    lsl x9, x27, #48
+    lsr x10, x28, #12              // TLBI VA operand carries VA[55:12]
+    orr x9, x9, x10
+    tlbi vaae1is, x9
+    dsb ish
+    isb
 
     bl mm_lock_acquire
     adrp x24, mm_page_frames
@@ -255,22 +284,30 @@ po_have_slot:
     mov x10, #PF_SIZE
     madd x26, x22, x10, x24
     ldrb w12, [x26, #PF_OFF_FLAGS]
-    bic w12, w12, #PF_DIRTY
+    mov w13, #(PF_DIRTY | PF_ACCESSED | PF_EVICTING | PF_PRESENT)
+    bic w12, w12, w13
     orr w12, w12, #PF_SWAPPED
-    bic w12, w12, #PF_PRESENT
     strb w12, [x26, #PF_OFF_FLAGS]
-    b po_free_victim
-
-po_clear_meta:
-    bic w12, w12, #PF_PRESENT
-    strb w12, [x26, #PF_OFF_FLAGS]
-
-po_free_victim:
+    str w21, [x26, #PF_OFF_SWAP_OFF]
     bl mm_lock_release
     mov x0, x19
     bl buddy_free
     mov x0, x19
     b po_done
+
+po_io_failed:
+    bl mm_lock_acquire
+    adrp x24, mm_page_frames
+    add x24, x24, :lo12:mm_page_frames
+    mov x10, #PF_SIZE
+    madd x26, x22, x10, x24
+    ldrb w12, [x26, #PF_OFF_FLAGS]
+    bic w12, w12, #PF_EVICTING
+    strb w12, [x26, #PF_OFF_FLAGS]
+    mov x0, x21
+    bl mm_swap_slot_free
+    bl mm_lock_release
+    b po_return_fail
 
 po_advance_fallback:
     str w22, [x20]
@@ -278,9 +315,10 @@ po_advance_fallback:
     b.ne po_scan_loop
 po_unlock_fail:
     bl mm_lock_release
-po_write_failed:
+po_return_fail:
     mov x0, #0
 po_done:
+    ldp x27, x28, [sp], #16
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
@@ -288,6 +326,57 @@ po_done:
     ldp x29, x30, [sp], #16
     ret
 .size page_out, . - page_out
+
+// Slot bitmap helpers. Callers serialize them with mm_lock.
+.global mm_swap_slot_alloc
+.type mm_swap_slot_alloc, @function
+mm_swap_slot_alloc:
+    adrp x9, g_swap_slot_bitmap
+    add x9, x9, :lo12:g_swap_slot_bitmap
+    mov x10, #0
+1:
+    cmp x10, #SWAP_MAX_SLOTS
+    b.hs 3f
+    lsr x11, x10, #3
+    add x12, x9, x11
+    ldrb w13, [x12]
+    and x14, x10, #7
+    mov x15, #1
+    lsl x15, x15, x14
+    tst w13, w15
+    b.eq 2f
+    add x10, x10, #1
+    b 1b
+2:
+    orr w13, w13, w15
+    strb w13, [x12]
+    mov x0, x10
+    ret
+3:
+    mov x0, #-1
+    ret
+.size mm_swap_slot_alloc, . - mm_swap_slot_alloc
+
+.global mm_swap_slot_free
+.type mm_swap_slot_free, @function
+mm_swap_slot_free:
+    cmp x0, #SWAP_MAX_SLOTS
+    b.hs 2f
+    stp x0, x30, [sp, #-16]!
+    bl mm_swap_forget_slot
+    ldp x0, x30, [sp], #16
+    adrp x9, g_swap_slot_bitmap
+    add x9, x9, :lo12:g_swap_slot_bitmap
+    lsr x10, x0, #3
+    add x9, x9, x10
+    ldrb w11, [x9]
+    and x10, x0, #7
+    mov x12, #1
+    lsl x12, x12, x10
+    bic w11, w11, w12
+    strb w11, [x9]
+2:  ret
+.size mm_swap_slot_free, . - mm_swap_slot_free
 
 // ------------------------------------------------------------
 // page_in(fault_va=x0, esr=x1) -> x0 (0 = handled, <0 = fault/kill)
@@ -301,9 +390,32 @@ page_in:
     stp x21, x22, [sp, #-16]!
     stp x23, x24, [sp, #-16]!
     stp x25, x26, [sp, #-16]!
-
+    stp x27, x28, [sp, #-16]!
     mov x19, x0                        // fault_va
     mov x20, x1                        // esr
+
+    // Only resolve faults inside a registered anonymous mmap region.
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x11, [x9, x10, lsl #3]
+    cbz x11, pi_fail
+    cmp x11, #VMA_TASKS
+    b.hs pi_fail
+    adrp x9, g_user_vma_base
+    add x9, x9, :lo12:g_user_vma_base
+    ldr x12, [x9, x11, lsl #3]
+    cbz x12, pi_fail
+    cmp x19, x12
+    b.lo pi_fail
+    adrp x9, g_user_vma_length
+    add x9, x9, :lo12:g_user_vma_length
+    ldr x13, [x9, x11, lsl #3]
+    add x14, x12, x13
+    cmp x19, x14
+    b.hs pi_fail
+    mov x26, x11                       // current task id
 
     lsr x9, x20, #26
     and x9, x9, #0x3F
@@ -315,10 +427,16 @@ page_in:
 pi_check_va:
     and x9, x20, #ESR_FSC_MASK
     cmp x9, #ESR_FSC_TRANS_L0
-    b.lo pi_fail
+    b.lo pi_check_perm
     cmp x9, #ESR_FSC_TRANS_L3
+    b.ls pi_fsc_ok
+pi_check_perm:
+    cmp x9, #0x0D                  // permission fault, any translation level
+    b.lo pi_fail
+    cmp x9, #0x10
     b.hi pi_fail
 
+pi_fsc_ok:
     movz x10, #0x0040, lsl #32
     cmp x19, x10
     b.lo pi_fail
@@ -334,10 +452,15 @@ pi_check_va:
     bl el0_page_table_walk
     mov x23, x0                        // pte_ptr
     mov x24, x1                        // pte_val
+    mov x27, #-1                       // no swap slot by default
 
     cbz x23, pi_alloc_page
     tst x24, #PTE_VALID
     b.ne pi_fail
+    and x9, x24, #3
+    cmp x9, #SWAP_PTE_TAG
+    b.ne pi_alloc_page
+    lsr x27, x24, #12                  // software swap-slot marker
 
 pi_alloc_page:
     mov x0, #0x1000
@@ -353,23 +476,17 @@ pi_alloc_page:
 
 pi_have_page:
     mov x25, x0                        // new_pa
-
-    adrp x9, g_swap_ready
-    add x9, x9, :lo12:g_swap_ready
-    ldr x9, [x9]
-    cbz x9, pi_zero_page
-
-    adrp x9, g_swap_inode
-    add x9, x9, :lo12:g_swap_inode
-    ldr x0, [x9]
-    lsr x1, x21, #12
-    and x1, x1, #0xFFF
-    lsl x1, x1, #12
-    mov x2, x25
-    mov x3, #0x1000
-    bl afs_read_file
-    cmp x0, #0x1000
-    b.eq pi_map_page
+    cmn x27, #1
+    b.eq pi_zero_page
+    mov x0, x27
+    mov x1, x25
+    bl mm_swap_read_page
+    cbnz x0, pi_free_fail
+    bl mm_lock_acquire
+    mov x0, x27
+    bl mm_swap_slot_free
+    bl mm_lock_release
+    b pi_map_page
 
 pi_zero_page:
     mov x0, x25
@@ -381,38 +498,30 @@ pi_zero_page:
 
 pi_map_page:
     cbz x23, pi_use_mapper
-
     mov x10, #PTE_VALID
     orr x10, x10, #PTE_PAGE
+    orr x10, x10, #PTE_ATTR_NORMAL
     orr x10, x10, #PTE_AF
     orr x10, x10, #PTE_SH_INNER
     orr x10, x10, #PTE_AP_EL0_RW
     orr x10, x10, #PTE_NG
-    // PTE_ATTR_WB = (0 << 2) == 0: AttrIndx=0 selects MAIR attr 0 (Normal WB).
-    // ORR-immediate cannot encode #0 (and ORing 0 is a no-op), so skip it.
     lsr x9, x20, #26
     and x9, x9, #0x3F
     cmp x9, #ESR_EC_IABORT_EL0
     b.eq pi_store_pte
-    orr x10, x10, #PTE_UXN      // Data abort: mark UXN (EL0 execute-never)
+    orr x10, x10, #PTE_UXN
 pi_store_pte:
     orr x10, x25, x10
     str x10, [x23]
     dsb ishst
     b pi_tlbi
-
 pi_use_mapper:
-    adrp x9, g_current_task
-    add x9, x9, :lo12:g_current_task
-    mrs x10, mpidr_el1
-    and x10, x10, #0xFF
-    ldr x0, [x9, x10, lsl #3]
+    mov x0, x26
     mov x1, x21
     mov x2, x25
-    mov x3, #(PTE_VALID | PTE_PAGE | PTE_AF | PTE_SH_INNER | PTE_AP_EL0_RW | PTE_NG)
+    mov x3, #1                         // user RW, non-executable
     bl user_map_page
     cbnz x0, pi_free_fail
-
 pi_tlbi:
     lsr x9, x21, #12
     lsr x10, x22, #ASID_SHIFT
@@ -421,15 +530,28 @@ pi_tlbi:
     tlbi vaae1is, x9
     dsb ish
     isb
+    // Associate the resident frame with its owning mapping for safe eviction.
+    movz x11, #0x5A00, lsl #16
+    sub x9, x25, x11
+    lsr x9, x9, #12
+    adrp x10, mm_page_frames
+    add x10, x10, :lo12:mm_page_frames
+    mov x11, #PF_SIZE
+    madd x10, x9, x11, x10
+    str w26, [x10, #PF_OFF_TASK]
+    str x21, [x10, #PF_OFF_VA]
+    ldrb w12, [x10, #PF_OFF_FLAGS]
+    orr w12, w12, #(PF_PRESENT | PF_ACCESSED)
+    strb w12, [x10, #PF_OFF_FLAGS]
     mov x0, #0
     b pi_done
-
 pi_free_fail:
     mov x0, x25
     bl buddy_free
 pi_fail:
     mov x0, #-1
 pi_done:
+    ldp x27, x28, [sp], #16
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
@@ -511,6 +633,7 @@ el0_svc:
     msr spsr_el1, x9
     ldr x9, [sp, #F_SP0]
     msr sp_el0, x9
+    ldr x9, [sp, #72]                // user x9, after using x9 for system registers
     add sp, sp, #F_SIZE
     eret
 
@@ -540,9 +663,15 @@ ef_check_va_range:
 
     and x11, x19, #ESR_FSC_MASK
     cmp x11, #ESR_FSC_TRANS_L0
-    b.lo ef_kill_task
+    b.lo ef_check_perm
     cmp x11, #ESR_FSC_TRANS_L3
+    b.ls ef_walk
+ef_check_perm:
+    cmp x11, #0x0D                  // only page_in can claim a registered VMA
+    b.lo ef_kill_task
+    cmp x11, #0x10
     b.hi ef_kill_task
+ef_walk:
 
     mrs x0, ttbr0_el1
     and x1, x20, #PT_ADDR_MASK
@@ -636,6 +765,7 @@ el0_fault_retry:
     msr spsr_el1, x9
     ldr x9, [sp, #F_SP0]
     msr sp_el0, x9
+    ldr x9, [sp, #72]                // user x9, after using x9 for system registers
     add sp, sp, #F_SIZE
     eret
 
@@ -665,6 +795,9 @@ el0_selftest_setup:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
+
+    mov x0, #0
+    bl el0test_swap_init             // fake swap backing for the EL0 test image
 
     movz x0, #0x40, lsl #32
     adrp x1, task_stacks
@@ -751,3 +884,76 @@ afs_write_file:
     mov x0, #-19                   // -ENODEV
     ret
 .size afs_write_file, . - afs_write_file
+
+#ifdef EL0_SELFTEST
+.type el0test_swap_init, @function
+.global el0test_swap_init
+el0test_swap_init:
+    adrp x9, g_swap_ready
+    add x9, x9, :lo12:g_swap_ready
+    mov x10, #1
+    str x10, [x9]
+    mov x0, #0
+    ret
+.size el0test_swap_init, . - el0test_swap_init
+
+.type el0test_swap_read_page, @function
+.global el0test_swap_read_page
+el0test_swap_read_page:
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    cmp x0, #0
+    b.ne 4f
+    mov x19, x1
+    adrp x20, g_el0_swap_test_page
+    add x20, x20, :lo12:g_el0_swap_test_page
+    mov x21, #0
+2:  cmp x21, #0x1000
+    b.hs 3f
+    add x22, x20, x21
+    ldp x9, x10, [x22]
+    add x22, x19, x21
+    stp x9, x10, [x22]
+    add x21, x21, #16
+    b 2b
+3:  mov x0, #0
+    b 5f
+4:  mov x0, #-2
+5:  ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret
+.size el0test_swap_read_page, . - el0test_swap_read_page
+
+.type el0test_swap_write_page, @function
+.global el0test_swap_write_page
+el0test_swap_write_page:
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    cmp x0, #0
+    b.ne 4f
+    mov x19, x1
+    adrp x20, g_el0_swap_test_page
+    add x20, x20, :lo12:g_el0_swap_test_page
+    mov x21, #0
+2:  cmp x21, #0x1000
+    b.hs 3f
+    add x22, x19, x21
+    ldp x9, x10, [x22]
+    add x22, x20, x21
+    stp x9, x10, [x22]
+    add x21, x21, #16
+    b 2b
+3:  mov x0, #0
+    b 5f
+4:  mov x0, #-2
+5:  ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret
+.size el0test_swap_write_page, . - el0test_swap_write_page
+
+.section .bss
+.balign 4096
+g_el0_swap_test_page:
+    .zero 4096
+.section .text
+#endif

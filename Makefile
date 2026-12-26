@@ -125,6 +125,11 @@ INIT_SYMTAB   := $(BUILD)/symtab.$(PLATFORM).init.S
 INIFS_ELF     := $(BUILD)/ainaos.qemu.initfs.elf
 INIFS_NOSYM   := $(BUILD)/ainaos.qemu.initfs.nosym.elf
 INIFS_SYMTAB  := $(BUILD)/symtab.qemu.initfs.S
+OVLFS_NOSYM   := $(BUILD)/ainaos.qemu.initfs.ovl.nosym.elf
+OVLFS_SYMTAB  := $(BUILD)/symtab.qemu.initfs.ovl.S
+OVLFS_ELF     := $(BUILD)/ainaos.qemu.initfs.ovl.elf
+OVL_INITAPP_ELF := $(BUILD)/init.ovl.elf
+OVL_INIT_AINA := $(BUILD)/init.ovl.aina
 # expdb boot-log acceptance (#108): default QEMU payload (ainafs.S
 # excluded, loop-default init blob so the {sh} fallback spawns) built
 # with -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -DEXPDB_BOOT_SELFTEST. The
@@ -809,6 +814,27 @@ $(INIFS_ELF): $(AFS_SRCS) $(LDS) $(INIFS_SYMTAB) $(INIT_AINA)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DFSRAM_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS) $(INIFS_SYMTAB)
 
 initfself: $(INIFS_ELF)
+
+# Overlay syscall runtime scenario (#184): same AINA-FS RAM harness with a
+# host-populated lower tree and PID 1 mounting inode 4 as the upper root.
+$(OVL_INITAPP_ELF): user/init/init.S user/init/init_blob.S user/init/sh_blob.S user/flat.ld $(SVC_AINA) $(SH_AINA)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DINIT_USER_BUILD -DAFS_OVERLAY_SELFTEST -T user/flat.ld -o $@ user/init/init.S user/init/init_blob.S user/init/sh_blob.S
+
+$(OVL_INIT_AINA): $(OVL_INITAPP_ELF) $(MKAINABIN)
+	$(PYTHON) $(MKAINABIN) --elf $(OVL_INITAPP_ELF) --out $@
+
+$(OVLFS_NOSYM): $(AFS_SRCS) $(LDS) $(OVL_INIT_AINA)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DFSRAM_SELFTEST -DAFS_OVERLAY_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS)
+
+$(OVLFS_SYMTAB): $(OVLFS_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(OVLFS_NOSYM) --out $@
+
+$(OVLFS_ELF): $(AFS_SRCS) $(LDS) $(OVLFS_SYMTAB) $(OVL_INIT_AINA)
+	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DFSRAM_SELFTEST -DAFS_OVERLAY_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS) $(OVLFS_SYMTAB)
+
+initovlfself: $(OVLFS_ELF)
 
 # expdb boot-log acceptance (#108): default payload + loop-default
 # init blob with -DEXPDB_BOOT_SELFTEST (stub base set pre-expdb_init,

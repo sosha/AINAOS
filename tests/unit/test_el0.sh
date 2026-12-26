@@ -36,7 +36,7 @@ log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
 set +e
-timeout 6 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M -nographic \
+timeout 12 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M -nographic \
     -nic none -kernel build/ainaos.qemu.el0.elf </dev/null >"$log" 2>&1 200>&-
 set -e
 
@@ -56,6 +56,7 @@ expect "EL0-USER: hello from EL0" "write() from EL0 reached the UART"
 expect "EL0-USER: EFAULT ok" "kernel pointer and out-of-window pointer returned EFAULT"
 expect "EL0-USER: yield ok" "yield() returned to the task"
 expect "EL0-USER: sleep ok" "sleep() woke the task through the timer"
+expect "EL0-USER: swap eviction+in ok" "two-page mmap plus swap-out/swap-in retained both values"
 expect "EL0-USER: fb draw ok" "EL0 drew + read back a framebuffer rect (fb_info/fb_flush #56)"
 expect "EL0-USER: probing kernel VA 0x40080000" "user program reached the isolation probe"
 

@@ -6,6 +6,19 @@
 **Target Device:** Production device  
 **Status:** Open  
 
+## Implementation progress (2026-12-25)
+
+- Added AINA-FS overlay root mounting, upper-first root lookup, and copy-up for
+  lower regular files. Syscall 39 lets PID 1 configure lower and upper root
+  inode numbers; root-level writable opens copy lower files into the upper
+  root first, and new root-level files are created in the upper root.
+- Nested pathname resolution now carries paired lower/upper directories,
+  creates upper counterparts during writable traversal, and masks lower-file
+  deletions using `.wh.<name>` whiteouts.
+- Merged `readdir`, directory removal/rename semantics, mount setup policy,
+  and lower-only/upper-only integration coverage remain outstanding. This
+  issue stays open until the full namespace behavior is covered.
+
 ## Problem
 
 AINAOS has no overlay filesystem. The research covers overlays in memory management but not overlay filesystems specifically. AINA-FS is a single-layer filesystem.

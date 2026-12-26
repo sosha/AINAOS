@@ -47,6 +47,7 @@
 //  35: touch_read(x0 = out{type,x,y,seq}, x1 = nonblock) -> 0 / -errno        (#56 windowed apps)
 //  36: ai_start   () -> daemon pid / -EPERM unless PID 1 (#56 supervision)
 //  38: thread_create(x0=entry, x1=user_stack_top, x2=arg) -> thread id/-errno (#170)
+//  39: aina_overlay_mount(x0=lower root inode, x1=upper root inode) -> 0 / -errno
 
 // System call numbers (must match PLAN.md §3.6 and docs/hardware/el0.md)
 .equ SYS_EXIT,       0
@@ -88,6 +89,8 @@
 .equ SYS_AI_START,     36
 .equ SYS_MMAP,         37
 .equ SYS_THREAD_CREATE, 38
+.equ SYS_AINA_OVERLAY_MOUNT, 39
+.equ SYS_AINA_RMDIR, 40
 
 .equ EPERM,   -1
 .equ ENOENT,  -2
@@ -237,6 +240,14 @@ syscall_dispatch:
     b.eq sys_mmap
     cmp x8, #SYS_THREAD_CREATE
     b.eq sys_thread_create
+    cmp x8, #SYS_AINA_OVERLAY_MOUNT
+    b.eq sys_aina_overlay_mount
+    cmp x8, #SYS_AINA_RMDIR
+    b.eq sys_aina_rmdir
+#ifdef EL0_SELFTEST
+    cmp x8, #38                    // test-only forced page eviction
+    b.eq sys_test_evict
+#endif
 
     mov x0, #ENOSYS
     b sys_return
@@ -517,65 +528,109 @@ sys_ai_start:
 //   demand paging is performed by el0_fault -> page_in on first access.
 //   Builds without PLATFORM_MT6795/AFS_SELFTEST return -ENODEV.
 sys_mmap:
-#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
     mov x19, x0                      // va
-    mov x20, x1                      // flags
-    mov x21, x2                      // fd (unused for now, reserved)
     mov x22, x3                      // len
-    // Validate: va must be within USER_MMAP_BASE..USER_MMAP_END
+// Validate: va must be within USER_MMAP_BASE..USER_MMAP_END
     bl sched_current_group
     mov x9, x0                       // address-space group id
     mov x25, x9                      // save task id in callee-saved x25
-    cbz x9, sys_mm_inval             // kernel task cannot mmap
+    cbz x22, sys_mm_inval
+    tst x19, #0xFFF
+    b.ne sys_mm_inval
+    tst x22, #0xFFF
+    b.ne sys_mm_inval
+    // Anonymous mappings only for now; file-backed mmap is not implemented.
+    cbnz x2, sys_mm_inval
+
+    // Validate the complete non-wrapping range inside USER_MMAP_BASE..END.
     movz x10, #0x4000, lsl #16
     movk x10, #0x0040, lsl #32
     cmp x19, x10
-    b.lt sys_mm_inval
-    movz x10, #0x0080, lsl #32       // USER_MMAP_END
-    cmp x19, x10
-    b.ge sys_mm_inval
-    // Validate len > 0 and page-aligned
+    b.lo sys_mm_inval
+    adds x23, x19, x22
+    b.cs sys_mm_inval
+    movz x10, #0x0080, lsl #32
+    cmp x23, x10
+    b.hi sys_mm_inval
+
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x9, [x9, x10, lsl #3]        // current task id
     cbz x22, sys_mm_inval
+    tst x19, #0xFFF
+    b.ne sys_mm_inval
     tst x22, #0xFFF
     b.ne sys_mm_inval
-    // Round len up to page size
-    add x23, x22, #0xFFF
-    lsr x23, x23, #12
-    lsl x23, x23, #12                // page-aligned len
-    mov x24, #0                      // page offset cursor
-sys_mm_loop:
-    cmp x24, x23
-    b.ge sys_mm_done
-    mov x0, x25                     // task id (saved by buddy_alloc)
-    add x10, x19, x24                // current VA
-    mov x1, x10
-    // Allocate a physical page for the mapping
-    mov x2, #0x1000                  // size
-    bl buddy_alloc
-    cbz x0, sys_mm_oom
-    mov x21, x0                      // allocated PA
-    // Map page with USER flag (read/write, no execute)
-    mov x2, #1                       // USER flag
-    bl user_map_page
-    cbz x0, sys_mm_map_fail          // user_map_page returns 0 on success
-    add x24, x24, #0x1000
-    b sys_mm_loop
-sys_mm_done:
-    mov x0, x19                      // return mapped VA
-    b sys_return
-sys_mm_map_fail:
-    // Unmap any pages already mapped in this syscall
-    // (simplified: just return -ENOMEM)
-    mov x0, #ENOMEM
-    b sys_return
-sys_mm_oom:
-    mov x0, #ENOMEM
+    // Anonymous mappings only for now; file-backed mmap is not implemented.
+    cbnz x2, sys_mm_inval
+
+    // Validate the complete non-wrapping range inside USER_MMAP_BASE..END.
+    movz x10, #0x4000, lsl #16
+    movk x10, #0x0040, lsl #32
+    cmp x19, x10
+    b.lo sys_mm_inval
+    adds x23, x19, x22
+    b.cs sys_mm_inval
+    movz x10, #0x0080, lsl #32
+    cmp x23, x10
+    b.hi sys_mm_inval
+
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x9, [x9, x10, lsl #3]        // current task id
+    cbz x9, sys_mm_inval             // kernel task cannot mmap
+    cmp x9, #8
+    b.hs sys_mm_inval
+    mov x24, x9                      // task id
+    adrp x9, g_user_vma_base
+    add x9, x9, :lo12:g_user_vma_base
+    ldr x10, [x9, x24, lsl #3]
+    cbnz x10, sys_mm_inval           // one anonymous VMA per task for now
+    str x19, [x9, x24, lsl #3]
+    adrp x9, g_user_vma_length
+    add x9, x9, :lo12:g_user_vma_length
+    str x22, [x9, x24, lsl #3]
+    mov x0, x19
     b sys_return
 sys_mm_inval:
     mov x0, #EINVAL
     b sys_return
-#else
-    mov x0, #ENODEV
+
+#ifdef EL0_SELFTEST
+// Test-only syscall: evict the calling task's mapping at VA x0.
+sys_test_evict:
+    mov x19, x0
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x20, [x9, x10, lsl #3]
+    adrp x21, mm_page_frames
+    add x21, x21, :lo12:mm_page_frames
+    mov x22, #0
+1:
+    cmp x22, #0x6000
+    b.hs 3f
+    mov x9, #40
+    madd x10, x22, x9, x21
+    ldr w11, [x10, #28]
+    cmp w11, w20
+    b.ne 2f
+    ldr x11, [x10, #32]
+    cmp x11, x19
+    b.ne 2f
+    mov x0, x22
+    bl page_out
+    cbz x0, 3f
+    mov x0, #0
+    b sys_return
+2:  add x22, x22, #1
+    b 1b
+3:  mov x0, #ENOMEM
     b sys_return
 #endif
 
@@ -1071,7 +1126,11 @@ sys_aina_mount:
     mov x0, x19
     mov x1, x21
     bl afs_mount
-    b sys_return                   // 0 on success, -EINVAL/-EIO on failure
+    cbnz x0, sys_return
+    mov x0, #0
+    bl afs_swap_init                // swap is optional; mount stays successful
+    mov x0, #0
+    b sys_return
 
 aina_mount_ok:
     mov x0, #0
@@ -1080,6 +1139,26 @@ aina_mount_ok:
     mov x0, #ENODEV
     b sys_return
 #endif
+
+// aina_overlay_mount(lower_root_inode=x0, upper_root_inode=x1) -> 0 / -errno.
+// PID 1 configures an AINA-FS root overlay; root-level writes use copy-up.
+sys_aina_overlay_mount:
+    adrp x9, g_current_task
+    add x9, x9, :lo12:g_current_task
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    ldr x9, [x9, x10, lsl #3]
+    cmp x9, #1
+    b.ne sys_eperm
+    adrp x9, g_fs_mounted
+    add x9, x9, :lo12:g_fs_mounted
+    ldar x9, [x9]
+    cbnz x9, 1f
+    mov x0, #ENODEV
+    b sys_return
+1:
+    bl afs_overlay_mount
+    b sys_return
 
 // ---- AINA-FS file syscalls (#53): open/read/write/close --------------------
 // fd table slots are owner-checked (fs_fd_lookup) and carry the file
@@ -1130,7 +1209,7 @@ sys_aina_open:
 #if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
     mov x19, x1                      // flags
     mov x24, x0                      // user path ptr (temp)
-    sub sp, sp, #272                 // kernel path copy (256) + parent slot
+    sub sp, sp, #304                 // path (256), parent, overlay result
     mov x20, sp                      // buf
     and x9, x19, #3                  // access mode must be 0..2
     cmp x9, #3
@@ -1175,6 +1254,20 @@ fs_open_copied:
     cbnz x22, fs_resolve_start
     mov x22, #2                      // mkfs root is always inode 2
 fs_resolve_start:
+    mov x25, #0                      // overlay lower parent, if mounted
+    mov x26, #0                      // overlay upper parent, if mounted
+    adrp x9, g_ovl_mounted
+    add x9, x9, :lo12:g_ovl_mounted
+    ldar x9, [x9]
+    cbz x9, fs_resolve_cursor
+    adrp x9, g_ovl_lower_root
+    add x9, x9, :lo12:g_ovl_lower_root
+    ldr x25, [x9]
+    adrp x9, g_ovl_upper_root
+    add x9, x9, :lo12:g_ovl_upper_root
+    ldr x26, [x9]
+    mov x22, x25
+fs_resolve_cursor:
     mov x23, #0
 fs_resolve_loop:
     cmp x23, x21
@@ -1206,6 +1299,105 @@ fs_comp_scanned:
     b fs_resolve_loop
 fs_lookup_comp:
     str x22, [x20, #256]             // parent dir (for FS_O_CREAT)
+    adrp x11, g_ovl_mounted
+    add x11, x11, :lo12:g_ovl_mounted
+    ldar x11, [x11]
+    cbz x11, fs_lookup_plain
+    mov x27, x9                      // component end
+    sub x28, x27, x24                // component length
+    str x26, [x20, #296]             // paired upper parent across helper calls
+    mov x0, x20
+    add x0, x0, x24
+    mov x1, x26                      // upper parent
+    mov x2, x0                       // component name
+    mov x3, x28
+    mov x0, x25                      // lower parent
+    add x4, x20, #264                // {visible, origin, lower, upper}
+    bl afs_overlay_lookup_at
+    cbnz x0, fs_overlay_lookup_error
+    ldr x22, [x20, #264]
+    ldr w11, [x20, #272]
+    ldr x12, [x20, #280]             // corresponding lower child
+    ldr x13, [x20, #288]             // corresponding upper child
+    mov x9, x27
+fs_overlay_final_scan:
+    cmp x27, x21
+    b.hs fs_overlay_maybe_copyup
+    ldrb w14, [x20, x27]
+    cmp w14, #0x2F
+    b.ne fs_overlay_final_scan_end
+    add x27, x27, #1
+    b fs_overlay_final_scan
+fs_overlay_final_scan_end:
+    // Intermediate directories retain paired lower/upper parents.
+    cmp x27, x21
+    b.lo fs_overlay_intermediate
+    cbz w11, fs_overlay_found         // upper hit
+    b fs_overlay_maybe_copyup
+fs_overlay_intermediate:
+    mov x25, x12
+    cbnz x13, fs_overlay_have_upper_dir
+    mov x26, #0
+    cbz x12, fs_overlay_found
+    and x14, x19, #3
+    cbz x14, fs_overlay_found         // read-only traversal needs no upper dir
+    and x14, x19, #FS_O_CREAT
+    cbz x14, fs_overlay_found
+    cbz x25, fs_overlay_found
+    ldr x1, [x20, #296]
+    cbz x1, fs_overlay_ensure_fail
+    mov x0, x25
+    mov x2, x20
+    add x2, x2, x24
+    mov x3, x28
+    bl afs_overlay_ensure_dir_at
+    cmp x0, #0
+    b.lt fs_open_out
+    mov x13, x0
+    b fs_overlay_have_upper_dir
+fs_overlay_ensure_fail:
+    mov x0, #-30                     // upper counterpart unavailable
+    b fs_open_out
+fs_overlay_have_upper_dir:
+    mov x26, x13
+fs_overlay_found:
+    mov x0, x22
+    b fs_lookup_found
+fs_overlay_maybe_copyup:
+    and x14, x19, #3
+    cbz x14, fs_overlay_found        // read-only open stays on lower inode
+    cbz x26, fs_overlay_ensure_fail
+    mov x0, x12
+    mov x1, x26
+    mov x2, x20
+    add x2, x2, x24
+    mov x3, x28
+    bl afs_overlay_copy_up_at
+    cmp x0, #0
+    b.lt fs_open_out
+    mov x22, x0
+    b fs_lookup_found
+fs_overlay_lookup_error:
+    cmp x0, #ENOENT
+    b.ne fs_open_out
+    // O_CREAT may create a missing final path in upper, never an intermediate.
+    // x27 still holds this component's end across the overlay lookup.
+fs_overlay_create_scan:
+    cmp x27, x21
+    b.hs fs_overlay_create_final
+    ldrb w11, [x20, x27]
+    cmp w11, #0x2F
+    b.ne fs_open_out
+    add x27, x27, #1
+    b fs_overlay_create_scan
+fs_overlay_create_final:
+    and x11, x19, #FS_O_CREAT
+    cbz x11, fs_open_out
+    cbz x26, fs_overlay_ensure_fail
+    mov x22, x26
+    str x26, [x20, #256]
+    b fs_open_create_missing
+fs_lookup_plain:
     mov x0, x22
     add x1, x20, x24
     sub x2, x9, x24
@@ -1216,6 +1408,7 @@ fs_lookup_comp:
     b.ne fs_open_out                 // propagate ENOTDIR/EIO/...
     and x10, x19, #FS_O_CREAT
     cbz x10, fs_open_out             // x0 = -ENOENT
+fs_open_create_missing:
     // Create only works for the final component: rescan end of this one.
     mov x9, x24
 fs_scan2:
@@ -1319,7 +1512,7 @@ fs_alloc_found:
     str w13, [x12, #24]              // access mode
     add x0, x10, #FS_FD_BASE         // fd = slot + 3
 fs_open_out:
-    add sp, sp, #272
+    add sp, sp, #304
     b sys_return
 #else
     mov x0, #ENODEV
@@ -1530,9 +1723,14 @@ fs_fstat_err:
 // the final component, rejects a directory final component with -EISDIR
 // (afs_unlink itself does not), then afs_unlink(parent, name, len).
 sys_aina_unlink:
+    mov x18, #0                      // file unlink mode
+    b fs_unlink_entry
+sys_aina_rmdir:
+    mov x18, #1                      // directory removal mode
+fs_unlink_entry:
 #if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
     mov x19, x0                      // user path ptr (temp)
-    sub sp, sp, #528                 // buf(256) + parent(8) + len(8) + inode scratch(256)
+    sub sp, sp, #560                 // path, parent/end, inode scratch, overlay pair
     mov x20, sp                      // buf
     adrp x9, g_fs_mounted
     add x9, x9, :lo12:g_fs_mounted
@@ -1567,6 +1765,20 @@ fs_unlink_copied:
     cbnz x22, fs_unlink_resolve
     mov x22, #2
 fs_unlink_resolve:
+    mov x25, #0                      // paired lower directory
+    mov x26, #0                      // paired upper directory
+    adrp x9, g_ovl_mounted
+    add x9, x9, :lo12:g_ovl_mounted
+    ldar x9, [x9]
+    cbz x9, fs_unlink_cursor
+    adrp x9, g_ovl_lower_root
+    add x9, x9, :lo12:g_ovl_lower_root
+    ldr x25, [x9]
+    adrp x9, g_ovl_upper_root
+    add x9, x9, :lo12:g_ovl_upper_root
+    ldr x26, [x9]
+    mov x22, x25
+fs_unlink_cursor:
     mov x23, #0                      // cursor
 fs_unlink_loop:
     cmp x23, x21
@@ -1608,6 +1820,38 @@ fs_unlink_peek:
     add x10, x10, #1
     b fs_unlink_peek
 fs_unlink_intermediate:
+    adrp x9, g_ovl_mounted
+    add x9, x9, :lo12:g_ovl_mounted
+    ldar x9, [x9]
+    cbz x9, fs_unlink_plain_intermediate
+    str x26, [x20, #520]             // upper parent for optional directory copy-up
+    mov x0, x25
+    mov x1, x26
+    add x2, x20, x24
+    ldr x9, [x20, #264]
+    sub x3, x9, x24
+    add x4, x20, #528
+    bl afs_overlay_lookup_at
+    cbnz x0, fs_unlink_out
+    ldr x22, [x20, #528]
+    ldr x25, [x20, #544]
+    ldr x26, [x20, #552]
+    cbnz x26, fs_unlink_intermediate_done
+    cbz x25, fs_unlink_intermediate_done
+    ldr x1, [x20, #520]
+    cbz x1, fs_unlink_intermediate_done
+    mov x0, x25
+    add x2, x20, x24
+    ldr x9, [x20, #264]
+    sub x3, x9, x24
+    bl afs_overlay_ensure_dir_at
+    cmp x0, #0
+    b.lt fs_unlink_out
+    mov x26, x0
+fs_unlink_intermediate_done:
+    ldr x23, [x20, #264]
+    b fs_unlink_loop
+fs_unlink_plain_intermediate:
     mov x0, x22                      // current dir
     add x1, x20, x24
     ldr x9, [x20, #264]
@@ -1619,6 +1863,22 @@ fs_unlink_intermediate:
     ldr x23, [x20, #264]             // cursor past this component
     b fs_unlink_loop
 fs_unlink_final:
+    adrp x9, g_ovl_mounted
+    add x9, x9, :lo12:g_ovl_mounted
+    ldar x9, [x9]
+    cbz x9, fs_unlink_plain_final
+    mov x0, x25
+    mov x1, x26
+    add x2, x20, x24
+    ldr x9, [x20, #264]
+    sub x3, x9, x24
+    cbz x18, 1f
+    bl afs_overlay_rmdir_at
+    b fs_unlink_out
+1:
+    bl afs_overlay_unlink_at
+    b fs_unlink_out
+fs_unlink_plain_final:
     str x22, [x20, #256]             // parent dir
     // Reject directories (afs_unlink would free them silently).
     mov x0, x22
@@ -1628,7 +1888,7 @@ fs_unlink_final:
     bl afs_lookup
     cmp x0, #0
     b.lt fs_unlink_out               // -ENOENT etc.
-    mov x0, x0                       // child inode (kept across next call setup)
+    str x0, [x20, #512]              // child inode across afs_read_inode
     add x1, x20, #272                // inode scratch
     bl afs_read_inode
     cbnz x0, fs_unlink_out
@@ -1636,6 +1896,17 @@ fs_unlink_final:
     ldrh w9, [x13, #0x1C]
     cmp w9, #1
     b.ne fs_unlink_do
+    cbz x18, fs_unlink_isdir
+    ldr x0, [x20, #512]
+    add x1, x20, #272
+    mov x2, #64
+    bl afs_read_dir
+    cmp x0, #0
+    b.lt fs_unlink_out
+    cbz x0, fs_unlink_do
+    mov x0, #-39                     // -ENOTEMPTY
+    b fs_unlink_out
+fs_unlink_isdir:
     mov x0, #EISDIR
     b fs_unlink_out
 fs_unlink_do:
@@ -1648,7 +1919,7 @@ fs_unlink_do:
 fs_unlink_enoent:
     mov x0, #ENOENT
 fs_unlink_out:
-    add sp, sp, #528
+    add sp, sp, #560
     b sys_return
 #else
     mov x0, #ENODEV
@@ -1670,7 +1941,7 @@ sys_aina_readdir:
     mov x0, #EINVAL
     b sys_return
 fs_rd_cap_ok:
-    sub sp, sp, #256                 // path copy buf
+    sub sp, sp, #304                 // path, paired dirs, overlay result
     mov x20, sp
     adrp x9, g_fs_mounted
     add x9, x9, :lo12:g_fs_mounted
@@ -1705,6 +1976,21 @@ fs_rd_copied:
     cbnz x22, fs_rd_resolve
     mov x22, #2                      // mkfs root is always inode 2
 fs_rd_resolve:
+    str xzr, [sp, #256]              // lower directory
+    str xzr, [sp, #264]              // upper directory
+    adrp x9, g_ovl_mounted
+    add x9, x9, :lo12:g_ovl_mounted
+    ldar x9, [x9]
+    cbz x9, fs_rd_loop_start
+    adrp x9, g_ovl_lower_root
+    add x9, x9, :lo12:g_ovl_lower_root
+    ldr x10, [x9]
+    str x10, [sp, #256]
+    adrp x9, g_ovl_upper_root
+    add x9, x9, :lo12:g_ovl_upper_root
+    ldr x10, [x9]
+    str x10, [sp, #264]
+fs_rd_loop_start:
     mov x23, #0                      // cursor
 fs_rd_loop:
     cmp x23, x21
@@ -1735,6 +2021,27 @@ fs_rd_scanned:
     mov x23, x27
     b fs_rd_loop
 fs_rd_lookup:
+    adrp x9, g_ovl_mounted
+    add x9, x9, :lo12:g_ovl_mounted
+    ldar x9, [x9]
+    cbz x9, fs_rd_lookup_plain
+    str x27, [sp, #280]              // scanned component end
+    ldr x0, [sp, #256]
+    ldr x1, [sp, #264]
+    add x2, x20, x26
+    ldr x9, [sp, #280]
+    sub x3, x9, x26
+    add x4, sp, #272
+    bl afs_overlay_lookup_at
+    cbnz x0, fs_rd_out
+    ldr x22, [sp, #272]
+    ldr x9, [sp, #288]
+    str x9, [sp, #256]
+    ldr x9, [sp, #296]
+    str x9, [sp, #264]
+    ldr x23, [sp, #280]
+    b fs_rd_loop
+fs_rd_lookup_plain:
     mov x0, x22                      // current dir
     add x1, x20, x26
     sub x2, x27, x26
@@ -1749,12 +2056,23 @@ fs_rd_resolved:
     mov x1, x25
     bl user_range_ok
     cbnz x0, fs_rd_out               // -EFAULT
+    adrp x9, g_ovl_mounted
+    add x9, x9, :lo12:g_ovl_mounted
+    ldar x9, [x9]
+    cbz x9, fs_rd_plain_call
+    ldr x0, [sp, #256]
+    ldr x1, [sp, #264]
+    mov x2, x24
+    mov x3, x25
+    bl afs_overlay_read_dir
+    b fs_rd_out
+fs_rd_plain_call:
     mov x0, x22
     mov x1, x24
     mov x2, x25
     bl afs_read_dir                  // -ENOTDIR if not a directory
 fs_rd_out:
-    add sp, sp, #256
+    add sp, sp, #304
     b sys_return
 fs_rd_enoent:
     mov x0, #ENOENT
@@ -2162,6 +2480,125 @@ frp_ret:
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
+
+// fs_resolve_overlay_parent(buf=x0,len=x1,lower_root=x2,upper_root=x3)
+// -> lower_parent=x0, upper_parent=x1, final name offset=x2, len=x3.
+// Writable parent directories are materialized in upper while walking.
+fs_resolve_overlay_parent:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x27, x28, [sp, #-16]!
+    sub sp, sp, #64
+    mov x19, x0                      // path
+    mov x20, x1                      // path length
+    str x2, [sp, #32]                // current lower dir
+    str x3, [sp, #40]                // current upper dir
+    mov x21, #0                      // cursor
+fr_op_loop:
+    cmp x21, x20
+    b.hs fr_op_missing
+    ldrb w9, [x19, x21]
+    cmp w9, #0x2F
+    b.ne fr_op_component
+    add x21, x21, #1
+    b fr_op_loop
+fr_op_component:
+    mov x22, x21                     // component start
+    mov x23, x21                     // scan end
+fr_op_scan:
+    cmp x23, x20
+    b.hs fr_op_scanned
+    ldrb w9, [x19, x23]
+    cmp w9, #0x2F
+    b.eq fr_op_scanned
+    add x23, x23, #1
+    b fr_op_scan
+fr_op_scanned:
+    sub x24, x23, x22                // component length
+    cmp x24, #1
+    b.ne fr_op_peek
+    ldrb w9, [x19, x22]
+    cmp w9, #'.'
+    b.eq fr_op_dot
+fr_op_peek:
+    mov x25, x23
+fr_op_peek_loop:
+    cmp x25, x20
+    b.hs fr_op_final
+    ldrb w9, [x19, x25]
+    cmp w9, #0x2F
+    b.ne fr_op_intermediate
+    add x25, x25, #1
+    b fr_op_peek_loop
+fr_op_intermediate:
+    ldr x0, [sp, #32]
+    ldr x1, [sp, #40]
+    add x2, x19, x22
+    mov x3, x24
+    mov x4, sp
+    bl afs_overlay_lookup_at
+    cbnz x0, fr_op_done
+    ldr x26, [sp]                    // visible inode
+    ldr x27, [sp, #16]               // lower child
+    ldr x28, [sp, #24]               // upper child
+    cbz x26, fr_op_missing
+    mov x0, x26
+    add x1, sp, #48
+    bl afs_read_inode
+    cbnz x0, fr_op_done
+    ldrh w9, [sp, #48 + 0x1C]
+    cmp w9, #1
+    b.ne fr_op_notdir
+    cbz x28, fr_op_ensure
+    str x27, [sp, #32]
+    str x28, [sp, #40]
+    b fr_op_advance
+fr_op_ensure:
+    cbz x27, fr_op_upper_only
+    ldr x1, [sp, #40]
+    mov x0, x27
+    add x2, x19, x22
+    mov x3, x24
+    bl afs_overlay_ensure_dir_at
+    cmp x0, #0
+    b.lt fr_op_done
+    mov x28, x0
+    str x27, [sp, #32]
+    str x28, [sp, #40]
+    b fr_op_advance
+fr_op_upper_only:
+    str xzr, [sp, #32]
+    str x28, [sp, #40]
+fr_op_advance:
+    mov x21, x23
+    b fr_op_loop
+fr_op_dot:
+    mov x21, x23
+    b fr_op_loop
+fr_op_final:
+    ldr x0, [sp, #32]
+    ldr x1, [sp, #40]
+    mov x2, x22
+    mov x3, x24
+    b fr_op_done
+fr_op_missing:
+    mov x0, #ENOENT
+    b fr_op_done
+fr_op_notdir:
+    mov x0, #-20                     // -ENOTDIR
+fr_op_done:
+    add sp, sp, #64
+    ldp x27, x28, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
 #endif
 
 // aina_mkdir(path=x0, mode=x1) -> 0 / -errno (#53)
@@ -2266,6 +2703,12 @@ fs_ren_mounted:
     bl fs_copy_path                  // old path
     cbnz x0, fs_rename_out
     cbz x1, fs_rename_enoent
+    str x1, [x20, #632]              // old path length
+    adrp x9, g_ovl_mounted
+    add x9, x9, :lo12:g_ovl_mounted
+    ldar x9, [x9]
+    cbnz x9, fs_rename_overlay
+fs_rename_plain_old:
     adrp x9, g_fs_root_inode
     add x9, x9, :lo12:g_fs_root_inode
     ldr x9, [x9]
@@ -2336,6 +2779,49 @@ fs_rename_do:
     add x4, x4, x9                   // new_name
     ldr x5, [x20, #568]              // new_len
     bl afs_rename                    // 0 / -ENOENT / -EEXIST / -EIO
+    b fs_rename_out
+fs_rename_overlay:
+    mov x0, x22
+    add x1, x20, #256
+    bl fs_copy_path
+    cbnz x0, fs_rename_out
+    cbz x1, fs_rename_enoent
+    str x1, [x20, #640]              // new path length
+    adrp x9, g_ovl_lower_root
+    add x9, x9, :lo12:g_ovl_lower_root
+    ldr x2, [x9]
+    adrp x9, g_ovl_upper_root
+    add x9, x9, :lo12:g_ovl_upper_root
+    ldr x3, [x9]
+    mov x0, x20
+    ldr x1, [x20, #632]
+    bl fs_resolve_overlay_parent
+    cmp x0, #0
+    b.lt fs_rename_out
+    str x0, [x20, #704]
+    str x1, [x20, #712]
+    add x9, x20, x2
+    str x9, [x20, #720]
+    str x3, [x20, #728]
+    adrp x9, g_ovl_lower_root
+    add x9, x9, :lo12:g_ovl_lower_root
+    ldr x2, [x9]
+    adrp x9, g_ovl_upper_root
+    add x9, x9, :lo12:g_ovl_upper_root
+    ldr x3, [x9]
+    add x0, x20, #256
+    ldr x1, [x20, #640]
+    bl fs_resolve_overlay_parent
+    cmp x0, #0
+    b.lt fs_rename_out
+    str x0, [x20, #736]
+    str x1, [x20, #744]
+    add x9, x20, #256
+    add x9, x9, x2
+    str x9, [x20, #752]
+    str x3, [x20, #760]
+    add x0, x20, #704
+    bl afs_overlay_rename_at
     b fs_rename_out
 fs_rename_enoent:
     mov x0, #ENOENT
