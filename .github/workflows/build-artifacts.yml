@@ -1,10 +1,11 @@
 name: Build artifacts
 
-# Full build directory as a downloadable artifact, for every platform.
-# CI (ci.yml) uploads only the images and test logs it needs to prove a
-# push is good; this workflow keeps the whole build/ tree - every ELF,
-# every test variant, the .bin payloads and intermediates - so a build
-# can be reproduced or inspected after the fact.
+# Full build directory and the make-test logs as one downloadable
+# artifact, for every platform. CI (ci.yml) uploads only the images it
+# needs to prove a push is good; this workflow keeps the whole build/
+# tree - every ELF, every test variant, the .bin payloads, the generated
+# symtabs - plus ci-logs/, so a build can be reproduced or inspected
+# after the fact.
 
 on:
   workflow_dispatch:
@@ -44,6 +45,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            qemu-system-arm qemu-system-data ipxe-qemu \
             device-tree-compiler \
             android-sdk-libsparse-utils abootimg \
             python3 python3-pil
@@ -56,6 +58,15 @@ jobs:
             echo "::endgroup::"
           done
 
+      # `make test` is the QEMU smoke test plus every tests/unit script.
+      # pipefail matters: `| tee` would otherwise hide a failing test
+      # behind tee's exit status and the log would look like a pass.
+      - name: Test
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          make test 2>&1 | tee ci-logs/test.log
+
       - name: Inventory
         if: always()
         run: |
@@ -65,14 +76,21 @@ jobs:
             du -sh build 2>/dev/null || echo "build/ absent"
             find build -type f -printf '%10s  %p\n' 2>/dev/null | sort -k2 || true
             echo '```'
+            echo "### ci-logs/ inventory"
+            echo '```'
+            du -sh ci-logs 2>/dev/null || echo "ci-logs/ absent"
+            find ci-logs -type f -printf '%10s  %p\n' 2>/dev/null | sort -k2 || true
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload build directory
+      - name: Upload build directory and test logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ainaos-build-${{ github.sha }}
-          path: build/
+          path: |
+            build/
+            ci-logs/
           if-no-files-found: warn
           include-hidden-files: true
           retention-days: ${{ inputs.retention_days || 30 }}
