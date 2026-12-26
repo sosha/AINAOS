@@ -164,5 +164,14 @@ wstub_exit:
     ret
 .size mmc_write_block, . - mmc_write_block
 
+// MSDC0 IRQ stub: QEMU virt has no eMMC, so INTID 111 never fires. The
+// dispatcher still references the symbol, so provide an empty handler
+// (the real one is in hal/mmc_hal.S, excluded from QEMU builds).
+    .global mmc_irq_handler
+    .type mmc_irq_handler, @function
+mmc_irq_handler:
+    ret
+.size mmc_irq_handler, . - mmc_irq_handler
+
 #endif // !MMC_SELFTEST
 #endif // UART_QEMU
