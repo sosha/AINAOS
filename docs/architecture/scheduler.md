@@ -169,4 +169,4 @@ while the background task is still running.
 - `kernel/el0.S`, `kernel/syscall.S`, `user/el0test.S` — EL0 path and test
 - `kernel/irq/irq.S` — `sched_wake` call site
 - `hal/timer_hal.S` — `timer_uptime_ns`, tick
-- `PLAN.md` §3.6, §4 Phase 2 task 5
+- `docs/archive/PLAN-2026-11-28.md` §3.6, §4 Phase 2 task 5

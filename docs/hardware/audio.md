@@ -43,4 +43,4 @@ Also in the stock DTB audio cluster (`boot_dtb.dts:876-1005`):
 
 ## Prior gap inventory (pre-BSP, retained)
 
-- Codec `AK4375`, I2C4 base `0x11011000` slave `0x10`, def_speed `0x8C` (140 kHz) on BLU vs `0x82` reference; audio subsystem base `0x11220000` — `stock-runtime.md` I2C map / `PLAN.md` §2.5 / `input.md`.
+- Codec `AK4375`, I2C4 base `0x11011000` slave `0x10`, def_speed `0x8C` (140 kHz) on BLU vs `0x82` reference; audio subsystem base `0x11220000` — `stock-runtime.md` I2C map / `docs/archive/PLAN-2026-11-28.md` §2.5 / `input.md`.

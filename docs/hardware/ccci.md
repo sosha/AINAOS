@@ -24,4 +24,4 @@
 
 ## Blocked by
 
-- `needs-hardware`; `priority/post-demo`; calls/SMS/LTE explicitly deferred in `PLAN.md` §3.2.
+- `needs-hardware`; `priority/post-demo`; calls/SMS/LTE explicitly deferred in `docs/archive/PLAN-2026-11-28.md` §3.2.

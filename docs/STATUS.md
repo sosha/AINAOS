@@ -33,7 +33,7 @@
 - `docs/gui/screens.md` stale pre-Lumen "boot default remains Diagnostics" → replaced with Lumen HOME screen 6.
 - `docs/safety.md` `frp` partition reference and unsafe TWRP candidate → corrected (no-frp; no d802).
 - `docs/operations/build.md` source discovery omitted `hal/` and `gui/` → updated.
-- Old `research/phase0/` path references → redirected to `docs/evidence/phase0/`.
+- Old `docs/evidence/phase0/` path references → redirected to `docs/evidence/phase0/`.
 - Serial number redacted in tracked docs (this consolidation).
 
 ## Verification Commands

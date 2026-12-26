@@ -11,7 +11,7 @@ The `expdb` partition is 10 MiB at byte offset `0x4CA0000`
 (first LBA 156928, last LBA 177407; see
 `device/blu-pure-xl/scatter.txt`). The AINAOS ring occupies the
 last 2 MiB of the partition — partition offset **+8 MiB**, as
-suggested in PLAN.md — leaving the first 8 MiB untouched (any
+suggested in docs/archive/PLAN-2026-11-28.md — leaving the first 8 MiB untouched (any
 stock MediaTek expdb contents there are preserved):
 
 | Region | Partition offset | LBA (device) | Size |

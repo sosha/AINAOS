@@ -105,7 +105,7 @@ and `docs/hardware/timer.md`.
 
 ## References
 
-- `PLAN.md` §2.5 (MMIO map), §4 Phase 2 (GIC task)
+- `docs/archive/PLAN-2026-11-28.md` §2.5 (MMIO map), §4 Phase 2 (GIC task)
 - `hal/gic_hal.S` — implementation
 - `kernel/irq/irq.S` — IRQ dispatcher
 - `boot/vectors.S` — vector table (slot 5 = IRQ, SPx)

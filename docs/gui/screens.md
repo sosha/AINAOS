@@ -278,7 +278,7 @@ addition with no change to existing call sites.
 - Keypad: extend the existing NEXT/PREV/SELECT path for screen 5; add the
   status-strip long-press hook without changing the screen-0 LONG console
   toggle.
-- `docs/gui-spec.md` and `docs/toolkit.md` get a short "START" section when
+- `docs/gui/spec.md` and `docs/gui/toolkit.md` get a short "START" section when
   implementation lands (not in this docs-only round).
 
 ### 7.4 Tests (when implementation is approved)

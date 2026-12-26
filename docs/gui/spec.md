@@ -147,7 +147,7 @@ chrome and no hero. ✅ QEMU-verified by `tests/unit/test_fb.sh` +
 Screen 5 is the user-facing HOME screen (`screen start`); screen 0 keeps
 its name `home` in the shell for compatibility and is now the
 **Diagnostics** surface, rendering unchanged from §3.3. Full spec:
-`docs/home-screen.md`. ✅ QEMU-verified by `tests/unit/test_touch_home.sh`
+`docs/gui/screens.md`. ✅ QEMU-verified by `tests/unit/test_touch_home.sh`
 (canvas/tile pixel peeks, tap ids 10–24, keypad focus, LONG return to
 Diagnostics).
 
@@ -189,7 +189,7 @@ by `tests/unit/test_lumen_home.sh`.
 
 Screens are selected by `g_ui_screen` (`0=HOME`/Diagnostics, `1=LOCK`,
 `2=HARNESS`, `3=CONSOLE`, `4=DEMO` — the `#56` toolkit example,
-`docs/toolkit.md` — `5=START` HOME, `#138` — `6=LUMEN` HOME boot default,
+`docs/gui/toolkit.md` — `5=START` HOME, `#138` — `6=LUMEN` HOME boot default,
 Phase 3 — `7=NOTES`, `8=CALCULATOR`, `9=FILES` PDA apps, `#49`),
 driven from the shell (`screen home|start|diagnostics|lock|harness|console|demo|notes|calc|files`,
 `drawer core|capture|tools|system`) and by tile taps. All geometry is
@@ -299,4 +299,4 @@ To ensure current kernel work supports both the demo and future hardware
   EOS stop), `llm bench [n]` (yield-free sustained tok/s, `#70`), and
   `llm load <path>` (weights from AINA-FS into the SHM external window,
   daemon re-validates per request, `#68`) in the EL1 shell; methodology
-  and QEMU numbers in `docs/llm-benchmark.md`.
+  and QEMU numbers in `docs/llm/benchmark.md`.

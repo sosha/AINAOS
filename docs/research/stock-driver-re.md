@@ -9,7 +9,7 @@
 
 ## Gating (read first)
 
-#119 is labeled **priority/post-demo** and **needs-hardware**. `PLAN.md` §3.2/§4 is explicit:
+#119 is labeled **priority/post-demo** and **needs-hardware**. `docs/archive/PLAN-2026-11-28.md` §3.2/§4 is explicit:
 
 > Do **not** start this until AINAOS boots on the BLU Pure XL, runs the background LLM daemon, and loads the GUI + Harness demo.
 
@@ -54,7 +54,7 @@ Each row: current evidence state, what a REA/hardware session would produce, gat
 | Audio | AK4375 on I2C4 `0x10` + `0x11220000` | **Confirmed:** codec + bus from `stock-runtime.md` I2C map; I2C4 `def_speed` 0x8C (BLU-specific). | Codec register map, I2S clocking, speaker/headphone routing, PMIC audio LDOs. | **Post-demo** — no work yet |
 | Sensors | accel/gyro/prox/compass (daemons: `msensord`, `akmd*`, `bmm*`, `qmc5983d`, `mpud6050`, …) | **Confirmed:** sysfs classes and daemon list from `factory-init.md` §4; only the fitted chip binds at runtime. | Per-chip I2C addresses, register maps, calibration, interrupt wiring. | **Post-demo** — no work yet |
 | PMIC | MT6331 + MT6332 | **Confirmed:** PWRAP window at `0x1000D000`, BATSNS AUXADC formula `mv = raw·2·3200/4096`, reset registers (`0x0168`/`0x80C4`), RTC BBPU power-off path (`power.md`). | Silicon confirmation of PWRAP sequence and AUXADC channel; FGADC scaling; percentage curve vs stock. | #47 open — paper done, silicon pending |
-| Keypad | KEYPAD `0x10010000`, KP rows | **Confirmed:** base address from `PLAN.md` §2.5 MMIO map. | RST/KP row pin numbers, keymap (`cust_kpd.h` absent — DCT-generated), debounce. | **Post-demo** — no work yet (pinmux/GPIO numbers need DCT regen or live debugfs/probing) |
+| Keypad | KEYPAD `0x10010000`, KP rows | **Confirmed:** base address from `docs/archive/PLAN-2026-11-28.md` §2.5 MMIO map. | RST/KP row pin numbers, keymap (`cust_kpd.h` absent — DCT-generated), debounce. | **Post-demo** — no work yet (pinmux/GPIO numbers need DCT regen or live debugfs/probing) |
 
 ---
 
@@ -73,7 +73,7 @@ Per the issue acceptance, each reversed subsystem produces a hardware note in `d
 | Audio | (none yet — AK4375 I2C4 `0x10` in `stock-runtime.md`) | **yes** — `docs/hardware/audio.md` |
 | Sensors | (none yet — daemon list in `factory-init.md` §4) | **yes** — `docs/hardware/sensors.md` |
 | PMIC | `power.md` | exists (silicon confirmation pending) |
-| Keypad | (none yet — base in `PLAN.md` §2.5) | **yes** — `docs/hardware/keypad.md` |
+| Keypad | (none yet — base in `docs/archive/PLAN-2026-11-28.md` §2.5) | **yes** — `docs/hardware/keypad.md` |
 
 The five skeleton notes below record what is already known and what a hardware session must add; they are **not** REA findings and carry no binary evidence yet.
 

@@ -146,4 +146,4 @@ resumes.
 - `hal/timer_hal.S` — implementation
 - `kernel/irq/irq.S` — tick and wake hooks
 - `docs/hardware/gic.md` — PPI 30 routing
-- `PLAN.md` §4 Phase 2, task 4
+- `docs/archive/PLAN-2026-11-28.md` §4 Phase 2, task 4

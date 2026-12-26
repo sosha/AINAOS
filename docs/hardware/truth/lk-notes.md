@@ -14,7 +14,7 @@ Confidence levels:
 
 | Property | Value | Confidence | Notes |
 |----------|-------|------------|-------|
-| Target entry address | `0x40080000` | direct | Per PLAN.md §2.2 and AINAOS `boot/linker.ld`. Not directly found as a string in lk.bin, but matches the payload contract we build against. |
+| Target entry address | `0x40080000` | direct | Per docs/archive/PLAN-2026-11-28.md §2.2 and AINAOS `boot/linker.ld`. Not directly found as a string in lk.bin, but matches the payload contract we build against. |
 | Image format | Android boot image (`mkimage`/`mboot_android_load_bootimg_hdr`) | direct | Strings: `mboot_android_load_bootimg_hdr`, `boot image header magic error`, `page count of kernel image`, `kernel mem offset`, `boot image size`. |
 | Header size | 2048 bytes | direct | Confirmed by `mkbootimg.py` contract and `boot image size = 0x%x` page math. |
 | Kernel placement | Immediately after the 2048-byte Android boot header | direct | `from - 0x%016llx (skip boot img hdr)` / `to - 0x%x (starts with kernel img hdr)`. |
@@ -33,7 +33,7 @@ Confidence levels:
 | `fps` | int | direct | String: `videolfb - fps = %d`. |
 | `vram` | int | direct | String: `videolfb - vram = %d`. |
 | `lcmname` | string ptr | direct | String: `videolfb - lcmname = %s`. |
-| Panel driver name | `gn_smd_s6e3ha0_wqhd` | direct | String observed in binary; matches PLAN.md panel field. |
+| Panel driver name | `gn_smd_s6e3ha0_wqhd` | direct | String observed in binary; matches docs/archive/PLAN-2026-11-28.md panel field. |
 | Panel init function | `disp_lcm_probe`, `disp_lcm_init`, `disp_lcm_get_params` | direct | Strings present. Platform file: `platform/mt6795/disp_lcm.c`. |
 
 ---
@@ -192,7 +192,7 @@ The string `'jump to linux kernel %s\\n\\n'` at file offset `0x3b2dc` is logged 
 
 ## References
 
-- `PLAN.md` §2.2, §2.3, §5.3
+- `docs/archive/PLAN-2026-11-28.md` §2.2, §2.3, §5.3
 - `boot/linker.ld`, `boot/start.S` — AINAOS payload contract
 - `tools/mkbootimg.py` — Android boot image header generator
 - `tools/extract_rom.py` — LK extraction tooling

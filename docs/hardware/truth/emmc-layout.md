@@ -1,6 +1,6 @@
 # eMMC size and full-dump plan (issue #3)
 
-The old note in `general.md` treated a readback length of `0xE9000000`
+The old note in `docs/safety.md` treated a readback length of `0xE9000000`
 (3,774,873,600 B, ~3.9 GB) as "all 64 GB". That is wrong. This note records the
 real geometry read from the live device and the plan for a complete dump if one
 is ever needed.

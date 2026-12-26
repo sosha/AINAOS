@@ -96,6 +96,6 @@ The parser had never successfully parsed a real GPT. In discovery order:
 
 1. `make PLATFORM=mt6795 bootimg`, flash `boot` only (see issue #110).
 2. On the shell: `gpt` and `part find boot`.
-3. Expect the 18 partitions with the LBAs in `PLAN.md` §2.4
+3. Expect the 18 partitions with the LBAs in `docs/archive/PLAN-2026-11-28.md` §2.4
    (boot at 59648, cache at 6094848); cross-check with
    `tools/check_scatter.py` output. Restore stock `boot.img` afterwards.

@@ -10,7 +10,7 @@ NAME="TOSSUG Baby Fish") — a MediaTek BSP tree for the MT6795 / BLU Pure XL.
 Citations below use paths relative to that tree (= relative to
 `reference/lineage-kernel/` for the copied subset).
 Board DTS: `arch/arm64/boot/dts/gionee6795_lwt_l1.dts` (the Pure XL target in
-`PLAN.md`), which includes `mt6795.dtsi` + `cust_eint.dtsi`. **Note:**
+`docs/archive/PLAN-2026-11-28.md`), which includes `mt6795.dtsi` + `cust_eint.dtsi`. **Note:**
 `cust_eint.dtsi` is not present in this checkout (it is build-generated from
 the MTK project config upstream); EINT numbers must come from the drivers
 or the stock DTB on-device.

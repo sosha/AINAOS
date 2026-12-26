@@ -17,7 +17,7 @@ The boot entry contract is the exact sequence and state LK (Little Kernel) must 
 | **Kernel placement** | Immediately after the 2048-byte Android boot header | direct | `from - 0x%016llx (skip boot img hdr)` / `to - 0x%x (starts with kernel img hdr)` |
 | **Kernel type** | Raw flat binary (uncompressed) | direct | AINAOS builds a raw binary; LK loads it without decompression |
 | **DTB handling** | Appended after kernel payload (if present) | speculative | LK supports appended DTB; stock boot image includes DTB at file offset `0x623888` |
-| **RAM addresses** | `kernel_addr = 0x40080000`<br>`ramdisk_addr = 0x44000000`<br>`tags_addr = 0x4E000000`<br>`page_size = 2048` | direct | `PLAN.md` §2.2; `boot.img` parsing (§2.2) |
+| **RAM addresses** | `kernel_addr = 0x40080000`<br>`ramdisk_addr = 0x44000000`<br>`tags_addr = 0x4E000000`<br>`page_size = 2048` | direct | `docs/archive/PLAN-2026-11-28.md` §2.2; `boot.img` parsing (§2.2) |
 | **Kernel size field** | 32-bit little-endian value in header (bytes) | direct | `boot.img` parsing (§2.2) |
 | **Ramdisk size field** | 32-bit little-endian value in header (bytes) | direct | `boot.img` parsing (§2.2) |
 | **Tags address** | 32-bit little-endian value in header (reserved) | direct | `boot.img` parsing (§2.2) |

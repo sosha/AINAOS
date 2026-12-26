@@ -15,7 +15,7 @@ and a few frames are still pending a hardware session.
 | `../flash-checklist.md` | Pre-flash checks for the MT6795 boot path |
 | `../restore.md` | Returning the phone to stock Android |
 | `../hardware/device-backup-manifest.txt` | Stock partition hashes/offsets (verify before and after every flash) |
-| `../../PLAN.md` | Master plan; `../../pitch.md` the pitch |
+| `../../docs/archive/PLAN-2026-11-28.md` | Master plan; `../../pitch.md` the pitch |
 
 ## Reproduce the build
 

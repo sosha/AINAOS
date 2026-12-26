@@ -1,10 +1,10 @@
 # Memory Map — BLU Pure XL (MT6795 / Helio X10)
 
 ## Source Evidence
-- **Capture:** `research/phase0/investigation-01/iomem.md` (`cat /proc/iomem`)
-- **Capture:** `research/phase0/investigation-01/cmdline.md` (`cat /proc/cmdline`)
+- **Capture:** `docs/evidence/phase0/investigation-01/iomem.md` (`cat /proc/iomem`)
+- **Capture:** `docs/evidence/phase0/investigation-01/cmdline.md` (`cat /proc/cmdline`)
 - **Cross-reference:** `docs/hardware/device-recon-20261218.md` §5 / §6
-- **DTB Evidence:** `stock_boot_dtb.dtb` (copied to `research/phase0/investigation-02/stock_boot_dtb.dtb`)
+- **DTB Evidence:** `stock_boot_dtb.dtb` (copied to `docs/evidence/phase0/investigation-02/stock_boot_dtb.dtb`)
 
 ---
 
@@ -22,7 +22,7 @@
 ---
 
 ## 2. Kernel Command‑Line Findings
-**File:** `research/phase0/investigation-01/cmdline.md`
+**File:** `docs/evidence/phase0/investigation-01/cmdline.md`
 
 ```
 console=tty0 console=ttyMT0,921600n1 root=/dev/ram vmalloc=496M slub_max_order=0 slub_debug=O androidboot.hardware=mt6795 bootopt=64S3,32N2,64N2 lcm=1-gn_smd_s6e3ha0_wqhd fps=5898 vram=67108864 sbc_flag=0 printk.disable_uart=1 bootprof.pl_t=9574 bootprof.lk_t=2025 boot_reason=4 androidboot.serialno=[redacted-serial] androidboot.bootreason=wdt_by_pass_pwk gpt=1
@@ -48,7 +48,7 @@ console=tty0 console=ttyMT0,921600n1 root=/dev/ram vmalloc=496M slub_max_order=0
 ---
 
 ## 3. `/proc/iomem` Region Table
-**File:** `research/phase0/investigation-01/iomem.md`
+**File:** `docs/evidence/phase0/investigation-01/iomem.md`
 
 | Name | Start | End | Size | Type | Confidence |
 |------|-------|-----|------|------|------------|
@@ -102,11 +102,11 @@ console=tty0 console=ttyMT0,921600n1 root=/dev/ram vmalloc=496M slub_max_order=0
 ---
 
 ## 6. File References
-- `research/phase0/investigation-01/cmdline.md` — raw `/proc/cmdline` capture
-- `research/phase0/investigation-01/iomem.md` — raw `/proc/iomem` capture
-- `research/phase0/investigation-01/capture-log.md` — full capture log
-- `research/phase0/investigation-01/SHA256SUMS.md` — integrity hashes
+- `docs/evidence/phase0/investigation-01/cmdline.md` — raw `/proc/cmdline` capture
+- `docs/evidence/phase0/investigation-01/iomem.md` — raw `/proc/iomem` capture
+- `docs/evidence/phase0/investigation-01/capture-log.md` — full capture log
+- `docs/evidence/phase0/investigation-01/SHA256SUMS.md` — integrity hashes
 - `docs/hardware/device-recon-20261218.md` — existing EL/partition evidence
 - `docs/hardware/MEMORY_MAP.md` — current file (updated)
-- `docs/hardware/EVIDENCE_REGISTER.md` — updated with Investigation #2 findings
+- `docs/evidence/README.md` — updated with Investigation #2 findings
 - `docs/hardware/RESEARCH_GAPS.md` — updated with Investigation #2 findings

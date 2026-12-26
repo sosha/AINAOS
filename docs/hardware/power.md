@@ -9,7 +9,7 @@ assumption, and what requires a hardware session.
 
 Evidence base: stock read-only captures in `docs/hardware/stock-runtime/`
 (`i2c-devices.txt` and the bus map summarised in `stock-runtime.md`),
-`PLAN.md` §2.5/§4, the TI bq24192 datasheet for the register bit layout,
+`docs/archive/PLAN-2026-11-28.md` §2.5/§4, the TI bq24192 datasheet for the register bit layout,
 and the LineageOS MT6795 kernel tree (`docs/hardware/lineage-kernel.md`)
 for the PMIC_WRAP window and PMIC identity.
 
@@ -50,7 +50,7 @@ Transfers go through `i2c2_write_read()` from `hal/i2c_hal.S`, the same
 ## Battery voltage: gap
 
 The MT6795 does not read pack voltage from the charger; stock uses the
-PMIC AUXADC behind the PMIC_WRAP window at `0x1000D000` (`PLAN.md`
+PMIC AUXADC behind the PMIC_WRAP window at `0x1000D000` (`docs/archive/PLAN-2026-11-28.md`
 §2.5; SPI161 per `mt6795.dtsi:344`). **PMIC identity correction
 (2026-12):** earlier drafts assumed MT6397. The LineageOS kernel tree's
 PWRAP HAL defines dual slaves **MT6331 + MT6332** and its defconfig

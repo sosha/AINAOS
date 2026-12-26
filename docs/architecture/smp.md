@@ -47,7 +47,7 @@ $ dtc -I dtb -O dts /tmp/v1.dtb | sed -n '/psci {/,/};/p'
 ```
 
 `-M virt,secure=on` reports the same node. The phone's stock DTB instead says
-`method = "smc"`, `cpu_on = <0x84000003>` (`PLAN.md` §2.5).
+`method = "smc"`, `cpu_on = <0x84000003>` (`docs/archive/PLAN-2026-11-28.md` §2.5).
 
 | Platform | Conduit | `CPU_ON` ID | Selected by |
 |---|---|---|---|
@@ -144,7 +144,7 @@ It also fails on a data abort, undefined instruction or panic in any run.
   Test this during First Flash (#16); a fault there must not brick the boot
   chain (never reflash `preloader`; back up `boot`/`recovery`/`lk`/`nvram`).
 - **Legacy release address not implemented.** If PSCI `CPU_ON` fails on the
-  phone, the fallback from `PLAN.md` §3.5 is `mt-boot` at `0x40000200`. That
+  phone, the fallback from `docs/archive/PLAN-2026-11-28.md` §3.5 is `mt-boot` at `0x40000200`. That
   needs its own bring-up and evidence.
 - **Scheduler is now SMP-aware (#182).** Per-CPU current/idle state, a
   spinlocked global run queue with steal-based load balancing, affinity
@@ -158,5 +158,5 @@ It also fails on a data abort, undefined instruction or panic in any run.
 - `hal/mmu_hal.S` — `mmu_enable` (shared by core 0 and secondaries)
 - `boot/start.S` — `MPIDR_EL1` record and `SMP_BRINGUP` call site
 - `tests/unit/test_smp.sh` — QEMU acceptance test
-- `PLAN.md` §2.5 (phone PSCI node), §3.5 (SMP plan)
+- `docs/archive/PLAN-2026-11-28.md` §2.5 (phone PSCI node), §3.5 (SMP plan)
 - ARM PSCI 0.2 / SMCCC 1.0

@@ -16,7 +16,7 @@ before an ELF64 loader exists.
 - builds `argc`/`argv`/`envp` on the initial user stack;
 - leaves the task `READY`; the caller yields and the process runs.
 
-The format follows `PLAN.md` §3.6 (magic, version, entry, text/data/bss sizes,
+The format follows `docs/archive/PLAN-2026-11-28.md` §3.6 (magic, version, entry, text/data/bss sizes,
 CRC32) and is deliberately minimal: flat, statically linked, no relocations, no
 dynamic linker.
 
@@ -181,4 +181,4 @@ copied (initialised data works).
 - `tools/mkainabin.py` — builder/verifier
 - `user/flat.ld`, `user/flat_hello.S` — user link script and test program
 - `docs/hardware/el0.md` — address space, syscall ABI, `task_create_user`
-- `PLAN.md` §3.6
+- `docs/archive/PLAN-2026-11-28.md` §3.6

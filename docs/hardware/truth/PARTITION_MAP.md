@@ -81,5 +81,5 @@
 
 - `docs/hardware/device-recon-20261218.md` — full partition inventory
 - `docs/hardware/MEMORY_MAP.md` — memory map evidence
-- `research/phase0/investigation-01/by-name.md` — raw by-name capture
-- `research/phase0/investigation-01/SHA256SUMS.md` — integrity hashes
+- `docs/evidence/phase0/investigation-01/by-name.md` — raw by-name capture
+- `docs/evidence/phase0/investigation-01/SHA256SUMS.md` — integrity hashes

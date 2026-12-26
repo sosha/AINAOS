@@ -21,7 +21,7 @@ Format:
 ## 2026-11-28 — Repo pivot and ground truth
 
 - Purpose changed from Linux/Halium/Lineage port to a bare-metal AArch64
-  assembly OS. Plan written in `PLAN.md`.
+  assembly OS. Plan written in `docs/archive/PLAN-2026-11-28.md`.
 - Stock `boot.img` parsed from `STUFF/ROMS/Blu_Pure_XL_Stock_Rom.zip`:
   - magic `ANDROID!`, kernel_size `0x629DA1`, kernel_addr `0x40080000`
   - ramdisk_size `0xD9001`, ramdisk_addr `0x44000000`, tags `0x4E000000`
@@ -102,7 +102,7 @@ Live facts captured from the running stock system:
 - i2c buses: bus0 {0x18,0x22,0x28,0x38,0x48,0x60,0x6c,0x6d,0x7f},
   bus1 {0x68,0x75}, bus2 {0x20,0x6b,0x7f}, bus3 {0x28,0x34,0x3a},
   bus4 {0x10 = AK4375 codec}.
-- Live partition map matches `PLAN.md` §2.4 exactly (nvram=p2, boot=p7 16 MiB,
+- Live partition map matches `docs/archive/PLAN-2026-11-28.md` §2.4 exactly (nvram=p2, boot=p7 16 MiB,
   recovery=p8, system=p16, cache=p17, userdata=p18).
 
 ### Backup completeness pass
@@ -131,7 +131,7 @@ the gaps that the first one missed:
   `0x40000000–0xEBFFFFFF` (2.69 GiB) plus `0xF0200000–0xF1FBFFFF`, and
   `MemTotal` is 2,775,776 kB (2.65 GiB). The map extends past the 2 GiB
   boundary at `0xC0000000`, so this is the **3 GB** variant. The "RAM is 2 GB"
-  claim in `blu-xl/README.md` is wrong; `PLAN.md` §1.2 and §3.5 and `README.md`
+  claim in `blu-xl/README.md` is wrong; `docs/archive/PLAN-2026-11-28.md` §1.2 and §3.5 and `README.md`
   are corrected.
 - Manifest: `docs/hardware/device-backup-manifest.txt` (tracked) and
   `backups/stock-20261130/MANIFEST.sha256` (`sha256sum -c` compatible).

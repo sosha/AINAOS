@@ -15,7 +15,7 @@ The minimal GUI toolkit is kernel-side, in two layers:
 
 Design tokens (`COL_INK`, `COL_CARD`, `COL_PAPER`, `COL_MUTED`,
 `COL_ORANGE`, `COL_LILAC`, `COL_LIME`, `COL_SKY`, little-endian
-RGBA8888) and the visual rules are in `docs/gui-spec.md` §3.2/§3.3 —
+RGBA8888) and the visual rules are in `docs/gui/spec.md` §3.2/§3.3 —
 this document covers the *programming* surface.
 
 > Scope note: the toolkit primitives draw **kernel-side screens only**.

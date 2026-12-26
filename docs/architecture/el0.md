@@ -243,4 +243,4 @@ exception or kernel panic.
 - `user/el0test.S` — the acceptance program
 - `docs/hardware/flat-bin.md` — the flat executable format and loader (#52)
 - `docs/hardware/init.md` — init as PID 1, supervision syscalls 15–30 (#53)
-- `PLAN.md` §3.5 (memory map), §3.6 (syscall ABI)
+- `docs/archive/PLAN-2026-11-28.md` §3.5 (memory map), §3.6 (syscall ABI)

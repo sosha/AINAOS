@@ -23,7 +23,7 @@ The stock `boot.img` DTB (extracted to `rea-work/boot_dtb.dtb`, decompiled `rea-
 ```
 KP@0x10010000 { compatible = "mediatek,KP"; reg = <0x10010000 0x1000>; interrupts = <0x00 0xa2 0x02>; };
 ```
-(`boot_dtb.dts:449-453`). So `PLAN.md` §2.5's `KEYPAD 0x10010000` is correct for this unit; `mt_reg_base.h`'s `KP_BASE 0xF0010000` is the BSP's virtual/remapped window, not the physical MMIO. AINAOS should use **`0x10010000`**, IRQ 162 (0xa2), trigger 0x02 (edge).
+(`boot_dtb.dts:449-453`). So `docs/archive/PLAN-2026-11-28.md` §2.5's `KEYPAD 0x10010000` is correct for this unit; `mt_reg_base.h`'s `KP_BASE 0xF0010000` is the BSP's virtual/remapped window, not the physical MMIO. AINAOS should use **`0x10010000`**, IRQ 162 (0xa2), trigger 0x02 (edge).
 
 ### Key source + reboot (cust `mtk_kpd.h`)
 - `:34` `KPD_PWRKEY_MAP KEY_POWER`
@@ -65,4 +65,4 @@ Extracted from `reference/firmware/boot.img` offset `0x62517f` (27 929 bytes, FD
 
 ## Prior gap inventory (pre-BSP, retained)
 
-- `cust_kpd.h` absent from extracted sources; KP row / RST pin numbers + debounce timing all missing — `PLAN.md` blocked list.
+- `cust_kpd.h` absent from extracted sources; KP row / RST pin numbers + debounce timing all missing — `docs/archive/PLAN-2026-11-28.md` blocked list.

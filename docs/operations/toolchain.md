@@ -77,5 +77,5 @@ The `virt` machine provides:
 | GIC CPU interface | `0x08010000` |
 | Generic timer | `CNTFRQ_EL0` / `CNTP_*` |
 
-This is the test HAL described in `PLAN.md` §3.4. It cannot test MT6795
+This is the test HAL described in `docs/archive/PLAN-2026-11-28.md` §3.4. It cannot test MT6795
 drivers, but it exercises the portable kernel.

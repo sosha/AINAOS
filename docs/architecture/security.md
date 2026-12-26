@@ -56,7 +56,7 @@ accurate to the code.
 | Exception classification | ESR-based panic codes, never leaks kernel addresses to EL0 |
 | Guarded storage log | `expdb_log_str` reentrancy guard, bounded writes |
 | Reproducible builds | `make test` + `make PLATFORM=mt6795 test`; QEMU image hashed in `docs/hardware/boot-chain-hashes.txt` |
-| Signed release hashes | `sha256sum build/*.elf` is documented in `docs/build.md` |
+| Signed release hashes | `sha256sum build/*.elf` is documented in `docs/operations/build.md` |
 
 ## Future work (not claimed today)
 
@@ -64,7 +64,7 @@ accurate to the code.
   world could host key storage and device attestation. This is **not**
   implemented or claimed today. The checklist in `docs/flash-checklist.md`
   documents the fastboot path without relying on attestation.
-- **Signed releases**: `docs/build.md` documents how to hash the ELF;
+- **Signed releases**: `docs/operations/build.md` documents how to hash the ELF;
   full reproducible-build verification is a release task, not a CI gate today.
 - **Network stack**: Any future networking must be treated as untrusted
   input to the kernel, with fuzzing and the same ESR-classified panic codes.
