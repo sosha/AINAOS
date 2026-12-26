@@ -27,11 +27,19 @@ const static u32 mtk_wcn_cmb_sdio_eint_m_gpio = GPIO_WIFI_EINT_PIN_M_GPIO;
 - `:137` `mt_eint_unmask(mtk_wcn_cmb_sdio_eint_num)` (WLAN wake enable) / `:156` `mt_eint_mask(...)` (disable).
 - The pin/EINT *numbers* (`GPIO_WIFI_EINT_PIN`, `CUST_EINT_WIFI_NUM`) come from DCT `cust_gpio_usage.h`/`cust_eint.h` (undecodable `codegen.dws`) — value not in tree; the stock EINTC table (`input.md`: WIFI/WLAN EINT) is the authoritative source.
 
-### Modem CCCI + shared-memory carve-out (DTSI — answers a ccci.md gap)
-`arch/arm64/boot/dts/mt6795.dtsi`:
-- `:143-153` `reserved-memory`: `reserve-memory-ccci_md1 { compatible="reserve-memory-ccci_md1"; no-map; size=<0 0x5200000>; /* md_size+smem_size */ alignment=<0 0x2000000>; alloc-ranges=<0 0x40000000 0 0xC0000000>; };` → **the modem/CCCI reserved-memory region is `0x40000000`..(+`0xC0000000` span), size `0x5200000` (≈82 MB), 32 MiB-aligned** — this is the answer to the "unknown carve-out address" in `ccci.md` §1 (the DTS node, not `/proc/iomem`).
-- `:1457-1470` `MDCLDMA@0x200F0000 { reg=<0x200F0000 0x3000(AP CLDMA)>, <0x200E0000 0x3000(MD CLDMA)>, <0x1020A000 0x1000(AP CCIF)>; interrupts=<0 234 0x4>, <0 140 0x8>, <0 233 0x2(MD1 WDT)>; cldma major=184; md_smem_size=<0x200000>; }` → corroborates `stock-runtime.md` DMALDMA bases **and** the `md_smem_size 0x200000` (2 MB) already noted in `ccci.md`.
-- `:481-490` `AP_CCIF0@0x1020A000` (irq `0 140 0x8`) + `MD_CCIF0@0x1020B000`.
+### Stock DTB cross-check (2026-12-16) — `rea-work/boot_dtb.dts`
+Extracted from `reference/firmware/boot.img` @`0x62517f` (see `audio.md`/`keypad.md` for extraction notes):
+- **`WIFI@4` EINT**: `interrupts = <0x04 0x08>` (EINT 4, level-high-ish 0x8), `debounce = <0x04 0x00>` — `boot_dtb.dts:325-329`. Physical GPIO number still DCT-gated (no pinctrl overlay in DTB).
+- **`mt3326-gps`**: `mt3326-gps@0xffffffff { compatible = "mediatek,mt3326-gps"; }` (`:841-843`) — GPS is an **internal MT3326 die inside the MT6630 combo package** (no external GPS chip node), confirming the combo handles GPS via WMT/STP.
+- Sensor platform nodes (`hwmsensor@0`, `gsensor@0`, `als_ps@0`, `gyroscope@0`, `barometer@0`, `msensor@0`, `orientation@0`, `batchsensor@0` + `m_*_pl` platform drivers, `:1515-1570`) — device-tree stubs only; no bus/addr details (they come from the cust files, see `sensors.md`).
+
+### Modem CCCI + shared-memory carve-out (stock DTB — authoritative)
+`rea-work/boot_dtb.dts`:
+- `:147-153` `reserved-memory`: `reserve-memory-ccci_md1 { compatible="reserve-memory-ccci_md1"; no-map; size=<0 0x4200000>; /* 66 MB */ alignment=<0 0x2000000>; alloc-ranges=<0 0x40000000 0 0xc0000000>; };` → **stock carve-out is 66 MB, not the BSP DTSI's 82 MB** (`mt6795.dtsi:147-153`) — a real build discrepancy; stock is authoritative for AINAOS.
+- `:1471-1481` `MDCLDMA@0x200F0000 { reg=<0x200f0000 0x3000>, <0x200e0000 0x3000>, <0x1020a000 0x1000>; interrupts=<0 0xea 0x4>, <0 0x8c 0x8>, <0 0xe9 0x2>; cldma,major=0xb8; md_smem_size=<0x200000>; }` — corroborates `stock-runtime.md` DMALDMA bases and the 2 MB shared-memory size.
+- `:560-569` `AP_CCIF0@0x1020A000` (irq `0 0x8c 0x8` = 140) + `MD_CCIF0@0x1020B000`.
+
+See `ccci.md` for the full updated carve-out table.
 
 ## What #119 must still produce (stock-kernel / closed-`.ko` path)
 

@@ -137,13 +137,13 @@ wait "$qpid" 2>/dev/null || true
 # --- In-guest assertions ------------------------------------------------------
 # Boot logs stage records unconditionally (boot/start.S #108) plus the
 # shell_run SHELL_MARK expdb records: on bare QEMU the stub base is
-# unset so all of them drop (dropped=5 as of 67e88de) before the shell
-# sets a real base. That counter survives expdb_init. (Was dropped=2
-# before the touch bring-up added marker logs; verified pre-existing
-# at 67e88de, independent of the fonts change.)
-grep -qF "expdb: valid=1 base=173312 seq=2 slot=1 records=0 written=1 werr=0 dropped=5" "$log" \
+# unset so all of them drop (dropped=6 as of ac6b8dd, which added the
+# LED/expdb markers in start.S; was dropped=5 at 67e88de, dropped=2
+# before the touch bring-up added marker logs) before the shell sets a
+# real base. That counter survives expdb_init.
+grep -qF "expdb: valid=1 base=173312 seq=2 slot=1 records=0 written=1 werr=0 dropped=6" "$log" \
     && ok "first expdb command: init ok at expdb+8MiB (lba 173312), seq=1 logged" \
-    || bad "first expdb status line mismatch (want valid=1 base=173312 seq=2 slot=1 records=0 written=1 werr=0 dropped=5)"
+    || bad "first expdb status line mismatch (want valid=1 base=173312 seq=2 slot=1 records=0 written=1 werr=0 dropped=6)"
 grep -qF "expdb: valid=1 base=173312 seq=3 slot=2 records=1 written=1" "$log" \
     && ok "second expdb command: re-scan resumed at seq=2 (persistence), logged seq=2" \
     || bad "second expdb status line mismatch (want seq=3 slot=2 records=1)"

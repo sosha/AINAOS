@@ -62,23 +62,6 @@ SECTIONS
         __bss_end = .;
     }
 
-    /* TTF rasterizer scratch arenas (fb_ttf.S): ~1.2 MB of buffers that
-     * are fully overwritten before use, so no zero-init (NOLOAD). Placed
-     * after .bss for the same ADR-range reason as .fontdata below;
-     * reached via ADRP only. (Mirror of boot/linker.ld.) */
-    .ttfscratch (NOLOAD) : {
-        *(.ttfscratch)
-    }
-
-    /* AT-packed after .data exactly like boot/linker.ld: without the
-       LMA packing the flat binary carries a multi-MB zero hole for
-       .bss and the stage-1 loader's payload cap rejects it (#145). */
-    .fontdata : AT(__bss_start) {
-        __fontdata_start = .;
-        *(.fontdata)
-        __fontdata_end = .;
-    }
-
     __aina_end = .;
 
     /DISCARD/ : {

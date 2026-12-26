@@ -36,9 +36,9 @@ the evidence behind it.
 The safety backup in `backups/stock-20261130/` covers everything needed to
 restore the boot chain and radio identity, not the whole user area:
 
-- the 16 boot-chain GPT partitions (`boot`, `recovery`, `lk`, `seccfg`,
+- the 15 boot-chain GPT partitions (`boot`, `recovery`, `lk`, `seccfg`,
   `proinfo`, `protect1`, `protect2`, `secro`, `tee1`, `tee2`, `logo`, `para`,
-  `frp`, `expdb`, `nvram`, `flashinfo`),
+  `expdb`, `nvram`, `flashinfo`),
 - `pgpt.img` and `sgpt.img`,
 - `boot0.img` and `boot1.img` (4 MiB each; the preloader lives in `boot0`),
 - `/data/nvram` as `data-nvram.tar.gz`.

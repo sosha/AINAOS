@@ -48,6 +48,22 @@ else
 fi
 rm -f "$log1"
 
+# Early-boot task_sleep regression (2026-12-17 hardware no-boot): the
+# SCHED_DEMO path calls task_sleep with IRQs still masked; the udelay
+# fallback must let boot proceed and print the marker.
+log1b=$(mktemp)
+set +e
+timeout 3 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
+    -display none -serial stdio -nic none \
+    -kernel build/ainaos.qemu.scheddemo.elf </dev/null >"$log1b" 2>&1 200>&-
+set -e
+if grep -q "SLPGUARD" "$log1b"; then
+    echo "  ok: task_sleep with IRQs masked falls back to udelay (SLPGUARD)"
+else
+    echo "  FAIL: task_sleep parked with IRQs masked (no SLPGUARD)"
+    fail=1
+fi
+
 # --- Part 2: register/time/sleep stress (core self-test image) --------
 make --no-print-directory PLATFORM=qemu coreelf >/dev/null
 
@@ -144,10 +160,11 @@ rm -f "$log5"
 
 if [ "$fail" -ne 0 ]; then
     echo "--- serial log ---"
-    sed 's/\r$//' "$log2"
+    sed 's/\r$//' "$log3"
     echo "RESULT: FAIL"
     exit 1
 fi
 
+rm -f "$log3"
 rm -f "$log2"
 echo "RESULT: PASS (alternation, sleep guard, register/time/sleep stress, task table, sync, EL0 timer preemption, threads)"

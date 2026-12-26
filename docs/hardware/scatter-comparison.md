@@ -42,7 +42,7 @@ addresses/sizes substituted from the device GPT. The three sentinel entries
 keep factory values (`flashinfo` `0xFFFF0084`, `sgpt` `0xFFFF0004`, factory
 `userdata` size `0x60000000`) — none of them is ever downloaded, and the
 `boot` entry is identical to the verified map (`0x1D20000`, size
-`0x1000000`). `frp` is omitted (not in the factory template; never flashed).
+`0x1000000`).
 This copy recovered a bootlooping device by flashing only `boot`; procedure:
 Download Only, tick BOOT only, set its Location to the stock `boot.img`,
 click Download, then connect the powered-off phone on USB (no buttons).

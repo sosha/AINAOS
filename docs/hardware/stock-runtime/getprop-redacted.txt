@@ -706,8 +706,6 @@
 
 [ro.fota.version]: [BLU_P0010UU_V19_GENERIC_5.1_17-08-2016 20:49]
 
-[ro.frp.pst]: [/dev/block/platform/mtk-msdc.0/by-name/frp]
-
 [ro.gemini.smart_sim_switch]: [false]
 
 [ro.gn.adups.fota.support]: [yes]

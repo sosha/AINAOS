@@ -158,6 +158,7 @@ def pack(
     kernel: bytes,
     ramdisk: bytes = b"",
     second: bytes = b"",
+    dtb: bytes = b"",
     page_size: int = PAGE_SIZE,
     kernel_addr: int = KERNEL_ADDR,
     ramdisk_addr: int = RAMDISK_ADDR,
@@ -181,6 +182,13 @@ def pack(
 
     header = bytearray(page_size)
     header[OFF_MAGIC:OFF_MAGIC + 8] = MAGIC
+    # kernel_size counts the whole kernel blob LK hands to boot_linux_fdt.
+    # For --mtk-gz-dtb that is gzip(kernel) + FDT, as in the stock BLU Pure
+    # XL boot.img (kernel_size 0x629DA1 with the DTB at 0x623888 inside it)
+    # and as in both images that booted on 2026-12-13/14. Do NOT move the
+    # DTB into a separate section outside kernel_size: that format has
+    # never booted on this device (commit ac6b8dd tried it; the Dec 18
+    # image built that way did not run).
     struct.pack_into("<I", header, OFF_KERNEL_SIZE, len(kernel))
     struct.pack_into("<I", header, OFF_KERNEL_ADDR, kernel_addr)
     struct.pack_into("<I", header, OFF_RAMDISK_SIZE, len(ramdisk))
@@ -282,7 +290,12 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+    dtb = b""
     if args.mtk_gz_dtb:
+        # Proven-on-device format (2026-12-13/14 boots, stock layout): the
+        # FDT is appended to the gzip stream and kernel_size covers both.
+        # LK's mtk boot_linux_fdt finds the FDT after the decompressed
+        # kernel; a separate non-counted section has never booted here.
         kernel = gzip.compress(kernel, mtime=0) + build_minimal_mt6795_dtb()
     ramdisk = b""
     if args.ramdisk:
@@ -297,6 +310,7 @@ def main() -> int:
         kernel,
         ramdisk,
         second,
+        dtb=dtb,
         page_size=args.page_size,
         kernel_addr=args.kernel_addr,
         ramdisk_addr=args.ramdisk_addr,
@@ -344,6 +358,8 @@ def main() -> int:
     print("boot.img generated")
     print(f"  total size   : {len(img)} bytes (limit {BOOT_PARTITION_LIMIT})")
     print(f"  kernel       : {hdr['kernel_size']} bytes @ 0x{hdr['kernel_addr']:08X}")
+    if args.mtk_gz_dtb:
+        print(f"  dtb          : appended to gzip stream, inside kernel_size")
     print(f"  ramdisk      : {hdr['ramdisk_size']} bytes @ 0x{hdr['ramdisk_addr']:08X}")
     print(f"  second       : {hdr['second_size']} bytes @ 0x{hdr['second_addr']:08X}")
     print(f"  tags         : 0x{hdr['tags_addr']:08X}")

@@ -485,6 +485,11 @@ fb_probe_done:
     ldp x23, x24, [sp], #16
     ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
+    cbz x19, 1f                     // no fb from DTB or OVL0: use hardcoded
+    ldp x29, x30, [sp], #16
+    ret
+1:
+    mov x19, #0xF1FC0000            // hardcoded LK framebuffer PA
     ldp x29, x30, [sp], #16
     ret
 

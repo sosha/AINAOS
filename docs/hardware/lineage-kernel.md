@@ -459,7 +459,7 @@ board assignments the kernel tree lacked:
   says 3450 mAh (X2 Xtreme marketing) — internal inconsistency, recorded
   only; AINAOS's voltage curve doesn't depend on either.
 - fstab confirms by-name layout on MSDC0 (system/userdata/cache/
-  protect_f/protect_s/frp), microSD on MSDC1, USB storage via USB3_XHCI;
+  protect_f/protect_s), microSD on MSDC1, USB storage via USB3_XHCI;
   recovery uses the `mt_usb/musb-hdrc.0` gadget path (stock naming).
 
 ## 8. Vendor tree (2026-12-14)

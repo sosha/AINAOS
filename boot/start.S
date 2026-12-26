@@ -91,25 +91,6 @@ eret
 adr x1, __stack_top
 mov sp, x1
 
-// Relocate .fontdata from its packed LMA (right after .data, i.e. at
-// __bss_start) to its VMA after .bss, before the zero loop below
-// overwrites the source hole. No overlap: dst starts at __bss_end,
-// past the end of the source range. (Boot-latency trim: the flat
-// payload carries no multi-MB zero hole for LK to inflate.)
-adrp x0, __bss_start
-add x0, x0, :lo12:__bss_start        // src = LMA
-adrp x1, __fontdata_start
-add x1, x1, :lo12:__fontdata_start   // dst = VMA
-adrp x2, __fontdata_end
-add x2, x2, :lo12:__fontdata_end
-fontdata_copy_loop:
-cmp x1, x2
-b.hs fontdata_copy_done
-ldr x3, [x0], #8
-str x3, [x1], #8
-b fontdata_copy_loop
-fontdata_copy_done:
-
 // Zero .bss. The linker marks it NOLOAD, so the loader may leave it
 // uninitialized (LK does on hardware). Do this before any .bss use.
 adrp x1, __bss_start
@@ -158,6 +139,14 @@ msr vbar_el2, x1
 // Mask all exceptions while we bring up the basics.
 msr daifset, #0xf
 
+// ---- Very early diagnostic: VBAR + exceptions up — red stripe at Y=5 ----
+#ifdef PLATFORM_MT6795
+    mov x0, #5
+    movz w1, #0x00FF
+    movk w1, #0xFF00, lsl #16       // 0xFF0000FF red
+    bl fb_stripe_early
+#endif
+
 // Enable FP/SIMD (NEON) at EL1 and EL0 (CPACR_EL1.FPEN = 0b11, bits [21:20]).
 mrs x0, cpacr_el1
 orr x0, x0, #(3 << 20)
@@ -177,6 +166,14 @@ bl uart_calc_divisor        // x0 = CNTFRQ / (16 * 921600), not a hardcoded gues
 mov x1, x0                  // x1 = divisor
 mov x0, x2                  // restore base for uart_init (issue #91)
 bl uart_init
+
+// ---- Diagnostic: after uart_init — green stripe at Y=15 ----
+#ifdef PLATFORM_MT6795
+    mov x0, #15
+    movz w1, #0xFF00
+    movk w1, #0x00FF, lsl #16       // 0xFF00FF00 green
+    bl fb_stripe_early
+#endif
 
 // Announce ourselves immediately so we see output even if later init hangs.
 adr x0, msg_boot
@@ -331,6 +328,30 @@ bl timer_init
 // read back 0x10) was removed once PMD proved the PMU counter ticks.
 bl platform_init
 
+// ---- Early boot visual diagnostic (no UART on hardware) ----
+// Draws a colored stripe at each major boot stage so a photo of the
+// panel shows exactly how far the kernel got. Red=platform_init,
+// Green=load_stage2_from_cache, Blue=expdb_init. Each marker is
+// independent: if a stripe is missing, the kernel hung before it.
+#ifdef PLATFORM_MT6795
+    mov x0, #0
+    bl gui_fb_init                  // x0 = fb_base
+    mov x24, x0                     // x24 = fb base (preserved across markers)
+    cbz x24, 999f                   // no fb, skip all diagnostics
+    // Marker 1: after platform_init — red stripe at Y=100
+    mov x0, x24
+    bl gui_fb_set_base
+    mov x0, #0
+    mov x1, #100
+    mov x2, #1440
+    mov x3, #32
+    movz w4, #0x00FF
+    movk w4, #0xFF00, lsl #16       // 0xFF0000FF
+    bl gui_fb_draw_rect
+    bl gui_fb_flush
+999:
+#endif
+
 #if defined(PLATFORM_MT6795) && defined(MMC_STAGE_NOTES)
     // TMODE diag (#105/#137): prove timer source selection + PMU
     // liveness in situ before the loader runs. PMD = PMCCNTR delta
@@ -415,6 +436,14 @@ tmode_spin:
 #endif                               // loader call itself hung (mmc_init)
 bl load_stage2_from_cache
 mov x19, x0                        // result: entry PC or -1 (x19 free here)
+
+// ---- Marker 2: after load_stage2_from_cache — green stripe at Y=140 ----
+#ifdef PLATFORM_MT6795
+    mov x0, #140
+    movz w1, #0xFF00
+    movk w1, #0x00FF, lsl #16       // 0xFF00FF00 green
+    bl fb_stripe_early
+#endif
 #if defined(PLATFORM_MT6795) && defined(S2_MARKERS)
     S2_MARK msg_m2, 2040             // strip: loader returned; if this
 #endif                               // shows but M3 never does, fb_ui_render hung
@@ -627,6 +656,15 @@ bl uart_puts
 // stage. Best-effort on every platform: without a GPT/expdb partition
 // (plain QEMU boots) expdb_init fails fast and expdb_log_str just
 // bumps the dropped counter — UART remains the log channel.
+
+// ---- Marker 3: before expdb_init — blue stripe at Y=180 ----
+#ifdef PLATFORM_MT6795
+    mov x0, #180
+    movz w1, #0x0000
+    movk w1, #0xFF00, lsl #16       // 0xFF0000FF blue
+    bl fb_stripe_early
+#endif
+
 bl expdb_init
 mov x0, #3                         // EXPDB_LVL_INFO
 adr x1, msg_expdb_boot_comp
@@ -801,6 +839,12 @@ bl expdb_log_str
 
     // Yield to task 1 so tasks 1 and 2 alternate.
     bl task_yield
+
+    // Expdb log: entering idle loop
+    mov x0, #3
+    adr x1, msg_expdb_park_comp
+    adr x2, msg_expdb_park
+    bl expdb_log_str
     b park_main
 #elif defined(SYNC_SELFTEST)
     // Synchronization acceptance: the waiter must yield with a zero-count
@@ -893,6 +937,12 @@ bl expdb_log_str
 #endif
     msr daifclr, #2
     bl task_yield
+
+    // Expdb log: entering idle loop
+    mov x0, #3
+    adr x1, msg_expdb_park_comp
+    adr x2, msg_expdb_park
+    bl expdb_log_str
     b park_main
 #endif
 
@@ -1042,6 +1092,10 @@ g_dtb_addr:
 .zero 8
 
 .section .text
+msg_sleepguard:
+.asciz "SLPGUARD "
+.align 2                           // keep branch targets word-aligned after the string
+
 msg_t1:
 .asciz "T1 "
 
@@ -1061,6 +1115,243 @@ adr x0, msg_t2
 bl uart_puts
 bl task_yield
 b 1b
+
+// --------------------------------------------------------------------------
+// Sync primitive self-test (issue #171): atomic ops, spinlocks, mutex, sem.
+// --------------------------------------------------------------------------
+// Lock-state constants (mirror kernel/sync.S). Defined here before use:
+// gas forward-references to .equ symbols are fragile, so keep these local.
+.equ SPINLOCK_UNLOCKED, 0
+.equ SPINLOCK_LOCKED,   1
+.equ MUTEX_UNLOCKED,    0
+.equ MUTEX_LOCKED,      1
+
+.section .text
+.align 4
+.type sync_selftest, @function
+sync_selftest:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+
+    adr x0, msg_sync
+    bl uart_puts
+
+    // Test 1: atomic_store / atomic_load. Convention: x0 = ptr.
+    adrp x0, g_sync_test_val
+    add x0, x0, :lo12:g_sync_test_val
+    mov x1, #42
+    bl atomic_store                   // atomic_store(ptr, 42)
+    adrp x0, g_sync_test_val
+    add x0, x0, :lo12:g_sync_test_val
+    bl atomic_load                    // atomic_load(ptr) -> x0
+    cmp x0, #42
+    b.ne sync_fail
+    adr x0, msg_sync_ok1
+    bl uart_puts
+
+    // Test 2: atomic_fetch_add(ptr, 1) -> old value.
+    adrp x0, g_sync_test_val
+    add x0, x0, :lo12:g_sync_test_val
+    mov x1, #1
+    bl atomic_fetch_add               // returns old value in x0
+    cmp x0, #42                       // should return 42 (old value)
+    b.ne sync_fail
+    adrp x0, g_sync_test_val
+    add x0, x0, :lo12:g_sync_test_val
+    bl atomic_load                    // atomic_load(ptr)
+    cmp x0, #43                       // should now be 43
+    b.ne sync_fail
+    adr x0, msg_sync_ok2
+    bl uart_puts
+
+    // Test 3: test-and-set spinlock on a fresh lock. x0 = lock ptr.
+    adrp x0, g_sync_spinlock
+    add x0, x0, :lo12:g_sync_spinlock
+    bl spin_lock                      // spin_lock(&g_sync_spinlock)
+    // Check if lock was actually acquired by reading it
+    ldr w1, [x0]
+    cmp w1, #SPINLOCK_LOCKED
+    b.ne sync_fail
+    bl spin_unlock                    // spin_unlock(&g_sync_spinlock)
+    ldr w1, [x0]
+    cbnz w1, sync_fail                // must be unlocked again
+    adr x0, msg_sync_ok3
+    bl uart_puts
+
+    // Test 4: mutex lock/unlock on a fresh (zeroed) mutex. x0 = mutex ptr.
+    adrp x0, g_sync_mutex
+    add x0, x0, :lo12:g_sync_mutex
+    bl mutex_lock
+    ldr w1, [x0]
+    cmp w1, #MUTEX_LOCKED
+    b.ne sync_fail
+    bl mutex_unlock
+    ldr w1, [x0]
+    cbnz w1, sync_fail
+    adr x0, msg_sync_ok4
+    bl uart_puts
+
+    // Test 5: semaphore. init(2) -> wait x2 -> count 0 -> post -> wait succeeds.
+    adr x0, msg_sync_test5
+    bl uart_puts
+    adrp x19, g_sync_sem
+    add x19, x19, :lo12:g_sync_sem
+    // Check raw value BEFORE init
+    ldr x20, [x19]                       // save sem value in callee-saved x20
+    adr x0, msg_sync_raw
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_nl
+    bl uart_puts
+    // Print semaphore pointer
+    adr x0, msg_sync_ptr
+    bl uart_puts
+    mov x0, x19
+    bl uart_puthex
+    adr x0, msg_nl
+    bl uart_puts
+    mov x0, x19           // x0 = semaphore pointer
+    mov x1, #2            // x1 = initial count
+    bl sem_init
+    // Check initial value
+    ldr x20, [x19]                       // reload sem value into x20
+    adr x0, msg_sync_init
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_nl
+    bl uart_puts
+    cmp x20, #2                       // must be 2 (was set by sem_init)
+    b.ne sync_fail                // exact value check
+    // sem value should be 2
+    mov x0, x19
+    bl sem_wait                       // 2 -> 1
+    adr x0, msg_sync_wait1
+    bl uart_puts
+    ldr x20, [x19]                     // save sem value in callee-saved x20
+    adr x0, msg_sync_after1
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_nl
+    bl uart_puts
+    cbz x20, sync_fail                // must be 1, not 0
+    // sem value should be 1
+    mov x0, x19
+    bl sem_wait                       // 1 -> 0
+    adr x0, msg_sync_wait2
+    bl uart_puts
+    ldr x20, [x19]                     // save sem value in callee-saved x20
+    adr x0, msg_sync_after2
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_nl
+    bl uart_puts
+    cbnz x20, sync_fail               // must be 0 now (fail if nonzero)
+    // sem value should be 0
+    mov x0, x19
+    bl sem_post                       // 0 -> 1
+    adr x0, msg_sync_post
+    bl uart_puts
+    ldr x20, [x19]                     // save sem value in callee-saved x20
+    adr x0, msg_sync_after_post
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_nl
+    bl uart_puts
+    cmp x20, #1                       // must be 1
+    b.ne sync_fail
+    mov x0, x19
+    bl sem_wait                       // 1 -> 0 (succeeds)
+    adr x0, msg_sync_wait3
+    bl uart_puts
+    ldr x20, [x19]                     // save sem value in callee-saved x20
+    adr x0, msg_sync_after3
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_nl
+    bl uart_puts
+    cbnz x20, sync_fail               // must be 0 (fail if nonzero)
+    adr x0, msg_sync_ok5
+    bl uart_puts
+
+    adr x0, msg_sync_pass
+    bl uart_puts
+    b sync_exit
+sync_fail:
+    adr x0, msg_sync_fail
+    bl uart_puts
+sync_exit:
+    ldp x29, x30, [sp], #16
+    ret
+
+.section .rodata
+msg_sync:
+.asciz "SYNC-TEST "
+msg_sync_ok1:
+.asciz "atomic ok "
+msg_sync_ok2:
+.asciz "fetch_add ok "
+msg_sync_ok3:
+.asciz "spinlock ok "
+msg_sync_ok4:
+.asciz "mutex ok "
+msg_sync_ok5:
+.asciz "sem ok "
+msg_sync_test5:
+.asciz "sem_test "
+msg_sync_wait1:
+.asciz "wait1 "
+msg_sync_wait2:
+.asciz "wait2 "
+msg_sync_post:
+.asciz "post "
+msg_sync_wait3:
+.asciz "wait3 "
+msg_sync_init:
+.asciz "init "
+msg_sync_after1:
+.asciz "aft1 "
+msg_sync_after2:
+.asciz "aft2 "
+msg_sync_after_post:
+.asciz "aftP "
+msg_sync_after3:
+.asciz "aft3 "
+msg_sync_raw:
+.asciz "raw "
+msg_sync_ptr:
+.asciz "ptr "
+msg_nl:
+.asciz "\r\n"
+msg_sync_pass:
+.asciz "PASS\r\n"
+msg_sync_fail:
+.asciz "FAIL\r\n"
+msg_dummy1:
+.asciz "D1 "
+
+.section .bss
+.align 4
+.global g_sync_test_val
+g_sync_test_val:
+    .zero 8
+.align 4
+.global g_sync_spinlock
+g_sync_spinlock:
+    .zero 4
+.align 4
+.global g_sync_mutex
+g_sync_mutex:
+    .zero 4
+.align 4
+.global g_sync_sem
+g_sync_sem:
+    .zero 8
 
 .section .bss
 .align 12

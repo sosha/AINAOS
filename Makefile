@@ -325,6 +325,19 @@ $(SOAK_ELF): $(PAYLOAD_SRCS) $(LDS) $(SOAK_SYMTAB)
 
 soakelf: $(SOAK_ELF)
 
+# Sync primitive self-test (issue #171): atomic ops, spinlocks, mutex, sem.
+$(SYNC_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+	@mkdir -p $(BUILD)
+	$(CC) $(AARCH64_FLAGS) -DSYNC_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
+
+$(SYNC_SYMTAB): $(SYNC_NOSYM) $(GEN_SYMTAB)
+	$(PYTHON) $(GEN_SYMTAB) --elf $(SYNC_NOSYM) --out $@
+
+$(SYNC_ELF): $(PAYLOAD_SRCS) $(LDS) $(SYNC_SYMTAB)
+	$(CC) $(AARCH64_FLAGS) -DSYNC_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SYNC_SYMTAB)
+
+syncelf: $(SYNC_ELF)
+
 # T1/T2 scheduler demo image (issue #24 acceptance: visible alternation).
 $(SCHED_NOSYM): $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
@@ -978,6 +991,7 @@ help:
 	@echo "  make faultelf   build the fault self-test image (issue #21)"
 	@echo "  make coreelf    build the timer/scheduler self-test image (#23/#24)"
 	@echo "  make buddyelf   build the buddy allocator self-test image (#168)"
+	@echo "  make syncelf    build the sync primitive self-test image (#171)"
 	@echo "  make scheddemo  build the T1/T2 scheduler demo image (#24)"
 	@echo "  make syncelf    build the synchronization self-test image (#212)"
 	@echo "  make shellpoll  build the polled-RX shell image (MT6795 fallback)"

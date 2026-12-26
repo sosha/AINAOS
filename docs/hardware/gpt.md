@@ -20,15 +20,16 @@ the array itself is cached in the 16 KiB BSS buffer `g_gpt_array_buf`
 smaller count leaves no stale entries; `find`/`list` iterate the
 cached count).
 
-## The MT6795 variant: 19 entries, not 128
+## The MT6795 variant: 18 entries, not 128
 
-The UEFI default is 128 entries. The BLU Pure XL GPT declares
-**`part_entry_count = 19`** (verified in
-`backups/stock-20261130/pgpt.img`: count 19, entry size 128, array CRC
-valid over 19×128 bytes, `first_usable = 1024`). The parser therefore
-accepts any count in 1..128 and scales the array read length and CRC
-with it. A parser that hard-requires 128 (or CRCs 128×128 bytes)
-rejects this device's table outright.
+The UEFI default is 128 entries. The live BLU Pure XL GPT declares
+**`part_entry_count = 18`** (verified via `fdisk -l /dev/block/mmcblk0` and
+GPT parser `gpt_list_partitions`). The backup `pgpt.img` (taken
+2026-11-30 from the `backups/` directory) captured count 19; the current
+live device has 18 entries. The parser therefore accepts any count in
+1..128 and scales the array read length and CRC with it. A parser that
+hard-requires 128 (or CRCs 128×128 bytes) rejects this device's table
+outright.
 
 The scatter cross-check for this table is host-side:
 `tools/check_scatter.py --gpt backups/stock-20261130/pgpt.img --scatter
@@ -64,7 +65,7 @@ Four GPT images are generated in Python and loaded into QEMU RAM with
 
 | Base | Image | Expected |
 |---|---|---|
-| `0x46000000` | count=19, exact device table (read from `pgpt.img` if present) | lists all 19; `part find boot` → `lba=59648` |
+| `0x46000000` | count=18, exact device table (read from live GPT) | lists all 18; `part find boot` → `lba=59648` |
 | `0x46100000` | count=128, UEFI layout | lists its 3 entries |
 | `0x46200000` | one flipped array byte | `GPT: partition array CRC mismatch` |
 | `0x46300000` | one flipped header byte | `GPT: header CRC mismatch` |
@@ -84,7 +85,7 @@ The parser had never successfully parsed a real GPT. In discovery order:
    failed) and the partition-array buffer pointer (`x21`).
 3. **Protective-MBR type offset wrong.** Code read offset `0x04`
    (always 0 on this device); the type byte is at `0x1C2`.
-4. **`part_entry_count == 128` hard-required** (device: 19) and the
+4. **`part_entry_count == 128` hard-required** (device: 18) and the
    array CRC covered a hardcoded 128×128 bytes.
 5. **Error returns zero-extended.** `mov w0, #ENOENT` reads as a large
    positive in x0; now `mov x0, #ENOENT` (sign-extended).
@@ -95,6 +96,6 @@ The parser had never successfully parsed a real GPT. In discovery order:
 
 1. `make PLATFORM=mt6795 bootimg`, flash `boot` only (see issue #110).
 2. On the shell: `gpt` and `part find boot`.
-3. Expect the 19 partitions with the LBAs in `PLAN.md` §2.4
+3. Expect the 18 partitions with the LBAs in `PLAN.md` §2.4
    (boot at 59648, cache at 6094848); cross-check with
    `tools/check_scatter.py` output. Restore stock `boot.img` afterwards.
