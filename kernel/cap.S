@@ -173,6 +173,41 @@ cap_fn_app:
     ldp x29, x30, [sp], #16
     ret
 
+// cap_fn_app(x0 = cap_entry_ptr) -> launch the windowed EL0 demo app
+// (kernel/win.S); result string in g_cap_last_msg.
+cap_fn_app:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, xzr, [sp, #-16]!
+    bl win_launch
+    mov x20, x0                      // pid (>0) or -errno
+    adrp x21, g_cap_last_msg
+    add x21, x21, :lo12:g_cap_last_msg
+    mov x0, x21
+    cmp x20, #0
+    b.gt 1f
+    adr x1, msg_cap_app_err
+    bl cap_append
+    mov x21, x0
+    neg x1, x20
+    mov x0, x21
+    bl cap_append_dec
+    b 2f
+1:
+    adr x1, msg_cap_app_ok
+    bl cap_append
+    mov x21, x0
+    mov x1, x20
+    mov x0, x21
+    bl cap_append_dec
+2:
+    mov x0, x20                      // propagate win_launch result (pid / -errno)
+    ldp x21, xzr, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
 // cap_invoke(x0 = action_id_cstr) -> x0 = 0 on match, -1 if unknown
 .global cap_invoke
 .type cap_invoke, @function
@@ -363,6 +398,10 @@ cap_dump:
 cap_id_sys:  .asciz "SYS.INFO"
 cap_nm_sys:  .asciz "System Telemetry"
 cap_pr_sys:  .asciz "status"
+
+cap_id_app:  .asciz "APP.DEMO"
+cap_nm_app:  .asciz "Windowed Demo App"
+cap_pr_app:  .asciz "appdemo"
 
 cap_id_app:  .asciz "APP.DEMO"
 cap_nm_app:  .asciz "Windowed Demo App"

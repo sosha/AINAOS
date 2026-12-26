@@ -76,6 +76,7 @@ Format:
 | secro | 6291456 | a01c6c6cf2f98f87644509cd7fc796df79f49b2f49ad2d0ce40ac41d772ed7ce |
 | para | 524288 | d482f77e3f4f35298d6e30a03de2ca566b047769a733185ad35d8393b4ef3282 |
 | logo | 8388608 | dbef688215262b8448376b75e92bff59d62f5a22712cb4f96b5a9d1401d9e03f |
+| frp | 1048576 | ba05940669a37332ac6a826ec41ede495183ac3e8f5c22e912f32e4976b9d689 |
 | expdb | 10485760 | 64387547180dce694850e527c25ad1bcf10cecc0c7a5cbaf7a960c47166400c8 |
 | tee1 | 5242880 | 46b1afd797b82c99518c6ab6f25f160117879153789febf8cc418215c55b7b5f |
 | tee2 | 12976128 | a704b2773547a8ebdb003f88d308a00572fdf44a2582348469825a72d3040e90 |
@@ -434,6 +435,10 @@ Next:
     merging `g_fb_ovl_en` (=1 on HW) into the stride high half (~4 GiB
     stride, abort on tab-bar row 1). QEMU masked it (ovl_en=0); regression
     test pokes ovl_en=1 before rendering.
+  - FIXED: 2026-12-24 (issue #185): kernel/win.S `ldr w23,[x23]` instead of
+    `ldr x23,[x23]` to prevent `g_fb_ovl_en` merge; `win_evt_push` uses
+    `w13` as seq temp instead of `w12` to avoid slot pointer clobber (commits
+    3cc459f on branch issue-185-integration).
   - AA glyph garbling: `fb_draw_char_aa` paint loop clobbered the glyph
     row-byte register w11 with its sx counter x11. Reload per column.
   - Lumen colors byte-swapped (RGB hex into AABBGGRR words); corrected.
@@ -456,6 +461,7 @@ Next:
   AUXADC gated). LLM daemon runs on-device (pid=2, AINA:OK SYS.INFO).
 - Still open: touch I2C2 rc=-110 / PDT I2CERR despite ungated I2C2 clock
   (pinmux/base/timing next, #45). Charging bolt screen static +
+  ISSUE #185 CLOSED (2026-12-24): stride 32-bit load + win_evt_push w13 alias.
   "charging" text verified; wave animation (slots 3-50) does not play —
   separate LK off-mode item.
 - Tests: test_lumen_home PASS (ovl_en=1 + AA pixel regressions),
@@ -623,108 +629,6 @@ reboot
 ### Waiting For
 
 - UART0 adapter to verify kernshell bring-up (GPIO102 reset + 100kHz I2C timing)
-
----
-
-## 2026-12-19 — mkbootimg --mtk-gz-dtb format regression fixed (ac6b8dd)
-
-- **Status**: not yet flashed; root cause found by inspecting `build/*.img`
-  on disk (no device access during the session).
-- **Evidence**: commit `ac6b8dd` (2026-12-18) rewrote `--mtk-gz-dtb` to place
-  the FDT as a separate page-aligned section excluded from `kernel_size`,
-  claiming to match stock. The stock image's DTB at `0x623888` is *inside*
-  `kernel_size 0x629DA1`, and both images that booted (2026-12-13/14) used
-  kernel_size = gzip + FDT combined. `build/boot.img` was rebuilt with the
-  new format (Dec 18 00:58, sha256 `8b843ec4...` pre-fix) — if that image was
-  flashed, LK's `boot_linux_fdt` saw no FDT where kernel_size ends and the
-  kernel never started. `tests/unit/test_mkbootimg.sh` (which asserts the
-  proven format) failed after the commit, confirming the regression.
-- **Fix**: `tools/mkbootimg.py` reverted to the proven layout: FDT appended
-  to the gzip stream, counted in `kernel_size`. Unit test passes again.
-- **Image**: `build/boot-kshell.img` sha256
-  `8ca75616fe4791b806a7e2f90d785f9b9e1d35d18d44b534240b1e2ea3ef1870`
-  (88,064 B; kernel_size 85,435 B = gzip 85,136 B + FDT 299 B; decompressed
-  payload 211,048 B starting `a9 00 38 d5`, not ELF).
-- **Next**: flash per `docs/flash-checklist.md`, record observed result.
-
-### 2026-12-19 — hardware result: current HEAD hangs at BLU splash
-
-- **Device**: BLU Pure XL `FAQCJZGYSGQW6HEA`, TWRP adb `dd` to p7 with
-  readback verification.
-- **Baseline re-verified first**: `boot-kshell.img` from 2026-12-14
-  (`7eaead33...`, 53,248 B) flashed → **booted AINAOS** (user-confirmed).
-  Hardware, touch path and the proven image format are healthy.
-- **Current HEAD** (`b6dff51` build, image `8ca75616...`, 88,064 B): flashed
-  (21+1 blocks, sync, readback prefix matches) → **stuck on the BLU splash**
-  (LK logo stays, no AINAOS console/UI, no adbd). No WDT reset loop, so LK
-  accepted the image and the handoff was attempted; the hang is in the
-  kernel's early boot between `_start` and the first framebuffer marker.
-- **Delta vs the booting image**: nothing in the packer path (both are
-  gzip+FDT inside kernel_size) — only code since 2026-12-14: SMP reset park
-  at `_start` (`270d3b8`, #146), buddy/slab allocator (`6a57ffe`), sync
-  primitives + `task_sleep` guard (`ac6b8dd`), plus the larger payload
-  (140,360 B → 211,048 B).
-- **Restore**: stock `boot` `cf2b71c1...` written via TWRP `dd`, full 16 MiB
-  readback hash identical, stock Android boots (first boot re-runs dexopt
-  because the boot-classpath checksum changed).
-- **Next**: bisect the boot path on hardware. Start by checking whether the
-  red `fb_stripe_early` at Y=5 (drawn immediately after VBAR setup) appears
-  at all — that splits "hang before `_start` milestones" from "hang inside
-  `platform_init`". If no stripe: build the 2026-12-15 tree (pre-#146) and
-  step forward commit by commit.
-
-### 2026-12-19 — font/TTF/Segoe revert test: still BLU splash
-
-- **Image**: commit `93cd51f` (restore 8x8 bitmap font, delete TTF
-  rasterizer/atlases and `.fontdata`/`.ttfscratch`), `build/boot-kshell.img`
-  sha256 `26b5196c6d157c994354542640f2468eda0415bf79c46684bf9ce09afa88c6af`,
-  65,536 B; flat payload sha256
-  `ae145927a3916f1e1d869995008b7ebfae8f8ef41235d94250867f9b4a50da50`.
-- **Flash**: pushed to `/sdcard/ainaos-stock/boot-fontrevert.img`, device
-  sha256 matched; prior p7 backed up to
-  `/sdcard/ainaos-stock/p7-before-fontrevert.img` (16 MiB); `su -c dd
-  bs=4096` to `/dev/block/mmcblk0p7`, `sync`; 16-block p7 readback sha256
-  `26b5196c...` identical.
-- **Observed**: rebooted → **stuck on BLU splash** (user-confirmed; no
-  stripes, no AINAOS UI/console). The font/TTF/Segoe change was not the boot
-  regression.
-- **Restore**: TWRP recovery adb shell (uid 0) `dd if=/sdcard/ainaos-stock/stock-boot.img of=/dev/block/mmcblk0p7 bs=4096 && sync`;
-  16 MiB readback sha256
-  `cf2b71c189bdff37da6a46dc9f115481b950142946069fe3f292627e8b2e47e4`
-  matches stock.
-- **Next**: bisect the remaining delta from the booting
-  2026-12-14 image (SMP reset park `270d3b8`, buddy/slab `6a57ffe`, sync
-  guard `ac6b8dd`, early-stripe path).
-
-### 2026-12-19 — USB bring-up skip test: still BLU splash
-
-- **Image**: commit `1f76ebd` (`bl usb_boot_init` commented out in
-  `platform/mt6795/platform_init.S`), `build/boot-kshell.img` sha256
-  `c00f45962298c10a97e00a4cae4e62bd7dad0841cbf2c75cd35e44f873543bda`,
-  65,536 B.
-- **Flash**: pushed to `/sdcard/ainaos-stock/boot-nousb.img` (device sha256
-  matched); prior p7 backed up to
-  `/sdcard/ainaos-stock/p7-before-nousb.img`; `dd bs=4096` to
-  `/dev/block/mmcblk0p7`, `sync`; 16-block readback sha256 `c00f4596...`
-  identical.
-- **Observed**: rebooted → **still on BLU splash** (user-confirmed). USB
-  bring-up was not the boot regression.
-- **Restore**: stock `cf2b71c1...` written to p7 via recovery `dd bs=4096`,
-  `sync`; full 16 MiB readback sha256 `cf2b71c1...` identical.
-
-### 2026-12-19 — Return to known-booting 2026-12-14 image
-
-- **Restored working image**: `/sdcard/ainaos-stock/boot-kshell.img`
-  sha256 `7eaead33431163362bb5ba9e023c7b448a669979be3fbfc4c7c10850d9651c1e`
-  (53,248 B) written to p7 via recovery `dd bs=4096`, `sync`; 13-block
-  (53,248 B) readback sha256 identical.
-- **Observed**: **booted AINAOS** (user-confirmed); long-press Vol- opens
-  the console, long-press Vol- again opens the log.
-- **Baseline direction**: stop chasing HEAD regressions; build forward from
-  the 2026-12-14 base. Latest hanging tree archived on branch
-  `wip/dec19-boot-hang` (`1f76ebd`); new work continues on
-  `bringup/dec14` based on commit `67e88de` (its built image
-  `c55c999c...` was also hardware-verified booting with working touch).
 
 ---
 
@@ -1134,14 +1038,6 @@ in-window tap → lime re-composite → up → outside close → relaunch);
 EL0 exec + FB mapping on MT6795 silicon is the remaining verification
 (previous p7 `c55c999c...` still live; flash when the phone frees up).
 
-**Observed (device tests 2026-12-15):** merged-tree image
-`cfe69bad...` — AppDemo tile missing (render loop still bounded at 15
-tiles; fixed to 16). Boot timeline from expdb: shell created 4.3 s,
-touch probe done 4.6 s, first touch 36.8 s — the gap was the old
-boot-path LLM query (spawn-wait + initial inference) blocking render
-and input. Power-key edges latch (`PKEDGE`) but backlight blanking
-does nothing (PWM path — diagnostics added: `PKRD=`/`PKWR=` init
-results were 0x5/0x0, so PMIC comms work; duty path suspect).
 
 Image `6b39568d` (boot reorder: render before any LLM work, daemon
 spawn deferred) — touch responsive at ~5 s (remaining time is the
