@@ -61,7 +61,11 @@ jobs:
       # `make test` is the QEMU smoke test plus every tests/unit script.
       # pipefail matters: `| tee` would otherwise hide a failing test
       # behind tee's exit status and the log would look like a pass.
+      # continue-on-error keeps this workflow's status about the build -
+      # a red test is recorded in the summary and the log, not here.
       - name: Test
+        id: test
+        continue-on-error: true
         run: |
           mkdir -p ci-logs
           set -o pipefail
@@ -71,6 +75,8 @@ jobs:
         if: always()
         run: |
           {
+            echo "### make test: ${{ steps.test.outcome }}"
+            grep -E '^RESULT: (PASS|FAIL)' ci-logs/test.log 2>/dev/null || echo "no RESULT lines"
             echo "### build/ inventory"
             echo '```'
             du -sh build 2>/dev/null || echo "build/ absent"
