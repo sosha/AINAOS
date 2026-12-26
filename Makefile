@@ -941,15 +941,30 @@ log:
 	@test -f $(EXPDB_DUMP) || { echo "No $(EXPDB_DUMP); dump the expdb partition first (see docs/hardware/expdb.md)."; exit 1; }
 	$(PYTHON) tools/expdb_decode.py $(EXPDB_DUMP)
 
+# AINAOS_KNOWN_FAILING: space-separated test basenames that are allowed to fail,
+# each tracked by an open issue. Empty by default so `make test` is a real gate;
+# CI passes the list so one pre-existing bug does not hide every other failure.
+# Every skipped test is printed in the summary - do not let the list grow stale.
 # Build the selected platform flavor first: this catches assembler/linker
 # regressions (e.g. an unencodable immediate) that a smoke-only run misses.
 test: check build
 	bash tests/toolchain/run.sh
-	@for t in tests/unit/*.sh; do \
+	@passed=0; failed=0; known=0; failed_list=; known_list=; \
+	for t in tests/unit/*.sh; do \
 		[ -e "$$t" ] || continue; \
 		echo "== $$t =="; \
-		bash "$$t" </dev/null || exit 1; \
-	done
+		if bash "$$t" </dev/null; then \
+			passed=$$((passed+1)); \
+		elif echo " $(AINAOS_KNOWN_FAILING) " | grep -q " $$(basename $$t .sh) "; then \
+			known=$$((known+1)); known_list="$$known_list $$t"; \
+		else \
+			failed=$$((failed+1)); failed_list="$$failed_list $$t"; \
+		fi; \
+	done; \
+	echo "== summary: $$passed passed, $$known known-failing, $$failed failed =="; \
+	if [ -n "$$known_list" ]; then echo "known-failing (tracked, not gate failures):$$known_list"; fi; \
+	if [ "$$failed" -ne 0 ]; then echo "failed:$$failed_list"; exit 1; fi; \
+	exit 0
 
 SELFTEST_LOG := /tmp/ainaos_selftest.log
 

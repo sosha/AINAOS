@@ -336,9 +336,11 @@ memsvc_do_launch:
     b.eq memsvc_launch_fail
     mov x19, x0
 
-    mov x0, x19
-    mov x1, #0                       // background service priority
-    bl task_set_priority
+    // Priority 0 (background) is unreachable here: sched_pick_locked always
+    // prefers any READY task with a higher priority, and the shell is READY
+    // while it waits on the mailbox, so the daemon would never be scheduled
+    // and memsvc_ensure would spin out waiting for the magic. Inherit the
+    // same service priority the other resident daemons use (#285).
 
     adrp x9, g_memsvc_pid
     add x9, x9, :lo12:g_memsvc_pid

@@ -76,20 +76,28 @@ expect() {
     grep -qF "$1" "$log" && ok "$2" || bad "$2 (missing: $1)"
 }
 
+# The queried value is printed on its own line; the command echo also
+# contains it, so count value lines rather than grepping the string.
+expect_value() {
+    local n
+    n=$(grep -cE '^pv1' "$log" 2>/dev/null || true)
+    [ "$n" -ge "$1" ] && ok "$2" || bad "$2 (pv1 lines=$n < $1)"
+}
+
 sh_send "aimem pk1 pv1" || bad "aimem store timed out"
-expect "aimem: stored" "store acknowledged (write-through)"
+expect "aimem stored OK" "store acknowledged (write-through)"
 
 sh_send "aimem pk1" || bad "aimem query timed out"
-expect "aimem: pv1" "query hits in SHM before wipe"
+expect_value 1 "query hits in SHM before wipe"
 
 sh_send "memwipe" || bad "memwipe timed out"
 expect "memwipe: ok" "memwipe ran"
 
 sh_send "aimem pk1" || bad "post-wipe query timed out"
-expect "aimem: pv1" "value survives wipe (reloaded from /memsvc.bin)"
+expect_value 2 "value survives wipe (reloaded from /memsvc.bin)"
 
 sh_send "aimem nope" || bad "negative query timed out"
-expect "aimem: not found" "unknown key still not found after reload"
+expect "aimem not found" "unknown key still not found after reload"
 
 exec 3>&- 2>/dev/null || true
 kill "$qpid" 2>/dev/null || true

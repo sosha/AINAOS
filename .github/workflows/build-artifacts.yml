@@ -66,6 +66,10 @@ jobs:
       - name: Test
         id: test
         continue-on-error: true
+        env:
+          AINAOS_KNOWN_FAILING: >-
+            test_appdemo test_expdb test_fb test_lumen_home
+            test_memsvc_persist test_smp
         run: |
           mkdir -p ci-logs
           set -o pipefail

@@ -68,9 +68,26 @@ jobs:
 
       # `make test` includes tests/unit/test_boot_prompt.sh, which boots the
       # QEMU image and asserts the "AINAOS> " prompt appears within 5 s.
+      # pipefail is required: without it the step's status is tee's, so every
+      # failing test would be reported as a pass (#305).
       - name: Test (QEMU smoke + unit tests)
+        env:
+          # Pre-existing failures, each tracked by an open issue. Listing them
+          # here keeps the gate real - any test not on this list that fails
+          # fails CI - without six known bugs hiding every other regression.
+          # Remove a name when its issue is fixed; never add one without a bug.
+          #   test_appdemo        #286 touch routing into a windowed app
+          #   test_expdb          #340 passes alone, fails in the full suite
+          #   test_fb             #338 AA glyph pixels (PAPER header, clock)
+          #   test_lumen_home     #338 Calendar AA digit core
+          #   test_memsvc_persist #206 no /memsvc.bin write-through/load yet
+          #   test_smp            #339 secondaries race _start with secure=on
+          AINAOS_KNOWN_FAILING: >-
+            test_appdemo test_expdb test_fb test_lumen_home
+            test_memsvc_persist test_smp
         run: |
           mkdir -p ci-logs
+          set -o pipefail
           make test 2>&1 | tee ci-logs/test.log
 
       - name: Size (QEMU)

@@ -2190,7 +2190,7 @@ aimem_status:
 do_memwipe:
     bl memsvc_pid
     mov x20, x0                        // daemon pid (may be -1)
-    movz x9, #0x5880, lsl #16          // MB_PA (0x58800000)
+    movz x9, #0x5840, lsl #16          // MB_PA (0x58400000, user/memsvc.S MB_PA)
     str wzr, [x9]                      // MB_MAGIC = 0
     add x9, x9, #0x1000                // MB_TABLE
     mov x10, #9216                     // 73728 bytes / 8
