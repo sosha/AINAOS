@@ -21,7 +21,8 @@
 //   strings: aina_strlen, aina_strcmp, aina_strncmp
 //   output:  aina_putc, aina_puts, aina_printf (%s %d %u %x %c %%), 
 //   syscalls: aina_exit, aina_write, aina_read, aina_yield,
-//             aina_getpid, aina_time_ns, aina_fb_info, aina_fb_flush
+//             aina_getpid, aina_time_ns, aina_fb_info, aina_fb_flush,
+//             aina_thread_create/yield/exit/join
 //
 // Compiled to an empty TU unless LIBAINA_BUILD is defined (the kernel
 // payload find picks up user/ sources too; same pattern as flat_hello.S).
@@ -63,6 +64,38 @@ aina_read:
 .type aina_yield, @function
 aina_yield:
     mov x8, #2
+    svc #0
+    ret
+
+// aina_thread_create(x0=entry, x1=user_stack_top, x2=arg) -> thread id/-errno.
+.global aina_thread_create
+.type aina_thread_create, @function
+aina_thread_create:
+    mov x8, #38
+    svc #0
+    ret
+
+// aina_thread_yield() — yield this thread's scheduler turn.
+.global aina_thread_yield
+.type aina_thread_yield, @function
+aina_thread_yield:
+    mov x8, #2
+    svc #0
+    ret
+
+// aina_thread_exit(x0=status) — finish only the calling thread.
+.global aina_thread_exit
+.type aina_thread_exit, @function
+aina_thread_exit:
+    mov x8, #0
+    svc #0
+1:  b 1b
+
+// aina_thread_join(x0=thread_id, x1=status_ptr_or_0) -> reaped thread id.
+.global aina_thread_join
+.type aina_thread_join, @function
+aina_thread_join:
+    mov x8, #15
     svc #0
     ret
 

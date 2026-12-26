@@ -125,6 +125,23 @@ else
 fi
 rm -f "$log4"
 
+# --- Part 5: shared-address-space user threads -------------------------
+make --no-print-directory PLATFORM=qemu threadelf >/dev/null
+log5=$(mktemp)
+set +e
+timeout 5 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 512M \
+    -nographic -nic none -kernel build/ainaos.qemu.threads.elf \
+    </dev/null >"$log5" 2>&1 200>&-
+set -e
+if grep -qF "THREADS_PASS" "$log5" && ! grep -qF "THREADS_FAIL" "$log5"; then
+    echo "  ok: sibling user threads share data and join"
+else
+    echo "  FAIL: shared-address-space thread self-test"
+    sed 's/\r$//' "$log5"
+    fail=1
+fi
+rm -f "$log5"
+
 if [ "$fail" -ne 0 ]; then
     echo "--- serial log ---"
     sed 's/\r$//' "$log2"
@@ -133,4 +150,4 @@ if [ "$fail" -ne 0 ]; then
 fi
 
 rm -f "$log2"
-echo "RESULT: PASS (alternation, sleep guard, register/time/sleep stress, task table, sync, EL0 timer preemption)"
+echo "RESULT: PASS (alternation, sleep guard, register/time/sleep stress, task table, sync, EL0 timer preemption, threads)"

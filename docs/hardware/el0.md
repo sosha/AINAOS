@@ -150,7 +150,7 @@ negative errno (not a separate status register).
 | 4 | `poke` | `x0` = index, `x1` = value | 0 (monitor placeholder) |
 | 5 | `read` | `x0` = fd, `x1` = buf, `x2` = count | bytes read |
 | 6 | `sleep` | `x0` = milliseconds | 0 |
-| 7 | `getpid` | — | task id (> 0) |
+| 7 | `getpid` | — | process/address-space group id (> 0; shared by sibling threads) |
 | 8 | `time` | — | monotonic ns since boot |
 | 9 | `fb_info` | `x0` = out `{va,w,h,stride,fmt}` | 0, or `-ENODEV`/`-EFAULT` (windowed owner: surface VA + window geometry, #56) |
 | 10 | `fb_flush` | — | 0 (windowed owner: composites its surface first, #56) |
@@ -175,6 +175,7 @@ negative errno (not a separate status register).
 | 29 | `aina_mkdir` | `x0` = path, `x1` = mode (permission bits; 0 → 0755) | 0, or `-EEXIST`/`-ENOENT`/`-ENOTDIR`/`-ENODEV` (#53) |
 | 30 | `aina_rename` | `x0` = oldpath, `x1` = newpath | 0, or `-EEXIST` (destination exists: no replace) / `-ENOENT` / `-EINVAL` (dir into itself) / `-ENODEV` (#53) |
 | 35 | `touch_read` | `x0` = out `{type,x,y,seq}`, `x1` = nonblock | 0, or `-ESRCH` (not window owner) / `-EFAULT` / `-EAGAIN` (#56 windowed apps) |
+| 38 | `thread_create` | `x0` = entry, `x1` = user stack top, `x2` = initial argument | thread id, or `-EFAULT` / `-EINVAL` |
 
 Error numbers currently used: `EPERM = -1`, `ESRCH = -3`, `EBADF = -9`,
 `ECHILD = -10`, `EAGAIN = -11`, `EFAULT = -14`, `ENODEV = -19`, `EINVAL = -22`,

@@ -164,6 +164,9 @@ g_task_saved_daif:
 .global g_task_base_prio
 g_task_base_prio:
     .zero 8 * MAX_TASKS              // configured priority before mutex donation
+.global g_task_group_id
+g_task_group_id:
+    .zero 8 * MAX_TASKS              // shared address-space/process identity
 
 .align 12
 // Per-CPU idle contexts for secondary CPUs (c > 0). Same TCB prefix layout
@@ -622,6 +625,7 @@ user_trampoline:
     msr elr_el1, x20
     msr spsr_el1, x21
     msr sp_el0, x19
+    mov x0, x22                      // initial user argument
     mov x19, #0
     mov x20, #0
     mov x21, #0
@@ -957,6 +961,9 @@ sched_task_reset_policy:
     add x9, x9, :lo12:g_task_base_prio
     mov x10, #SCHED_PRIO_NORMAL
     str x10, [x9, x0, lsl #3]
+    adrp x9, g_task_group_id
+    add x9, x9, :lo12:g_task_group_id
+    str x0, [x9, x0, lsl #3]
 1:  ret
 .size sched_task_reset_policy, . - sched_task_reset_policy
 
@@ -981,6 +988,79 @@ task_set_priority:
     ldp x29, x30, [sp], #16
     ret
 .size task_set_priority, . - task_set_priority
+
+// sched_current_group() -> process/address-space leader ID.
+.global sched_current_group
+.type sched_current_group, @function
+sched_current_group:
+    mrs x9, mpidr_el1
+    and x9, x9, #0xff
+    adrp x10, g_current_task
+    add x10, x10, :lo12:g_current_task
+    ldr x10, [x10, x9, lsl #3]
+    adrp x9, g_task_group_id
+    add x9, x9, :lo12:g_task_group_id
+    ldr x0, [x9, x10, lsl #3]
+    ret
+.size sched_current_group, . - sched_current_group
+
+// thread_create_user(entry=x0, user_stack_top=x1, arg=x2) -> thread id/-1.
+// Threads are scheduler tasks with independent kernel/user stacks and TCBs,
+// but share the creator's TTBR0 and process group. x22 is the initial EL0 x0.
+.global thread_create_user
+.type thread_create_user, @function
+thread_create_user:
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+    stp x29, x30, [sp, #-16]!
+    mov x19, x0                      // entry
+    mov x20, x1                      // user stack top
+    mov x21, x2                      // initial arg
+    bl sched_current_task
+    mov x22, x0                      // creator thread id
+    adrp x9, g_task_group_id
+    add x9, x9, :lo12:g_task_group_id
+    ldr x23, [x9, x22, lsl #3]       // shared process group id
+    adrp x9, g_tcb_array
+    add x9, x9, :lo12:g_tcb_array
+    mov x10, #TCB_SIZE
+    madd x9, x22, x10, x9
+    ldr x24, [x9, #TCB_TTBR0]        // creator address space
+
+    mov x0, x19
+    mov x1, #0                       // allocate a private kernel stack
+    mov x2, x20
+    bl task_create_user
+    cmp x0, #0
+    b.lt thread_create_done
+    mov x25, x0                      // new TID
+    mov x0, x22
+    bl tele_task_prio
+    mov x1, x0
+    mov x0, x25
+    bl task_set_priority            // inherit creator's effective priority
+
+    adrp x9, g_tcb_array
+    add x9, x9, :lo12:g_tcb_array
+    mov x10, #TCB_SIZE
+    madd x9, x25, x10, x9
+    str x24, [x9, #TCB_TTBR0]        // shared user address space
+    str x21, [x9, #TCB_X19 + 24]     // first-entry argument x0
+    str w22, [x9, #TCB_PPID]         // joinable by creator
+    adrp x10, g_task_group_id
+    add x10, x10, :lo12:g_task_group_id
+    str x23, [x10, x25, lsl #3]
+    mov x0, x25
+thread_create_done:
+    ldp x29, x30, [sp], #16
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret
+.size thread_create_user, . - thread_create_user
 
 // task_set_timeslice_ms(x0 = task id, x1 = milliseconds) -> 0 or -1.
 // Timer resolution is 10 ms; requests are rounded up to whole timer ticks.
