@@ -1092,10 +1092,6 @@ g_dtb_addr:
 .zero 8
 
 .section .text
-msg_sleepguard:
-.asciz "SLPGUARD "
-.align 2                           // keep branch targets word-aligned after the string
-
 msg_t1:
 .asciz "T1 "
 
