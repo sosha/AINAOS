@@ -390,7 +390,8 @@ usb_irq_handler:
     mov x0, #REG_INTRUSB
     bl usb_rd8
     mov x19, x0
-    and x19, x19, #0x34               // mask with INTRUSBE (RESET|CONNECT|DISCONNECT)
+    mov w20, #0x34                    // INTRUSBE (RESET|CONNECT|DISCONNECT);
+    and x19, x19, x20                 // 0x34 is not an encodable and-immediate
     cbz x19, usbh_notx
     adrp x9, g_usb_event_usb
     add x9, x9, :lo12:g_usb_event_usb
@@ -404,7 +405,8 @@ usbh_notx:
     mov x0, #REG_INTRTX
     bl usb_rd16
     mov x19, x0
-    and x19, x19, #0xA               // mask with INTRTXE (ep1|ep3)
+    mov w20, #0xA                     // INTRTXE (ep1|ep3)
+    and x19, x19, x20
     cbz x19, usbh_notrx
     adrp x9, g_usb_pending_tx
     add x9, x9, :lo12:g_usb_pending_tx
