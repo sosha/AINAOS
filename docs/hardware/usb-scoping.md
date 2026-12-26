@@ -1,6 +1,6 @@
 # MT6795 USB Scoping and CDC-ACM Gap Analysis (#58)
 
-This document analyses the hardware blocks, register mappings, and architectural requirements for implementing a cable-only debug and data channel (MUSB USB0 at `0x11200000` + CDC-ACM serial) to support fastboot-loop iteration (#106) and terminal logging on the BLU Pure XL (MediaTek MT6795).
+This document tracks the cable-facing USB device path on the BLU Pure XL (MediaTek MT6795) for CDC-ACM serial and fastboot-loop iteration (#106). Earlier work targeted the standalone USB0 MUSB block; a TWRP runtime check now shows that the live gadget is the MUSB-compatible device core inside the SSUSB/MU3D block instead.
 
 ---
 
@@ -10,9 +10,9 @@ MT6795 includes two distinct USB controller architectures in its memory map:
 
 | Block | Base Address | Size | Description | Target Use in AINAOS |
 |---|---|---|---|---|
-| **USB0 (MUSB)** | `0x11200000` | `0x10000` | Mentor Graphics MUSB HDRC (USB2.0 OTG) | **Primary target for CDC-ACM serial and fastboot** |
-| **USB3 / SSUSB** | `0x11270000` | `0x10000` | SuperSpeed USB host/device controller (`ssusb_base`) | High-speed storage / future expansion |
-| **USB3_SIF / SIF2** | `0x11280000` / `0x11290000` | `0x1000` | System Interface / PHY configuration blocks | PHY power and clock tuning |
+| **USB0 (MUSB)** | `0x11200000` | `0x10000` | Separate Mentor Graphics USB2 MUSB HDRC block; GIC SPI 73 in the DTS | Existing AINAOS MUSB implementation; not the active TWRP UDC |
+| **USB3 / SSUSB (MU3D)** | `0x11270000` | `0x10000` | MediaTek SSUSB device/host controller; TWRP binds `musb-mtu3d` with a `musb-hdrc` UDC child | **Cable-facing device path to implement for CDC-ACM** |
+| **USB3_SIF / SIF2** | `0x11280000` / `0x11290000` | `0x10000` each | SSUSB system-interface and PHY windows | MU3D clock, power, reset, and PHY sequence |
 
 ### USB0 (MUSB) Register Layout (Standard Mentor Graphics / MTK Wrapper offsets)
 - Base: `0x11200000`
@@ -31,34 +31,32 @@ MT6795 includes two distinct USB controller architectures in its memory map:
    - Requires powering up the USB PHY via the INFRACFG / PERICFG clock manager (`TOP_CKGEN` or `INFRA_TOPAXI_PROTECT`).
    - `USB0` expects a 26 MHz crystal clock (`f_f26m_ck`) and PLL stabilization before endpoint registers respond.
 2. **Interrupts:**
-   - USB0 interrupt is GIC SPI **73** (`interrupts = <0 73 0x8>`) — confirmed
-     in the kernel DTS, the Lineage/TWRP shipped DTBs, and the stock
-     `boot.img` DTB extracted 2026-12-14 (all three byte-identical DTB,
-     md5 `f4d5136b…`; see `lineage-kernel.md` §11). An earlier SPI 154
-     stock-DTB claim had no supporting artifact and is retracted.
-   - In AINAOS, initial bring-up can use a polled driver (`usb_poll` / status polling) before wiring GIC SPI 73, matching the UART bring-up pattern.
+   - Standalone USB0 MUSB uses GIC SPI **73** in the DTS.
+   - The SSUSB `USB3@0x11270000` node names its MU3D/MUSB interrupt as GIC
+     SPI **122**. TWRP reports Linux IRQ **154** for `musb-hdrc`; Linux maps
+     GIC SPI 122 to IRQ 154 (SPI + 32). This is the interrupt for the live
+     cable-facing UDC observed on this device.
 
 ---
 
 ## 3. Phased Implementation Plan for #58
 
-### Phase 1: PHY Clock & Reset Unlock (Read-Only Probing)
-- Map `0x11200000` through guarded accessors (`peek`/`poke` or direct MMIO).
-- Verify readback of `DEVCTL` and power registers after releasing USB reset bits in PERICFG.
-- Clock-gate unlock recovered from generic MTK source
-  (`drivers/misc/mediatek/mach/mt6795/mt_clkmgr.c` in
-  `STUFF/MTK SOURCE CODE/MT6795.kernel-master.zip`): PERICFG base is
-  `0x10003000` (DTB `PERICFG@0x10003000`, not 0x10001000). The PERI
-  clock-gate group uses PDN0_SET `+0x08` (write mask = gate OFF),
-  PDN0_CLR `+0x10` (write mask = ungate), PDN0_STA `+0x18` (status).
-  `MT_CG_PERI_USB0` is bit 10 → ungate by writing `0x400` to
-  `0x10003010`; ungated state reads bit10=0 in STA at `0x10003018`.
-  USB0's clock parent mux is `MT_MUX_USB30` (clkmgr table).
-  Reset-release sequencing lives in the musb probe path (next step).
+### Phase 1: MU3D clock, power, reset, and PHY baseline
+- Model the active `0x11270000` SSUSB/MU3D path, including its SIF windows at
+  `0x11280000` and `0x11290000`; keep the separate USB0 MUSB driver distinct.
+- Use the vendor MU3D init sequence and exact clock/regulator dependencies.
+  Do not retarget standard MUSB offsets to the SSUSB base: MU3D uses U3D MAC
+  registers and endpoint/FIFO programming.
+- Resolve SSUSB top-clock, PERI USB0, PHY reference, and regulator setup
+  from the vendor `musb-mtu3d` path. The existing PERICFG bit-10 and
+  `0x11210800` PHY sequence is specific to standalone USB0 MUSB and must not
+  be assumed sufficient for MU3D.
 
-### Phase 2: Endpoint 0 Enumeration (Control Transfers)
-- Implement MUSB interrupt/polling handler for USB reset and setup packets on Endpoint 0.
-- Handle standard USB requests (`GET_DESCRIPTOR`, `SET_ADDRESS`, `SET_CONFIGURATION`).
+### Phase 2: MU3D Endpoint 0 Enumeration (Control Transfers)
+- Implement U3D device reset, USB2 common events, and EP0 setup/data/status
+  handling using the MU3D register map.
+- Serve standard USB requests (`GET_DESCRIPTOR`, `SET_ADDRESS`,
+  `SET_CONFIGURATION`) from the existing descriptor table.
 
 ### Phase 3: CDC-ACM Class Driver (Virtual COM Port)
 - Implement Communications Device Class (CDC) Abstract Control Model (ACM) descriptors:
@@ -69,7 +67,12 @@ MT6795 includes two distinct USB controller architectures in its memory map:
 ### Phase 4: `usb shell` Integration
 - Hook Bulk OUT/IN buffers to the AINAOS shell ring buffer, exposing `usb shell` alongside the UART console.
 
-### Phase 2 status (2026-12-11)
+### Generic USB0 MUSB backend status (2026-12-11)
+
+The work below implements the separate USB0 MUSB register interface. It is
+host-tested against a fake MUSB regfile and remains useful for that block,
+but it does not implement the live cable-facing MU3D device path identified
+above. None of these fake tests proves USB enumeration on the Pure XL.
 
 The spec-fixed half of Phase 2/3 is in tree; the silicon-dependent half is not.
 
@@ -149,14 +152,11 @@ Done (validated against a fake MUSB HDRC regfile on QEMU):
   AUTOCLEAR/DMAENAB/DMAMODE writes), INTR poll+ack completion,
   and the kernel-order abort sequence. Validated by
   `dma-tx`/`dma-rx`/`dma-abort` cases against the fake DMA window.
-- Boot-time bring-up wiring: `usb_boot_init()` (clock ungate →
+- Legacy standalone USB0 MUSB bring-up: `usb_boot_init()` (clock ungate →
   INFRA hook → reset pulse → PHY power-on → HS slew → EP0 →
-  endpoints → `INTRUSBE=0xF7` restore → SPI 73 route) called from
-  `platform/mt6795/platform_init.S` after MMU/GIC init.
-  MT6795-only by construction (excluded from QEMU builds, and the
-  body is `PLATFORM_MT6795`-guarded); compile-verified via the
-  mt6795 kernshell build.
-- CDC-ACM data plane + shell bridge (`hal/usb_cdc.S`):
+  endpoints → `INTRUSBE=0xF7` restore → SPI 73 route). This is retained as
+  the separate USB0 implementation and is no longer called by MT6795 boot.
+- Legacy USB0 CDC-ACM data plane + shell bridge (`hal/usb_cdc.S`):
   `usb_cdc_service()` pumps EP0 (INDEX re-selected to 0 each call),
   then — only after SET_CONFIGURATION (`g_usb_ep0_config != 0`) —
   moves EP2 bulk OUT bytes into the shell UART RX ring
@@ -170,35 +170,20 @@ Done (validated against a fake MUSB HDRC regfile on QEMU):
   after replug needs no reboot. `SET_CONTROL_LINE_STATE`/
   `SEND_BREAK` are accepted as no-data CDC requests. The pump runs
   from the `shell_readline` idle loop and is a no-op until
-  `usb_cdc_init()` (called at the end of `usb_boot_init`). Validated
+  `usb_cdc_init()` in the standalone MUSB path. Validated
   by `cdc-tx`/`cdc-rx`/`cdc-reset` cases in `test_usb_ep0.sh`.
 
-Not done (needs the device or a register map we do not hold):
-
-- Silicon confirmation of the real HDRC/PERICFG/PHY/PMIC register
-  paths (`0x11200000`, `0x10003000`, `0x11210800`, PWRAP): the
-  QEMU fakes validate protocol logic and register programming,
-  not hardware behaviour. This is the same class of gap as the
-  charger AUXADC path in `docs/hardware/power.md`.
-- INFRACFG `MT_CG_INFRA_USB(_MCU)` clock bits: absent from every
-  local source (full kernel-ZIP scan finds only the four
-  `usb20_phy.c` call sites; no enum definition). `usb_infra_clock_on()`
-  implements the exact `PDN_CLR` mechanism with sentinel-disabled
-  bits — no values are invented; fill the equates when recovered
-  from the TRM/LK.
-- MTK QMU/GPD DMA engine: base offset `MUSB_QMUBASE` is defined
-  nowhere in the local kernel sources, so the QMU descriptor
-  engine cannot be programmed yet (the HSDMA path above is the
-  grounded DMA engine).
-
-Until silicon confirmation exists, the descriptor blob plus EP0,
-bulk endpoints, IRQ handler, PHY unlock/slew, BC1.2, HSDMA, and
-the CDC shell bridge still cannot enumerate on hardware:
-everything is validated against fakes, but enumeration on silicon
-is unconfirmed. Next hardware session: flash, plug USB, expect a
-`/dev/ttyACM*` on the host and a working `AINAOS>` prompt over it,
-plus replug-without-reboot. See `usb-phase3-blocker.md` for the
-Phase 3 status.
+Implemented for the active MU3D path: MT6795 board clocks/rails/U2 PHY and
+digital reset in `hal/usb_mu3d.S`; distinct EP0, FIFO layout and CDC PIO
+handling in `hal/usb_mu3d_gadget.S`; shell polling dispatch in
+`hal/usb_cdc.S`; and MT6795 boot wiring in `platform/mt6795/platform_init.S`.
+Soft-connect is deferred until the shell polling service begins.
+The data source map and extracted register details are in
+[`mt6795-mu3d-sources.md`](mt6795-mu3d-sources.md). This implementation has
+only been build-checked. Host enumeration, live CSR values, line coding,
+disconnect/reconnect, and full-speed/high-speed behavior remain unverified
+on the BLU Pure XL. CDC SerialState notifications and SPI 122 GIC routing are
+not implemented; service currently polls from the shell idle loop.
 
 ### BLU Pure XL hardware check (2026-12-25)
 
@@ -223,6 +208,30 @@ was restored from its full-size backup and SHA-256 verified afterward.
 
 ---
 
+### BLU Pure XL hardware evidence (2026-12-25)
+
+- The diagnostic AINAOS image reached `platform_init done`, created the
+  scheduler and shell task, and completed the touch probe, according to
+  records read from expdb after returning to TWRP. The image booted; its USB
+  endpoint did not enumerate on the host.
+- In TWRP, `/sys/class/udc/musb-hdrc` resolves under
+  `/sys/devices/bus.2/11270000.USB3/musb-hdrc`. The parent driver is
+  `musb-mtu3d`, the child UDC driver is `musb-hdrc`, and the parent DT node
+  reports `compatible = mediatek,USB3`.
+- TWRP `/proc/interrupts` reports Linux IRQ 154 for `GIC musb-hdrc`. The
+  device-tree interrupt is SPI 122, which maps to Linux IRQ 154. This
+  resolves the IRQ for the active SSUSB UDC and is separate from USB0's SPI
+  73.
+- AINAOS currently programs USB0 MUSB registers at `0x11200000`, its PHY
+  window at `0x11210800`, and SPI 73. The deployed TWRP gadget is the U3D
+  device path under `0x11270000`, with separate SIF windows and U3D-specific
+  register/endpoint programming. Moving the current MUSB base address alone
+  cannot make these register interfaces compatible.
+- Next validation target: boot the MT6795 image, capture U3D EP0/endpoint and
+  USB2 common interrupt registers during enumeration, then test CDC shell
+  traffic and reconnect. Keep generic MUSB fake-register tests scoped to
+  the separate USB0 block.
+
 ## 4. Connection to #106 (Fastboot Cache Loop)
-While CDC-ACM provides a serial console over USB, the ultimate goal for firmware iteration is **fastboot cache flashing** (`fastboot flash cache stage2.img` + `fastboot reboot`). Fastboot requires a vendor-specific bulk endpoint protocol over USB0. This scoping document establishes the foundational MUSB driver layer upon which both CDC-ACM (`#58`) and the fastboot command processor (`#106`) rely.
+After CDC-ACM is available over the active MU3D path, fastboot can use its vendor-specific bulk endpoint protocol for **fastboot cache flashing** (`fastboot flash cache stage2.img` + `fastboot reboot`).
 

@@ -4,7 +4,19 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-bad=$(git ls-files | grep -Ei '\.(bin|img|so|apk|zip|ko|elf|dtb|jar|o|a)$' || true)
+if git rev-parse --show-toplevel >/dev/null 2>&1; then
+    tracked=$(git ls-files)
+elif command -v git.exe >/dev/null 2>&1 && command -v wslpath >/dev/null 2>&1; then
+    # Windows worktrees store a Windows path in their .git pointer file. Linux
+    # Git under WSL misreads that as a relative path; use native Git with a
+    # translated worktree path so both the Windows and WSL build paths work.
+    tracked=$(git.exe -C "$(wslpath -w "$PWD")" ls-files | tr -d '\r')
+else
+    echo "ERROR: cannot read tracked files from this worktree (gitdir path unsupported)" >&2
+    exit 2
+fi
+
+bad=$(printf '%s\n' "$tracked" | grep -Ei '\.(bin|img|so|apk|zip|ko|elf|dtb|jar|o|a)$' || true)
 
 # Exclude locally-referenced binary artifacts per check comment: "Local reference material ... is ignored."
 bad=$(echo "$bad" | grep -Ev "rea-work/" || true)
