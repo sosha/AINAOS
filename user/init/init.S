@@ -86,6 +86,98 @@ _start:
     svc #0
     cmp x0, #0
     b.lt 6f
+#ifdef AFS_OVERLAY_SELFTEST
+    // Test image: lower root inode 2, upper directory inode 4. Exercise
+    // nested copy-up/create, merged readdir, file rename, and lower rmdir.
+    mov x0, #2
+    mov x1, #4
+    mov x8, #39
+    svc #0
+    cmp x0, #0
+    b.eq ovl_selftest_mounted
+    mov x19, x0
+    adr x0, msg_ovl_mount_rc
+    bl u_print
+    mov x0, x19
+    bl u_putdec
+    adr x0, msg_ovl_nl
+    bl u_print
+    b ovl_selftest_fail
+ovl_selftest_mounted:
+    adr x0, msg_ovl_step_mount
+    bl u_print
+    sub sp, sp, #4096
+    adr x0, path_ovl_new
+    mov x1, #65                    // O_WRONLY | O_CREAT
+    mov x8, #20
+    svc #0
+    cmp x0, #0
+    b.lt ovl_selftest_fail_stack
+    mov x19, x0
+    mov x0, #0
+    mov x1, x19
+    mov x8, #23
+    svc #0
+    cmp x0, #0
+    b.ne ovl_selftest_fail_stack
+    adr x0, msg_ovl_step_create
+    bl u_print
+    adr x0, msg_ovl_step_rename
+    bl u_print
+    adr x0, path_ovl_old
+    adr x1, path_ovl_moved
+    mov x8, #30
+    svc #0
+    cmp x0, #0
+    b.ne ovl_selftest_fail_stack
+    adr x0, msg_ovl_step_rmdir
+    bl u_print
+    adr x0, path_ovl_empty
+    mov x8, #40
+    svc #0
+    cmp x0, #0
+    b.ne ovl_selftest_fail_stack
+    adr x0, path_ovl_old
+    mov x1, #0
+    mov x8, #20
+    svc #0
+    cmp x0, #0
+    b.ge ovl_selftest_fail_stack
+    adr x0, path_ovl_moved
+    mov x1, #0
+    mov x8, #20
+    svc #0
+    cmp x0, #0
+    b.lt ovl_selftest_fail_stack
+    mov x1, x0
+    mov x0, #0
+    mov x8, #23
+    svc #0
+    cmp x0, #0
+    b.ne ovl_selftest_fail_stack
+    adr x0, path_ovl_empty
+    mov x1, #0
+    mov x8, #20
+    svc #0
+    cmp x0, #0
+    b.ge ovl_selftest_fail_stack
+    adr x0, path_ovl_nested
+    mov x1, sp
+    mov x2, #4096
+    mov x8, #31
+    svc #0
+    cmp x0, #0
+    b.lt ovl_selftest_fail_stack
+    add sp, sp, #4096
+    adr x0, msg_ovl_pass
+    bl u_print
+    b 7f
+ovl_selftest_fail_stack:
+    add sp, sp, #4096
+ovl_selftest_fail:
+    adr x0, msg_ovl_fail
+    bl u_print
+#endif
     adr x0, msg_aina_ok
     bl u_print
     b 7f
@@ -870,6 +962,34 @@ str_service:
     .asciz "service"
 path_init_conf:
     .asciz "/init.conf"
+path_root:
+    .asciz "/"
+path_ovl_new:
+    .asciz "/nested/new.txt"
+path_ovl_old:
+    .asciz "/nested/lower.txt"
+path_ovl_moved:
+    .asciz "/nested/moved.txt"
+path_ovl_empty:
+    .asciz "/empty-dir"
+path_ovl_nested:
+    .asciz "/nested"
+msg_ovl_pass:
+    .asciz "INIT: overlay runtime PASS\r\n"
+msg_ovl_fail:
+    .asciz "INIT: overlay runtime FAIL\r\n"
+msg_ovl_mount_rc:
+    .asciz "INIT: overlay mount rc="
+msg_ovl_nl:
+    .asciz "\r\n"
+msg_ovl_step_mount:
+    .asciz "INIT: overlay mounted\r\n"
+msg_ovl_step_create:
+    .asciz "INIT: overlay create ok\r\n"
+msg_ovl_step_rename:
+    .asciz "INIT: overlay rename ok\r\n"
+msg_ovl_step_rmdir:
+    .asciz "INIT: overlay rmdir ok\r\n"
 msg_init_spawn:
     .asciz "INIT: spawned svc pid="
 msg_init_spawn_fail:
