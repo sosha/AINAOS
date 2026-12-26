@@ -1,0 +1,78 @@
+name: Build artifacts
+
+# Full build directory as a downloadable artifact, for every platform.
+# CI (ci.yml) uploads only the images and test logs it needs to prove a
+# push is good; this workflow keeps the whole build/ tree - every ELF,
+# every test variant, the .bin payloads and intermediates - so a build
+# can be reproduced or inspected after the fact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Space-separated PLATFORM values to build"
+        type: string
+        default: "qemu mt6795"
+      retention_days:
+        description: "Artifact retention in days"
+        type: string
+        default: "30"
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-artifacts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      PLATFORMS: ${{ inputs.platforms || 'qemu mt6795' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            device-tree-compiler \
+            android-sdk-libsparse-utils abootimg \
+            python3 python3-pil
+
+      - name: Build
+        run: |
+          for p in $PLATFORMS; do
+            echo "::group::make PLATFORM=$p build"
+            make PLATFORM="$p" build
+            echo "::endgroup::"
+          done
+
+      - name: Inventory
+        if: always()
+        run: |
+          {
+            echo "### build/ inventory"
+            echo '```'
+            du -sh build 2>/dev/null || echo "build/ absent"
+            find build -type f -printf '%10s  %p\n' 2>/dev/null | sort -k2 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build directory
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ainaos-build-${{ github.sha }}
+          path: build/
+          if-no-files-found: warn
+          include-hidden-files: true
+          retention-days: ${{ inputs.retention_days || 30 }}
