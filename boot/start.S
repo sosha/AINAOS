@@ -1082,6 +1082,10 @@ msg_v_cfg:
 .asciz "CFG="
 msg_v_sts:
 .asciz "STS="
+msg_expdb_park_comp:
+.asciz "park"
+msg_expdb_park:
+.asciz "AINAOS boot: entering idle loop"
 
 .section .bss
 .align 12
