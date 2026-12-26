@@ -114,9 +114,7 @@ ovl_selftest_mounted:
     cmp x0, #0
     b.lt ovl_selftest_fail_stack
     mov x19, x0
-    mov x0, #0
-    mov x1, x19
-    mov x8, #23
+    mov x8, #23                      // close(fd): x0 already holds it
     svc #0
     cmp x0, #0
     b.ne ovl_selftest_fail_stack
@@ -149,9 +147,7 @@ ovl_selftest_mounted:
     svc #0
     cmp x0, #0
     b.lt ovl_selftest_fail_stack
-    mov x1, x0
-    mov x0, #0
-    mov x8, #23
+    mov x8, #23                      // close(fd): x0 already holds it
     svc #0
     cmp x0, #0
     b.ne ovl_selftest_fail_stack
@@ -175,7 +171,12 @@ ovl_selftest_mounted:
 ovl_selftest_fail_stack:
     add sp, sp, #4096
 ovl_selftest_fail:
+    mov x19, x0
     adr x0, msg_ovl_fail
+    bl u_print
+    mov x0, x19
+    bl u_putdec
+    adr x0, msg_ovl_nl
     bl u_print
 #endif
     adr x0, msg_aina_ok
@@ -977,7 +978,7 @@ path_ovl_nested:
 msg_ovl_pass:
     .asciz "INIT: overlay runtime PASS\r\n"
 msg_ovl_fail:
-    .asciz "INIT: overlay runtime FAIL\r\n"
+    .asciz "INIT: overlay runtime FAIL rc="
 msg_ovl_mount_rc:
     .asciz "INIT: overlay mount rc="
 msg_ovl_nl:

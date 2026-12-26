@@ -112,7 +112,16 @@ expect "battery: mv=3000 pct=0"                  "failed inject left the mock st
 expect "usage: battery"                          "malformed inject prints usage"
 expect "battery: ok"                             "check passes while charging at 0%"
 expect "battery: low pct=0"                      "check warns at 0% with no input"
-expect "poweroff: fallback returned (no reset)"   "QEMU poweroff fallback returns after low-battery request"
+# QEMU >= 10 powers the VM off on PSCI SYSTEM_OFF, so the in-guest fallback
+# message only appears when the platform refuses or ignores the call. Accept
+# either: the request reached the platform either way.
+if grep -qF "poweroff: fallback returned (no reset)" "$log" ||
+   grep -qF "poweroff: PSCI SYSTEM_OFF" "$log"; then
+    echo "  ok: low-battery shutdown reaches PSCI SYSTEM_OFF"
+else
+    echo "  FAIL: missing PSCI SYSTEM_OFF request (low-battery shutdown)"
+    fail=1
+fi
 
 if [ "$fail" -eq 0 ]; then
     echo "RESULT: PASS (bq24192 status/curve, low-battery shutdown)"

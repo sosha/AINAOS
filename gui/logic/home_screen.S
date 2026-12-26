@@ -151,7 +151,8 @@ home_icon_smooth:
     add x9, x9, x19, lsl #2
     ldr x10, [sp, #0]
     add x9, x10, x9                      // src ptr
-    adr x27, home_icon_snap
+    adrp x27, home_icon_snap
+    add x27, x27, :lo12:home_icon_snap
     mov x24, #28                         // rows left
 his_snap_row:
     mov x23, #28                         // cols left
@@ -177,7 +178,8 @@ his_rep_col:
     mov x9, #28
     mul x10, x24, x9
     add x10, x10, x23                    // idx
-    adr x27, home_icon_snap
+    adrp x27, home_icon_snap
+    add x27, x27, :lo12:home_icon_snap
     ldr w11, [x27, x10, lsl #2]
     mov w15, #0
     cmp w11, w21

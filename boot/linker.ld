@@ -43,6 +43,7 @@ SECTIONS
 
     .rodata : {
         *(.rodata*)
+        *(.fontdata)
     }
 
     .data : {
@@ -53,6 +54,7 @@ SECTIONS
         __bss_start = .;
         *(.bss*)
         *(COMMON)
+        *(.ttfscratch)
         __bss_end = .;
     }
 

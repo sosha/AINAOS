@@ -426,8 +426,8 @@ page_in:
 
 pi_check_va:
     and x9, x20, #ESR_FSC_MASK
-    cmp x9, #ESR_FSC_TRANS_L0
-    b.lo pi_check_perm
+    // 0x00-0x03 address-size faults and 0x04-0x07 translation faults both
+    // mean "no valid PTE path yet" for a lazily reserved mmap region.
     cmp x9, #ESR_FSC_TRANS_L3
     b.ls pi_fsc_ok
 pi_check_perm:
@@ -662,8 +662,8 @@ ef_check_va_range:
     b.hs ef_kill_task
 
     and x11, x19, #ESR_FSC_MASK
-    cmp x11, #ESR_FSC_TRANS_L0
-    b.lo ef_check_perm
+    // 0x00-0x03 address-size and 0x04-0x07 translation faults both mean the
+    // lazily reserved region has no PTE path yet; page_in decides.
     cmp x11, #ESR_FSC_TRANS_L3
     b.ls ef_walk
 ef_check_perm:

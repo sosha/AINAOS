@@ -88,7 +88,8 @@ eret
 
 1:
 // Stack: grow down from a private 4 KiB stack in .bss.
-adr x1, __stack_top
+adrp x1, __stack_top
+add x1, x1, :lo12:__stack_top
 mov sp, x1
 
 // Zero .bss. The linker marks it NOLOAD, so the loader may leave it
@@ -243,7 +244,8 @@ bl board_irq_init
 // Record MPIDR_EL1 for CPU affinity. QEMU virt / cortex-a53: aff0 (bottom 8
 // bits) is the logical CPU number, so aff0 = 0 on the boot CPU.
 mrs x0, mpidr_el1
-adr x1, g_mpidr
+adrp x1, g_mpidr
+add x1, x1, :lo12:g_mpidr
 str x0, [x1]
 
 // Initialize generic timer.

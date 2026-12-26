@@ -113,7 +113,7 @@ user_program_start:
     mov x2, #(msg_mmap_faulted_end - msg_mmap_faulted)
     bl u_write
     mov x0, x19                     // force page 1 through swap-out
-    mov x8, #38                     // EL0_SELFTEST-only syscall
+    mov x8, #63                     // EL0_SELFTEST-only eviction syscall
     svc #0
     cbnz x0, u_evict_fail
     ldr w11, [x19]
