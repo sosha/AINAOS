@@ -107,57 +107,276 @@ mutex_init:
     str wzr, [x0]
     ret
 
+// Mutex values hold owner task ID + 1 (zero remains unlocked). A bounded
+// side table records each held mutex and its strongest waiter donation.
+// Configuration priorities live separately in g_task_base_prio.
+.section .bss
+.align 6
+.global g_mutex_pi_guard
+g_mutex_pi_guard:
+    .zero 4
+.align 3
+g_mutex_pi_locks:
+    .zero 24 * 32                    // address, owner+1, highest waiter prio
+.section .text
+.align 4
+
+// Recompute a task's effective priority while g_mutex_pi_guard is held.
+// x0 = task id. Clobbers x9-x14.
+.type mutex_pi_recompute_locked, @function
+mutex_pi_recompute_locked:
+    mov x12, x0
+    adrp x9, g_task_base_prio
+    add x9, x9, :lo12:g_task_base_prio
+    ldr x13, [x9, x12, lsl #3]
+    mov x14, x13
+    adrp x9, g_mutex_pi_locks
+    add x9, x9, :lo12:g_mutex_pi_locks
+    mov x10, #32
+1:
+    ldr x11, [x9]
+    cbz x11, 2f
+    ldr x11, [x9, #8]
+    sub x11, x11, #1
+    cmp x11, x12
+    b.ne 2f
+    ldr x11, [x9, #16]
+    cmp x11, x14
+    csel x14, x11, x14, hi
+2:
+    add x9, x9, #24
+    subs x10, x10, #1
+    b.ne 1b
+    mov x0, x12
+    mov x1, x14
+    b tele_task_set_prio
+
+// mutex_pi_recompute_task(x0 = task id): reapply donations after changing
+// the configured/base priority.
+.global mutex_pi_recompute_task
+.type mutex_pi_recompute_task, @function
+mutex_pi_recompute_task:
+    stp x19, x20, [sp, #-16]!
+    stp x29, x30, [sp, #-16]!
+    mov x19, x0
+    adrp x0, g_mutex_pi_guard
+    add x0, x0, :lo12:g_mutex_pi_guard
+    bl spin_lock_irq
+    mov x20, x1
+    mov x0, x19
+    bl mutex_pi_recompute_locked
+    adrp x0, g_mutex_pi_guard
+    add x0, x0, :lo12:g_mutex_pi_guard
+    mov x1, x20
+    bl spin_unlock_irq
+    ldp x29, x30, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret
+.size mutex_pi_recompute_task, . - mutex_pi_recompute_task
+
+// mutex_pi_try_acquire(x0=mutex, x1=owner+1) -> 0 if acquired, else owner+1.
+.type mutex_pi_try_acquire, @function
+mutex_pi_try_acquire:
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x29, x30, [sp, #-16]!
+    mov x21, x0
+    mov x22, x1
+    adrp x0, g_mutex_pi_guard
+    add x0, x0, :lo12:g_mutex_pi_guard
+    bl spin_lock_irq
+    mov x20, x1
+    ldar x9, [x21]
+    cbnz x9, 2f
+    stlr x22, [x21]
+    adrp x10, g_mutex_pi_locks
+    add x10, x10, :lo12:g_mutex_pi_locks
+    mov x11, #32
+1:
+    ldr x12, [x10]
+    cbz x12, 3f
+    add x10, x10, #24
+    subs x11, x11, #1
+    b.ne 1b
+    b 4f                               // table full: mutex still works sans PI
+3:
+    str x21, [x10]
+    str x22, [x10, #8]
+    str xzr, [x10, #16]
+4:
+    mov x9, xzr
+    b 5f
+2:
+    mov x9, x9
+5:
+    adrp x0, g_mutex_pi_guard
+    add x0, x0, :lo12:g_mutex_pi_guard
+    mov x1, x20
+    bl spin_unlock_irq
+    mov x0, x9
+    ldp x29, x30, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret
+.size mutex_pi_try_acquire, . - mutex_pi_try_acquire
+
+// mutex_pi_donate(x0=mutex address, x1=waiter effective priority).
+.type mutex_pi_donate, @function
+.global mutex_pi_donate
+mutex_pi_donate:
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x29, x30, [sp, #-16]!
+    mov x21, x0
+    mov x22, x1
+    adrp x0, g_mutex_pi_guard
+    add x0, x0, :lo12:g_mutex_pi_guard
+    bl spin_lock_irq
+    mov x20, x1
+    ldar x23, [x21]
+    cbz x23, 3f
+    adrp x9, g_mutex_pi_locks
+    add x9, x9, :lo12:g_mutex_pi_locks
+    mov x10, #32
+1:
+    ldr x11, [x9]
+    cmp x11, x21
+    b.ne 2f
+    ldr x11, [x9, #8]
+    cmp x11, x23
+    b.ne 2f
+    ldr x11, [x9, #16]
+    cmp x22, x11
+    csel x11, x22, x11, hi
+    str x11, [x9, #16]
+    sub x0, x23, #1
+    bl mutex_pi_recompute_locked
+    b 3f
+2:
+    add x9, x9, #24
+    subs x10, x10, #1
+    b.ne 1b
+3:
+    adrp x0, g_mutex_pi_guard
+    add x0, x0, :lo12:g_mutex_pi_guard
+    mov x1, x20
+    bl spin_unlock_irq
+    ldp x29, x30, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret
+.size mutex_pi_donate, . - mutex_pi_donate
+
+// mutex_pi_release(x0=mutex address, x1=owner+1). Clear ownership and
+// recompute the old owner's priority from its base and remaining locks.
+.type mutex_pi_release, @function
+mutex_pi_release:
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x29, x30, [sp, #-16]!
+    mov x21, x0
+    mov x22, x1
+    adrp x0, g_mutex_pi_guard
+    add x0, x0, :lo12:g_mutex_pi_guard
+    bl spin_lock_irq
+    mov x20, x1
+    ldar x9, [x21]
+    cmp x9, x22
+    b.ne 3f
+    stlr xzr, [x21]
+    adrp x9, g_mutex_pi_locks
+    add x9, x9, :lo12:g_mutex_pi_locks
+    mov x10, #32
+1:
+    ldr x11, [x9]
+    cmp x11, x21
+    b.ne 2f
+    ldr x11, [x9, #8]
+    cmp x11, x22
+    b.ne 2f
+    stp xzr, xzr, [x9]
+    str xzr, [x9, #16]
+    sub x0, x22, #1
+    bl mutex_pi_recompute_locked
+    b 3f
+2:
+    add x9, x9, #24
+    subs x10, x10, #1
+    b.ne 1b
+3:
+    adrp x0, g_mutex_pi_guard
+    add x0, x0, :lo12:g_mutex_pi_guard
+    mov x1, x20
+    bl spin_unlock_irq
+    ldp x29, x30, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ret
+.size mutex_pi_release, . - mutex_pi_release
+
 .global mutex_lock
 .type mutex_lock, @function
 mutex_lock:
     stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
     stp x29, x30, [sp, #-16]!
     mov x19, x0
+    bl sched_current_task
+    add x20, x0, #1
     mrs x10, daif
     tbnz x10, #7, mutex_lock_spin
     adrp x9, g_task_count
     add x9, x9, :lo12:g_task_count
     ldr x9, [x9]
     cbz x9, mutex_lock_spin
-    mov x20, #1000
+    mov x21, #1000
 1:
-    ldar w3, [x19]
-    cbz w3, 2f
-    subs x20, x20, #1
-    b.ne 1b
+    mov x0, x19
+    mov x1, x20
+    bl mutex_pi_try_acquire
+    cbz x0, mutex_lock_done
+    bl sched_current_task
+    bl tele_task_prio
+    mov x1, x0
+    mov x0, x19
+    bl mutex_pi_donate
+    subs x21, x21, #1
+    cbnz x21, 1b
+    bl sched_current_task
+    add x20, x0, #1
+    mov x21, #1000
     mov x0, #1
     bl task_sleep
-    mov x20, #1000
-    b 1b
-2:
-    ldaxr w1, [x19]
-    cbnz w1, 3f
-    mov w2, #1
-    stlxr w3, w2, [x19]
-    cbz w3, mutex_lock_done
-3:
-    mov x20, #1000
     b 1b
 mutex_lock_spin:
 1:
-    ldaxr w1, [x19]
-    cbnz w1, 2f
-    mov w2, #1
-    stlxr w3, w2, [x19]
-    cbz w3, mutex_lock_done
-2:
+    mov x0, x19
+    mov x1, x20
+    bl mutex_pi_try_acquire
+    cbz x0, mutex_lock_done
     yield
     b 1b
 mutex_lock_done:
     mov x0, x19
     ldp x29, x30, [sp], #16
+    ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ret
 
 .global mutex_unlock
 .type mutex_unlock, @function
 mutex_unlock:
-    stlr wzr, [x0]
+    stp x29, x30, [sp, #-16]!
+    stp x19, x20, [sp, #-16]!
+    mov x19, x0
+    bl sched_current_task
+    add x1, x0, #1
+    mov x0, x19
+    bl mutex_pi_release
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
     ret
 
 .global sem_init

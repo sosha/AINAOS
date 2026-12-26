@@ -336,6 +336,10 @@ memsvc_do_launch:
     b.eq memsvc_launch_fail
     mov x19, x0
 
+    mov x0, x19
+    mov x1, #0                       // background service priority
+    bl task_set_priority
+
     adrp x9, g_memsvc_pid
     add x9, x9, :lo12:g_memsvc_pid
     str x19, [x9]

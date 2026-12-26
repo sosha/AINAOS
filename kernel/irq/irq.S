@@ -4,34 +4,19 @@
 // has already saved the interrupted PC/PSTATE in ELR_EL1/SPSR_EL1 and masked
 // IRQs (PSTATE.I = 1), so the handler runs with IRQs disabled and cannot nest.
 //
-// Policy (issue #96): IRQs do NOT preempt the cooperative scheduler. The
-// handler runs to completion on a dedicated IRQ stack, saves and restores the
-// FULL interrupted context, acknowledges, re-arms the timer, EOIs and eret's
-// back to the exact interrupted instruction. task_yield is never called from
-// the ISR, so the coroutine (ret-based) switch and the exception (eret-based)
-// return are never mixed. Preemption stays cooperative: tasks yield themselves.
+// IRQs save the complete interrupted context on the current task's kernel
+// stack. Timer preemption is enabled for EL0 tasks: after EOI, task_yield can
+// suspend this handler on that task's stack and resume it later, where the
+// handler restores the frame and eret's. Kernel EL1 code stays cooperative so
+// shared kernel/driver operations are not interrupted by a task switch.
 //
 // Flow:
-//   save x29/x30/x9/x10 on the interrupted stack, switch to per-CPU irq_stack
-//   save x0-x28 on irq_stack
+//   save x0-x30, q0-q31 and FP status on the interrupted task stack
 //   gic_ack -> count -> (timer? timer_rearm) -> gic_eoi
-//   restore x0-x28, restore interrupted SP + x9/x10/x29/x30, eret
+//   restore x0-x30, eret
 
-.equ IRQ_STACK_SIZE, 4096
-
+.equ IRQ_FRAME_SIZE, 800
 .section .bss
-.align 12
-// One dedicated IRQ stack per CPU (indexed by MPIDR aff0), so concurrent
-// timer IPIs on multiple cores never share a handler stack (#182).
-irq_stack_base:
-    .skip IRQ_STACK_SIZE * 8
-irq_stack_top:
-
-.align 8
-// Interrupted SP saved across the stack switch, per CPU.
-irq_saved_sp:
-    .zero 8 * 8
-
 .align 8
 .global g_irq_counter
 g_irq_counter:
@@ -42,44 +27,45 @@ g_irq_counter:
 .global irq_handler
 .type irq_handler, @function
 irq_handler:
-    // ---- switch to the dedicated IRQ stack ----
-    // Save the full interrupted context on its stack first, including x9 and
-    // x10 which we are about to use as scratch to select this CPU's IRQ stack.
-    // Frame layout: +0 x9, +8 x10, +16 x29, +24 x30 (frame base = old_sp - 32).
-    stp x29, x30, [sp, #-16]!
-    stp x9, x10, [sp, #-16]!
-
-    mov x29, sp                      // x29 = task frame base
-    mrs x9, mpidr_el1
-    and x9, x9, #0xff                // cpu id
-    adrp x30, irq_saved_sp
-    add x30, x30, :lo12:irq_saved_sp
-    str x29, [x30, x9, lsl #3]       // remember the interrupted SP (per CPU)
-
-    // per-CPU IRQ stack top = irq_stack_base + (cpu + 1) * IRQ_STACK_SIZE
-    adrp x30, irq_stack_base
-    add x30, x30, :lo12:irq_stack_base
-    add x10, x9, #1
-    lsl x10, x10, #12
-    add x30, x30, x10
-    mov sp, x30                      // switch to this CPU's IRQ stack
-
-    // ---- save the full interrupted context (x0-x28) ----
-    stp x0, x1, [sp, #-16]!
-    stp x2, x3, [sp, #-16]!
-    stp x4, x5, [sp, #-16]!
-    stp x6, x7, [sp, #-16]!
-    stp x8, x9, [sp, #-16]!
-    stp x10, x11, [sp, #-16]!
-    stp x12, x13, [sp, #-16]!
-    stp x14, x15, [sp, #-16]!
-    stp x16, x17, [sp, #-16]!
-    stp x18, x19, [sp, #-16]!
-    stp x20, x21, [sp, #-16]!
-    stp x22, x23, [sp, #-16]!
-    stp x24, x25, [sp, #-16]!
-    stp x26, x27, [sp, #-16]!
-    str x28, [sp, #-16]!
+    // Keep each frame with its task. That lets a timer handler suspend here
+    // through task_yield without retaining a pointer into a shared IRQ stack.
+    sub sp, sp, #IRQ_FRAME_SIZE
+    stp x0,  x1,  [sp, #0]
+    stp x2,  x3,  [sp, #16]
+    stp x4,  x5,  [sp, #32]
+    stp x6,  x7,  [sp, #48]
+    stp x8,  x9,  [sp, #64]
+    stp x10, x11, [sp, #80]
+    stp x12, x13, [sp, #96]
+    stp x14, x15, [sp, #112]
+    stp x16, x17, [sp, #128]
+    stp x18, x19, [sp, #144]
+    stp x20, x21, [sp, #160]
+    stp x22, x23, [sp, #176]
+    stp x24, x25, [sp, #192]
+    stp x26, x27, [sp, #208]
+    stp x28, x29, [sp, #224]
+    str x30, [sp, #240]
+    stp q0,  q1,  [sp, #256]
+    stp q2,  q3,  [sp, #288]
+    stp q4,  q5,  [sp, #320]
+    stp q6,  q7,  [sp, #352]
+    stp q8,  q9,  [sp, #384]
+    stp q10, q11, [sp, #416]
+    stp q12, q13, [sp, #448]
+    stp q14, q15, [sp, #480]
+    stp q16, q17, [sp, #512]
+    stp q18, q19, [sp, #544]
+    stp q20, q21, [sp, #576]
+    stp q22, q23, [sp, #608]
+    stp q24, q25, [sp, #640]
+    stp q26, q27, [sp, #672]
+    stp q28, q29, [sp, #704]
+    stp q30, q31, [sp, #736]
+    mrs x9, fpsr
+    str w9, [sp, #768]
+    mrs x9, fpcr
+    str w9, [sp, #772]
 
     // ---- acknowledge and dispatch ----
     bl gic_ack                       // x0 = interrupt ID (GICC_IAR)
@@ -131,6 +117,21 @@ irq_not_sgi:
     bl timer_tick                    // g_tick_counter++
     bl tele_tick                     // per-task/idle CPU accounting (#181)
     bl sched_wake                    // SLEEPING -> READY when its tick is due
+    // Only user-mode execution is preempted for now. Kernel code and drivers
+    // still use the cooperative path so their shared critical sections remain
+    // atomic with respect to task switches.
+    mrs x10, spsr_el1
+    and w10, w10, #0xF               // EL0t == 0
+    cbnz w10, irq_timer_no_preempt
+    bl sched_timer_preempt_check
+    cbz x0, irq_timer_no_preempt
+    // Complete this GIC transaction before task_yield restores another task's
+    // interrupt mask. Its exception frame remains on this task's stack.
+    mov x0, x19
+    bl gic_eoi
+    bl task_yield
+    b irq_post_eoi
+irq_timer_no_preempt:
     b 1f
 2:
     // UART RX (issue #22). The ID is platform-specific and stored by
@@ -171,39 +172,48 @@ irq_usb_mu3d:
 irq_eoi_common:
     mov x0, x19
     bl gic_eoi
+irq_post_eoi:
 irq_skip_spurious:
 
-    // ---- restore the full interrupted context ----
-    ldr x28, [sp], #16
-    ldp x26, x27, [sp], #16
-    ldp x24, x25, [sp], #16
-    ldp x22, x23, [sp], #16
-    ldp x20, x21, [sp], #16
-    ldp x18, x19, [sp], #16
-    ldp x16, x17, [sp], #16
-    ldp x14, x15, [sp], #16
-    ldp x12, x13, [sp], #16
-    ldp x10, x11, [sp], #16
-    ldp x8, x9, [sp], #16
-    ldp x6, x7, [sp], #16
-    ldp x4, x5, [sp], #16
-    ldp x2, x3, [sp], #16
-    ldp x0, x1, [sp], #16            // SP is back at irq_stack_top
-
-    // Restore the interrupted SP and the registers that the per-CPU stack
-    // switch borrowed (x9/x10) or kept off the IRQ stack (x29/x30). x29/x30
-    // are free scratch until the final loads from the task frame.
-    mrs x29, mpidr_el1
-    and x29, x29, #0xff
-    adrp x30, irq_saved_sp
-    add x30, x30, :lo12:irq_saved_sp
-    ldr x29, [x30, x29, lsl #3]       // x29 = task frame base (old_sp - 32)
-    ldr x9,  [x29, #0]                // interrupted x9
-    ldr x10, [x29, #8]                // interrupted x10
-    ldr x30, [x29, #24]               // interrupted x30
-    add x29, x29, #32                 // old_sp
-    mov sp, x29
-    ldr x29, [sp, #-16]               // interrupted x29 (frame + 16)
+    // Restore the complete interrupted register frame. ELR/SPSR remain in
+    // the exception registers belonging to this suspended IRQ invocation.
+    ldp q0,  q1,  [sp, #256]
+    ldp q2,  q3,  [sp, #288]
+    ldp q4,  q5,  [sp, #320]
+    ldp q6,  q7,  [sp, #352]
+    ldp q8,  q9,  [sp, #384]
+    ldp q10, q11, [sp, #416]
+    ldp q12, q13, [sp, #448]
+    ldp q14, q15, [sp, #480]
+    ldp q16, q17, [sp, #512]
+    ldp q18, q19, [sp, #544]
+    ldp q20, q21, [sp, #576]
+    ldp q22, q23, [sp, #608]
+    ldp q24, q25, [sp, #640]
+    ldp q26, q27, [sp, #672]
+    ldp q28, q29, [sp, #704]
+    ldp q30, q31, [sp, #736]
+    ldr w9, [sp, #768]
+    msr fpsr, x9
+    ldr w9, [sp, #772]
+    msr fpcr, x9
+    ldp x0,  x1,  [sp, #0]
+    ldp x2,  x3,  [sp, #16]
+    ldp x4,  x5,  [sp, #32]
+    ldp x6,  x7,  [sp, #48]
+    ldp x8,  x9,  [sp, #64]
+    ldp x10, x11, [sp, #80]
+    ldp x12, x13, [sp, #96]
+    ldp x14, x15, [sp, #112]
+    ldp x16, x17, [sp, #128]
+    ldp x18, x19, [sp, #144]
+    ldp x20, x21, [sp, #160]
+    ldp x22, x23, [sp, #176]
+    ldp x24, x25, [sp, #192]
+    ldp x26, x27, [sp, #208]
+    ldp x28, x29, [sp, #224]
+    ldr x30, [sp, #240]
+    add sp, sp, #IRQ_FRAME_SIZE
 
     // ELR_EL1 / SPSR_EL1 are untouched from exception entry: return exactly to
     // the interrupted instruction with its original PSTATE.

@@ -4,13 +4,11 @@
 // saves/restores x19-x28, x29, x30, sp, ELR_EL1, SPSR_EL1, TTBR0_EL1,
 // TPIDR_EL0.
 //
-// Model: cooperative round-robin. A task calls task_yield() to hand control to
-// the next READY task. The switch is a coroutine switch: we save the current
-// task's resume point (x30) and sp into its TCB, then load the next task's
-// resume point and sp and `ret` to it. Newly created tasks have x30 = entry
-// point, so the first switch jumps straight into them. The timer IRQ does not
-// call task_yield: it only ticks/re-arms and eret's back, so the coroutine
-// switch is never mixed with an ISR return (issue #96).
+// Model: fixed-priority round-robin with a 20 ms default quantum. Kernel
+// tasks can yield cooperatively; the timer preempts EL0 tasks by suspending
+// the fully-saved IRQ handler on that task's kernel stack. The switch itself
+// remains a ret-based coroutine switch, so a preempted task resumes its IRQ
+// handler and then eret's to its interrupted EL0 instruction.
 //
 // TCB layout (160 bytes, 16-byte aligned):
 //   +0   : x19-x28   (10 * 8 = 80 bytes)
@@ -104,6 +102,14 @@
 .equ ST_EXITED,  4
 .equ ST_SLEEPING, 5
 
+// Fixed priorities: larger values win. Kernel tasks default to normal;
+// EL0 UI/init tasks default high, while the LLM daemon is highest.
+.equ SCHED_PRIO_BACKGROUND, 0
+.equ SCHED_PRIO_NORMAL,     1
+.equ SCHED_PRIO_HIGH,       2
+.equ SCHED_PRIO_HIGHEST,    3
+.equ SCHED_DEFAULT_QUANTUM, 2       // 2 x 10 ms timer ticks = 20 ms
+
 .section .bss
 .align 12
 
@@ -146,6 +152,19 @@ g_task_cpu:
 g_task_affinity:
     .zero 8 * MAX_TASKS              // task id -> allowed CPU bitmask
 
+.global g_task_quantum_ticks
+g_task_quantum_ticks:
+    .zero 8 * MAX_TASKS              // configurable slice in 10 ms timer ticks
+.global g_task_slice_used
+g_task_slice_used:
+    .zero 8 * MAX_TASKS              // timer ticks consumed in current slice
+.global g_task_saved_daif
+g_task_saved_daif:
+    .zero 8 * MAX_TASKS              // interrupt mask saved with coroutine state
+.global g_task_base_prio
+g_task_base_prio:
+    .zero 8 * MAX_TASKS              // configured priority before mutex donation
+
 .align 12
 // Per-CPU idle contexts for secondary CPUs (c > 0). Same TCB prefix layout
 // (x19-x28, x29, x30, sp) so the switch code can save/restore a parked
@@ -172,7 +191,7 @@ idle_stack_top:
 .align 4
 
 // ------------------------------------------------------------
-// task_yield — cooperative context switch to next READY task.
+// task_yield — save the current coroutine and choose the highest-priority task.
 // ------------------------------------------------------------
 .global task_yield
 .type task_yield, @function
@@ -216,6 +235,9 @@ task_yield:
     mov x20, x11                     // x20 = current task id
     mov x21, x9                      // x21 = cpu id
     mrs x19, daif                    // save interrupt state
+    adrp x9, g_task_saved_daif
+    add x9, x9, :lo12:g_task_saved_daif
+    str x19, [x9, x20, lsl #3]
     msr daifset, #2                  // mask IRQs across the critical section
 
     // Acquire the scheduler spinlock.
@@ -241,6 +263,10 @@ task_yield:
 4:
     str w9, [x22, #TCB_STATE]
 2:
+    // Voluntary handoffs and timer preemptions both begin a fresh quantum.
+    adrp x9, g_task_slice_used
+    add x9, x9, :lo12:g_task_slice_used
+    str xzr, [x9, x20, lsl #3]
 
     // Increment tick counter.
     adrp x9, g_task_ticks
@@ -285,7 +311,6 @@ ty_publish:
     adrp x9, g_sched_lock
     add x9, x9, :lo12:g_sched_lock
     stlr wzr, [x9]
-    msr daif, x19
 
     // Restore next context: idle context needs only the scalar registers,
     // while a real task also restores ELR/SPSR/TTBR0/TPIDR and NEON.
@@ -321,6 +346,11 @@ ty_restore_full:
     ldr x10, [x9, #TCB_TPIDR]
     msr tpidr_el0, x10
     RESTORE_NEON x9
+    ldr w10, [x9, #TCB_TASK_ID]
+    adrp x11, g_task_saved_daif
+    add x11, x11, :lo12:g_task_saved_daif
+    ldr x10, [x11, x10, lsl #3]
+    msr daif, x10
     ret
 ty_restore_idle:
     ldp x19, x20, [x9, #TCB_X19]
@@ -332,6 +362,8 @@ ty_restore_idle:
     ldr x30, [x9, #TCB_X30]
     ldr x10, [x9, #TCB_SP]
     mov sp, x10
+    mov x10, #0x340                 // idle loop: IRQ enabled, D/A/F masked
+    msr daif, x10
     ret
 .size task_yield, . - task_yield
 
@@ -410,6 +442,7 @@ task_create:
     b.lt create_fail
 
     bl tele_task_reset              // clear per-task telemetry (#181); preserves x0/x1
+    bl sched_task_reset_policy      // default 20 ms quantum
     bl sched_init_task_meta         // assigned CPU + affinity (#182); returns x0=id, preserves x1
     mov x3, x0                       // task id
     mov x5, x1                       // TCB pointer
@@ -503,9 +536,13 @@ task_create_user:
     cmp x0, #0
     b.lt create_user_fail
     bl tele_task_reset              // clear per-task telemetry (#181)
+    bl sched_task_reset_policy      // default 20 ms quantum
     bl sched_init_task_meta         // assigned CPU + affinity (#182)
     mov x22, x0
     mov x24, x1
+    mov x0, x22
+    mov x1, #SCHED_PRIO_HIGH
+    bl task_set_priority            // user tasks default high for UI latency
     cbnz x20, user_slot_found
     adrp x20, task_stacks
     add x20, x20, :lo12:task_stacks
@@ -898,6 +935,143 @@ sched_wake:
     ret
 
 
+// sched_task_reset_policy(x0 = task id) — initialise priority quantum
+// accounting after slot allocation.
+.global sched_task_reset_policy
+.type sched_task_reset_policy, @function
+sched_task_reset_policy:
+    cmp x0, #MAX_TASKS
+    b.hs 1f
+    adrp x9, g_task_quantum_ticks
+    add x9, x9, :lo12:g_task_quantum_ticks
+    mov x10, #SCHED_DEFAULT_QUANTUM
+    str x10, [x9, x0, lsl #3]
+    adrp x9, g_task_slice_used
+    add x9, x9, :lo12:g_task_slice_used
+    str xzr, [x9, x0, lsl #3]
+    adrp x9, g_task_saved_daif
+    add x9, x9, :lo12:g_task_saved_daif
+    mov x10, #0x340                 // start tasks with IRQs enabled
+    str x10, [x9, x0, lsl #3]
+    adrp x9, g_task_base_prio
+    add x9, x9, :lo12:g_task_base_prio
+    mov x10, #SCHED_PRIO_NORMAL
+    str x10, [x9, x0, lsl #3]
+1:  ret
+.size sched_task_reset_policy, . - sched_task_reset_policy
+
+// task_set_priority(x0 = task id, x1 = 0..3) -> 0 or -1.
+// 0=background, 1=normal, 2=interactive, 3=highest.
+.global task_set_priority
+.type task_set_priority, @function
+task_set_priority:
+    stp x29, x30, [sp, #-16]!
+    cmp x0, #MAX_TASKS
+    b.hs 1f
+    cmp x1, #SCHED_PRIO_HIGHEST
+    b.hi 1f
+    adrp x9, g_task_base_prio
+    add x9, x9, :lo12:g_task_base_prio
+    str x1, [x9, x0, lsl #3]
+    bl mutex_pi_recompute_task
+    mov x0, #0
+    ldp x29, x30, [sp], #16
+    ret
+1:  mov x0, #-1
+    ldp x29, x30, [sp], #16
+    ret
+.size task_set_priority, . - task_set_priority
+
+// task_set_timeslice_ms(x0 = task id, x1 = milliseconds) -> 0 or -1.
+// Timer resolution is 10 ms; requests are rounded up to whole timer ticks.
+.global task_set_timeslice_ms
+.type task_set_timeslice_ms, @function
+task_set_timeslice_ms:
+    cmp x0, #MAX_TASKS
+    b.hs 1f
+    cmp x1, #10
+    b.lo 1f
+    cmp x1, #1000
+    b.hi 1f
+    add x1, x1, #9
+    mov x2, #10
+    udiv x1, x1, x2
+    adrp x9, g_task_quantum_ticks
+    add x9, x9, :lo12:g_task_quantum_ticks
+    str x1, [x9, x0, lsl #3]
+    mov x0, #0
+    ret
+1:  mov x0, #-1
+    ret
+.size task_set_timeslice_ms, . - task_set_timeslice_ms
+
+// sched_timer_preempt_check() -> x0=1 when an eligible task outranks the
+// current EL0 task, or an equal-priority peer is ready and its quantum ended.
+.global sched_timer_preempt_check
+.type sched_timer_preempt_check, @function
+sched_timer_preempt_check:
+    mrs x9, mpidr_el1
+    and x9, x9, #0xff
+    adrp x10, g_current_task
+    add x10, x10, :lo12:g_current_task
+    ldr x10, [x10, x9, lsl #3]
+    cbz x10, sched_preempt_no
+
+    adrp x11, g_tele_task_prio
+    add x11, x11, :lo12:g_tele_task_prio
+    ldr x11, [x11, x10, lsl #3]    // running priority
+    adrp x12, g_task_quantum_ticks
+    add x12, x12, :lo12:g_task_quantum_ticks
+    ldr x12, [x12, x10, lsl #3]
+    cbnz x12, 1f
+    mov x12, #SCHED_DEFAULT_QUANTUM
+1:  adrp x13, g_task_slice_used
+    add x13, x13, :lo12:g_task_slice_used
+    ldr x14, [x13, x10, lsl #3]
+    add x14, x14, #1
+    str x14, [x13, x10, lsl #3]
+    cmp x14, x12
+    cset w14, hs
+    cbz w14, 2f
+    str xzr, [x13, x10, lsl #3]
+2:  mov x15, #1
+3:  cmp x15, #MAX_TASKS
+    b.hs sched_preempt_no
+    cmp x15, x10
+    b.eq 5f
+    mov x16, #TCB_SIZE
+    mul x16, x15, x16
+    adrp x17, g_tcb_array
+    add x17, x17, :lo12:g_tcb_array
+    add x17, x17, x16
+    ldr w16, [x17, #TCB_STATE]
+    cmp w16, #ST_READY
+    b.ne 5f
+    adrp x16, g_task_affinity
+    add x16, x16, :lo12:g_task_affinity
+    ldr x17, [x16, x15, lsl #3]
+    mov x18, #1
+    lsl x18, x18, x9
+    tst x17, x18
+    b.eq 5f
+    adrp x16, g_tele_task_prio
+    add x16, x16, :lo12:g_tele_task_prio
+    ldr x17, [x16, x15, lsl #3]
+    cmp x17, x11
+    b.hi sched_preempt_yes
+    b.lo 5f
+    cbnz w14, sched_preempt_yes
+5:  add x15, x15, #1
+    b 3b
+sched_preempt_yes:
+    mov x0, #1
+    ret
+sched_preempt_no:
+    mov x0, #0
+    ret
+.size sched_timer_preempt_check, . - sched_timer_preempt_check
+
+
 // ------------------------------------------------------------
 // task_dump — print the task table over UART: id, state, sp, top, used.
 // ------------------------------------------------------------
@@ -1057,6 +1231,11 @@ sched_init:
     add x1, x1, :lo12:g_cpu_online_mask
     mov x2, #1
     str x2, [x1]
+
+    mov x0, #0
+    bl tele_task_reset
+    mov x0, #0
+    bl sched_task_reset_policy
 
     // Enable the reschedule IPI (SGI 0) on the boot CPU (#182).
     mov x0, #0
@@ -1298,60 +1477,67 @@ sched_pin_cpu:
 
 // sched_pick_locked(x0 = cpu, x1 = current id) -> x0 = next task id or 0,
 //                                            x1 = next TCB base.
+// Highest fixed priority wins; scan order gives round-robin on ties. The
+// current task is included last so a high-priority task cannot yield to a
+// lower-priority task merely because its quantum ended.
 // Scheduler lock must be held. Clobbers x0-x15; preserves x16-x30.
 .type sched_pick_locked, @function
 sched_pick_locked:
     mov x8, x0                       // cpu
     mov x9, x1                       // current id
-    mov x10, #0                      // pass 0 = own queue, 1 = steal
-spl_pass:
-    mov x11, #1                      // k = 1..MAX_TASKS-1
-spl_k:
-    cmp x11, #MAX_TASKS
-    b.hs spl_next_pass
-    add x12, x9, x11
-    and x12, x12, #7                 // id = (current + k) & 7
-    cbz x12, spl_k_next
+    mov x10, #1                      // candidate distance from current
+    mov x11, #0                      // selected task id
+    mov x14, #0                      // selected priority
+spl_prio_scan:
+    cmp x10, #(MAX_TASKS + 1)        // include current at the end
+    b.hs spl_prio_done
+    add x12, x9, x10
+    and x12, x12, #7
     mov x13, #TCB_SIZE
     mul x13, x12, x13
-    adrp x14, g_tcb_array
-    add x14, x14, :lo12:g_tcb_array
-    add x14, x14, x13                // candidate TCB base
-    ldr w15, [x14, #TCB_STATE]
-    cmp w15, #ST_READY
-    b.ne spl_k_next
-    // affinity check: allowed on this CPU?
-    adrp x15, g_task_affinity
-    add x15, x15, :lo12:g_task_affinity
-    ldr x13, [x15, x12, lsl #3]
+    adrp x15, g_tcb_array
+    add x15, x15, :lo12:g_tcb_array
+    add x15, x15, x13                // candidate TCB base
+    ldr w13, [x15, #TCB_STATE]
+    cmp w13, #ST_READY
+    b.ne spl_prio_next
+    adrp x13, g_task_affinity
+    add x13, x13, :lo12:g_task_affinity
+    ldr x13, [x13, x12, lsl #3]
     mov x15, #1
     lsl x15, x15, x8
     tst x13, x15
-    b.eq spl_k_next
-    // assigned CPU check
-    adrp x15, g_task_cpu
-    add x15, x15, :lo12:g_task_cpu
-    ldr x13, [x15, x12, lsl #3]
-    cbz x10, spl_check_own
-    // pass 1: steal from another CPU (load balancing)
-    str x8, [x15, x12, lsl #3]
-    mov x0, x12
-    mov x1, x14
+    b.eq spl_prio_next
+    adrp x13, g_tele_task_prio
+    add x13, x13, :lo12:g_tele_task_prio
+    ldr x13, [x13, x12, lsl #3]
+    cbz x11, spl_prio_choose
+    cmp x13, x14
+    b.ls spl_prio_next              // preserve scan order for equal prio
+spl_prio_choose:
+    mov x11, x12
+    mov x14, x13
+spl_prio_next:
+    add x10, x10, #1
+    b spl_prio_scan
+spl_prio_done:
+    cbz x11, spl_none
+    // If the selected READY task was assigned elsewhere but permits this CPU,
+    // migrate it while the scheduler lock is held.
+    adrp x13, g_task_cpu
+    add x13, x13, :lo12:g_task_cpu
+    ldr x14, [x13, x11, lsl #3]
+    cmp x14, x8
+    b.eq 1f
+    str x8, [x13, x11, lsl #3]
+1:  mov x13, #TCB_SIZE
+    mul x13, x11, x13
+    adrp x15, g_tcb_array
+    add x15, x15, :lo12:g_tcb_array
+    add x15, x15, x13
+    mov x0, x11
+    mov x1, x15
     ret
-spl_check_own:
-    cmp x13, x8
-    b.ne spl_k_next
-    mov x0, x12
-    mov x1, x14
-    ret
-spl_k_next:
-    add x11, x11, #1
-    b spl_k
-spl_next_pass:
-    cmp x10, #1
-    b.hs spl_none
-    mov x10, #1
-    b spl_pass
 spl_none:
     mov x0, #0
     mov x1, #0
@@ -1411,7 +1597,6 @@ sched_enter_next_task:
     adrp x9, g_sched_lock
     add x9, x9, :lo12:g_sched_lock
     stlr wzr, [x9]
-    msr daif, x19
 
     // Restore task context from x22 (forked from task_yield restore).
     mov x9, x22
@@ -1442,6 +1627,11 @@ sched_enter_next_task:
     ldr x10, [x9, #TCB_TPIDR]
     msr tpidr_el0, x10
     RESTORE_NEON x9
+    ldr w10, [x9, #TCB_TASK_ID]
+    adrp x11, g_task_saved_daif
+    add x11, x11, :lo12:g_task_saved_daif
+    ldr x10, [x11, x10, lsl #3]
+    msr daif, x10
     ret
 
 sen_no_task:
