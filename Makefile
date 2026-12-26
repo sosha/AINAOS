@@ -191,7 +191,7 @@ MMC_SRCS      := $(filter-out hal/mmc_hal.S,$(PAYLOAD_SRCS)) hal/mmc_hal.S
 # AFS self-test source list (#34): QEMU payload (ainafs.S filtered out) +
 # fs/ainafs/ainafs.S and its test-only write-path self-test. Keep stub MMC
 # (RAM image), not real driver.
-AFS_SRCS      := $(PAYLOAD_SRCS) fs/ainafs/ainafs.S fs/ainafs/ainafs_selftest.S
+AFS_SRCS      := $(PAYLOAD_SRCS) fs/ainafs/ainafs.S fs/ainafs/overlay.S fs/ainafs/ainafs_selftest.S
 
 AARCH64_FLAGS := -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none
 ifeq ($(UART_QEMU),1)

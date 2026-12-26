@@ -1509,6 +1509,7 @@ fs_open_emfile:
 fs_alloc_found:
     mov w13, #1
     str w13, [x12, #0]               // valid
+    mov x14, x10                     // slot index: sched_current_group clobbers x10
     bl sched_current_group
     mov x13, x0
     str w13, [x12, #4]               // owner pid
@@ -1516,7 +1517,7 @@ fs_alloc_found:
     str xzr, [x12, #16]              // pos = 0
     and w13, w19, #3
     str w13, [x12, #24]              // access mode
-    add x0, x10, #FS_FD_BASE         // fd = slot + 3
+    add x0, x14, #FS_FD_BASE         // fd = slot + 3
 fs_open_out:
     add sp, sp, #304
     b sys_return

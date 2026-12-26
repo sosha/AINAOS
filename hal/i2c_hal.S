@@ -644,7 +644,7 @@ scan_next:
     add w20, w20, #1
     b scan_loop
 scan_done:
-    adr x9, g_i2c_scan_count
+    adrp x9, g_i2c_scan_count
     add x9, x9, :lo12:g_i2c_scan_count
     str x21, [x9]
     mov x0, x21
