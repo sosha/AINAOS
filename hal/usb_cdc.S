@@ -256,10 +256,28 @@ bb1:
     adrp x13, g_usb_frame_len
     add x13, x13, :lo12:g_usb_frame_len
     str x10, [x13]
+    // ---- bounds check: g_usb_frame_buf is 256 B; cap len at 254 ----
+    adrp x13, g_usb_frame_len
+    add x13, x13, :lo12:g_usb_frame_len
+    ldr x16, [x13]
+    cmp x16, #254
+    b.gt abort_frame
     mov x15, #1
     adrp x13, g_usb_frame_pos
     add x13, x13, :lo12:g_usb_frame_pos
     str x15, [x13]
+    b bb_ret
+abort_frame:
+    // len > 254: reset framing state and abort this frame
+    adrp x13, g_usb_framing_mode
+    add x13, x13, :lo12:g_usb_framing_mode
+    str xzr, [x13]
+    adrp x13, g_usb_frame_pos
+    add x13, x13, :lo12:g_usb_frame_pos
+    str xzr, [x13]
+    adrp x13, g_usb_frame_len
+    add x13, x13, :lo12:g_usb_frame_len
+    str xzr, [x13]
     b bb_ret
 bb2:
     cmp x15, #5
