@@ -690,7 +690,6 @@ ep0_tx_byte:
     b.hs ep0_tx_send
     ldrb w11, [x19, x10]
     mov x0, #REG_FIFO0
-    mov x1, x10
     // stash byte across the call in w12 via stack-free path: use x9
     mov w12, w11
     mov x0, #REG_FIFO0
