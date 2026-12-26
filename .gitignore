@@ -1,4 +1,4 @@
-# Binaries not tracked — use local copies
+# Binaries not tracked - use local copies
 *.zip
 *.apk
 *.img
@@ -11,6 +11,13 @@
 *.dtb
 *.map
 !README.md
+
+# Local-only directories
+/backups/
+/reference/
+/device/
+/device-snapshot/
+/STUFF/
 
 # Build output
 /build/
@@ -36,7 +43,7 @@ STUFF/*
 # Local QEMU capture
 qemu_out.txt
 
-# Device backups (NVRAM/IMEI/partition dumps) — never commit
+# Device backups (NVRAM/IMEI/partition dumps) - never commit
 /backups/
 
 # make_logo --png normalized renders (generated around the source PNG)

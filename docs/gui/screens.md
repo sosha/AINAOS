@@ -1,14 +1,14 @@
-# AINAOS HOME screen - clean-blue Metro specification (#138)
+# AINAOS HOME screen — Lumen specification (#138)
 
-**Status: implemented (QEMU-verified) in `gui/logic/fb_ui_logic.S` as
-screen 5 (`screen start`); boot default remains Diagnostics (screen 0)
-pending touch `#45` on device. See §7.4 test notes.**
-This document specifies the user-facing HOME screen. The existing
-dashboard (today's screen 0) becomes the **Diagnostics** surface and must
-remain byte-identical in look and behaviour, as described below.
+**Status: implemented (QEMU-verified).**
+**Boot default: Lumen HOME (screen 6). START (screen 5) reachable via `screen start`; Diagnostics is screen 0.**
 
-Related documents: `docs/gui-spec.md` (design tokens, screen model, harness),
-`docs/toolkit.md` (programming surface), `docs/hardware/boot-logo.md`
+This document specifies the user-facing HOME screen (Lumen HOME, screen 6).
+Diagnostics (screen 0) remains the engineering surface and stays byte-identical in
+look and behaviour.
+
+Related documents: `docs/gui/spec.md` (design tokens, screen model, harness),
+`docs/gui/toolkit.md` (programming surface), `docs/hardware/boot-logo.md`
 (splash / charge UI).
 
 ---
