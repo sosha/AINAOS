@@ -596,8 +596,8 @@ afs_overlay_rmdir_at:
     ldrh w9, [sp, #4352 + 0x1C]
     cmp w9, #OVL_FLAG_DIR
     b.ne ovl_rmdir_notdir
-    mov x0, x19
-    mov x1, x20
+    ldr x0, [sp, #4112]              // lower inode of the dir being removed
+    mov x1, x24                      // its upper inode (0 when absent)
     mov x2, sp
     mov x3, #64
     bl afs_overlay_read_dir

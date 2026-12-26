@@ -1447,6 +1447,7 @@ create_inode_write_fail:
 create_dir_entry_fail:
     add sp, sp, #AINAFS_INODE_SIZE
     mov x0, #EIO
+    b create_done_nobuf
 create_done:
     add sp, sp, #AINAFS_INODE_SIZE
 create_done_nobuf:
@@ -2445,7 +2446,7 @@ add_dir_scan:
     b.hs add_dir_next_block
 
     ldr x0, [x29, x30]               // inode number
-    cbz x0, add_dir_found_space
+    cbz x0, add_dir_free_slot
 
     // Get name_len to skip to next entry
     add x0, x29, x30
@@ -2459,6 +2460,28 @@ add_dir_scan:
     add x0, x0, #3
     and x0, x0, #-4
     add x30, x30, x0
+    b add_dir_scan
+
+add_dir_free_slot:
+    // A tombstone (inode 0, name_len > 0) may only be reused when the new
+    // entry has the same aligned size: readdir walks entries by their own
+    // name_len, so a longer entry would overwrite the next record and a
+    // shorter one would leave a phantom entry behind.
+    add x0, x29, x30
+    add x0, x0, #8
+    ldrb w0, [x0]                    // tombstone name_len (0 = virgin tail)
+    cbz w0, add_dir_found_space
+    add x1, x0, #12
+    add x1, x1, #3
+    and x1, x1, #-4                  // old entry size
+    add x2, x21, #12
+    add x2, x2, #3
+    and x2, x2, #-4                  // new entry size
+    cmp x2, x1
+    b.ne add_dir_skip_tombstone
+    b add_dir_found_space
+add_dir_skip_tombstone:
+    add x30, x30, x1
     b add_dir_scan
 
 add_dir_found_space:

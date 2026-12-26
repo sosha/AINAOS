@@ -91,6 +91,7 @@
 .equ SYS_THREAD_CREATE, 38
 .equ SYS_AINA_OVERLAY_MOUNT, 39
 .equ SYS_AINA_RMDIR, 40
+.equ SYS_TEST_EVICT,  63          // EL0_SELFTEST only
 
 .equ EPERM,   -1
 .equ ENOENT,  -2
@@ -245,7 +246,7 @@ syscall_dispatch:
     cmp x8, #SYS_AINA_RMDIR
     b.eq sys_aina_rmdir
 #ifdef EL0_SELFTEST
-    cmp x8, #38                    // test-only forced page eviction
+    cmp x8, #SYS_TEST_EVICT        // test-only forced page eviction
     b.eq sys_test_evict
 #endif
 
@@ -2032,12 +2033,12 @@ fs_rd_lookup:
     add x9, x9, :lo12:g_ovl_mounted
     ldar x9, [x9]
     cbz x9, fs_rd_lookup_plain
-    str x27, [sp, #280]              // scanned component end
+    // The component end stays in x27: the overlay result buffer occupies
+    // sp+272..sp+303 and would clobber any spill slot here.
     ldr x0, [sp, #256]
     ldr x1, [sp, #264]
     add x2, x20, x26
-    ldr x9, [sp, #280]
-    sub x3, x9, x26
+    sub x3, x27, x26
     add x4, sp, #272
     bl afs_overlay_lookup_at
     cbnz x0, fs_rd_out
@@ -2046,7 +2047,7 @@ fs_rd_lookup:
     str x9, [sp, #256]
     ldr x9, [sp, #296]
     str x9, [sp, #264]
-    ldr x23, [sp, #280]
+    mov x23, x27
     b fs_rd_loop
 fs_rd_lookup_plain:
     mov x0, x22                      // current dir
@@ -2499,7 +2500,7 @@ fs_resolve_overlay_parent:
     stp x23, x24, [sp, #-16]!
     stp x25, x26, [sp, #-16]!
     stp x27, x28, [sp, #-16]!
-    sub sp, sp, #64
+    sub sp, sp, #304                 // lookup out (32) + dirs + 256-byte inode scratch
     mov x19, x0                      // path
     mov x20, x1                      // path length
     str x2, [sp, #32]                // current lower dir
@@ -2598,7 +2599,7 @@ fr_op_missing:
 fr_op_notdir:
     mov x0, #-20                     // -ENOTDIR
 fr_op_done:
-    add sp, sp, #64
+    add sp, sp, #304
     ldp x27, x28, [sp], #16
     ldp x25, x26, [sp], #16
     ldp x23, x24, [sp], #16
