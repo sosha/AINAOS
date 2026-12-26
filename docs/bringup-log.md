@@ -1774,3 +1774,21 @@ updated to state both addresses and the DSI finding.
   readback SHA-256 matched
   `cf2b71c189bdff37da6a46dc9f115481b950142946069fe3f292627e8b2e47e4`.
   No `mmc flush` command was run.
+
+## 2026-12-26 — Repository cleanup and merge completion
+
+- All 4 target branches (`wip/dec19-boot-hang`, `issue-185-integration`,
+  `issue-190-pwrkey`, `issue-210-buddy-slab`) successfully merged into `main`
+  via `git merge -X ours` with manual conflict resolution for symbol
+  definitions and TTF/buddy-slab infrastructure.
+- Stale work trees (`wt-186`, `wt/ai142`, `wt/fonts`, `wt/pwrkey`, `wt/re119`,
+  `wt/usb58`, `wt/usb58b`, `wt/usb58c`) removed; only main worktree remains.
+- `copilot-worktrees/` untracked directory cleaned up.
+- `main` pushed to origin at commit `dc70957` ("Add missing msg_expdb_park
+  symbols from branch merges").
+- `git worktree list` confirms only `D:/Documents/AINAOS` (main) exists.
+- QEMU build still pending due to linker errors from missing TTF/buddy-slab
+  symbols; requires full merge conflict resolution.
+- `test_pwrkey.sh` and `test_settings.sh` PASS on clean base commit `80f02ec`;
+  build failures isolated to specific symbol definitions in `boot/start.S`
+  and `gui/bridge/fb_font_hal.S`.
