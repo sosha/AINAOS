@@ -3,7 +3,7 @@
 #
 # Boots the kernel-shell image (make kernshell) and drives the /proc-style
 # diagnostics commands over the serial console:
-#   - mem        : MemTotal/MemFree/MemUsed kB (accurate vs 64 MiB arena),
+#   - mem        : MemTotal/MemFree/MemUsed kB (accurate vs 96 MiB arena),
 #                  buddy stats (blocks, largest order, per-order, counters),
 #                  slab stats, legacy bss line preserved
 #   - tasks      : task table with state, prio, cpu ticks, stack usage
@@ -94,8 +94,8 @@ wait "$qpid" 2>/dev/null || true
 plain=$(tr -d '\r' <"$log")
 
 # --- meminfo ------------------------------------------------------------
-if echo "$plain" | grep -qE '^MemTotal: +65536 kB$'; then
-    ok "MemTotal 65536 kB (64 MiB buddy arena)"
+if echo "$plain" | grep -qE '^MemTotal: +98304 kB$'; then
+    ok "MemTotal 98304 kB (96 MiB buddy arena)"
 else
     bad "MemTotal line"
 fi
@@ -103,10 +103,10 @@ free_kb=$(echo "$plain" | sed -n 's/^MemFree: *\([0-9][0-9]*\) kB$/\1/p' | head 
 used_kb=$(echo "$plain" | sed -n 's/^MemUsed: *\([0-9][0-9]*\) kB$/\1/p' | head -n1)
 if [ -n "$free_kb" ] && [ -n "$used_kb" ]; then
     ok "MemFree=$free_kb kB MemUsed=$used_kb kB"
-    if [ "$((free_kb + used_kb))" -eq 65536 ]; then
+    if [ "$((free_kb + used_kb))" -eq 98304 ]; then
         ok "MemFree + MemUsed == MemTotal"
     else
-        bad "MemFree + MemUsed ($free_kb + $used_kb) != 65536"
+        bad "MemFree + MemUsed ($free_kb + $used_kb) != 98304"
     fi
 else
     bad "MemFree/MemUsed lines"
@@ -181,7 +181,7 @@ if echo "$plain" | grep -qF 'proc: meminfo tasklist llmstats battery uptime expd
 else
     bad "proc list"
 fi
-total_lines=$(echo "$plain" | grep -Ec '^MemTotal: +65536 kB$' || true)
+total_lines=$(echo "$plain" | grep -Ec '^MemTotal: +98304 kB$' || true)
 if [ "$total_lines" -ge 2 ]; then
     ok "proc meminfo prints memory stats"
 else

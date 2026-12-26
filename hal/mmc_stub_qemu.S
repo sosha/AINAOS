@@ -65,6 +65,14 @@ mmc_init:
     ret
 .size mmc_init, . - mmc_init
 
+// RAM-backed image writes are synchronous, so the durability barrier is a no-op.
+.global mmc_flush
+.type mmc_flush, @function
+mmc_flush:
+    mov x0, #0
+    ret
+.size mmc_flush, . - mmc_flush
+
 // mmc_read_block(lba=x0, dst=x1, count=x2) -> x0 = blocks copied (0 if no
 // image base is set). Preserves x19-x26 per the AAPCS.
     .global mmc_read_block

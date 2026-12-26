@@ -4116,6 +4116,10 @@ bat_state_print:
 
 do_mmc:
 #ifdef PLATFORM_MT6795
+    mov x0, x19
+    adr x1, arg_flush
+    bl tok_eq
+    cbnz w0, do_mmc_flush
     bl mmc_init
     cbnz x0, 1f
     bl mmc_print_info
@@ -4130,6 +4134,28 @@ do_mmc:
     bl uart_puts
 #else
     adr x0, msg_stor_qemu
+    bl uart_puts
+#endif
+    b exec_done
+
+#ifdef PLATFORM_MT6795
+do_mmc_flush:
+    bl mmc_init
+    cbnz x0, mmc_flush_error
+    bl mmc_flush
+    cbnz x0, mmc_flush_error
+    adr x0, msg_mmc_flush_ok
+    bl uart_puts
+    adr x0, msg_crlf
+    bl uart_puts
+    b exec_done
+mmc_flush_error:
+    mov x20, x0
+    adr x0, msg_mmc_flush_err
+    bl uart_puts
+    mov x0, x20
+    bl uart_puthex
+    adr x0, msg_crlf
     bl uart_puts
 #endif
     b exec_done
@@ -4721,6 +4747,7 @@ arg_on:       .asciz "on"
 arg_off:      .asciz "off"
 arg_list:     .asciz "list"
 arg_find:     .asciz "find"
+arg_flush:    .asciz "flush"
 msg_uptime:   .asciz "uptime: "
 msg_ticks:    .asciz " ms ticks="
 msg_irq:      .asciz "irq: "
@@ -4955,6 +4982,8 @@ st_discharging:  .asciz "discharging"
 msg_comma:     .asciz ","
 msg_stor_qemu: .asciz "storage: MT6795 MSDC0 only (QEMU virt)\r\n"
 msg_mmc_err:   .asciz "mmc: init err=0x"
+msg_mmc_flush_err: .asciz "mmc: flush err=0x"
+msg_mmc_flush_ok: .asciz "mmc: flush ok"
 msg_gpt_err:   .asciz "gpt: err=0x"
 msg_part_usage: .asciz "usage: part list | part find <name>\r\n"
 msg_part_pre:  .asciz "part: "

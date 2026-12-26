@@ -60,8 +60,8 @@
 .equ USER_VA_MAX, 0x0000008000000000
 
 // Per-page metadata constants (must match kernel/mm/buddy.S)
-.equ MM_BASE,          0x5C000000
-.equ MM_PAGE_COUNT,    0x4000
+.equ MM_BASE,          0x5A000000
+.equ MM_PAGE_COUNT,    0x6000
 .equ PF_SIZE,          32
 .equ PF_OFF_PA,        0
 .equ PF_OFF_REF,       8

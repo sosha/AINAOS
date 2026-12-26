@@ -6,16 +6,17 @@ Usage:
     python3 mkfs_aina.py --blocks 131072 --inodes 8192 --out fs.img
     python3 mkfs_aina.py --size 512M --inodes 8192 --out fs.img
 
-The image contains:
+The v2 image contains:
   - Superblock (block 0, 4 KiB)
   - Inode table (configurable, starts at block 1)
   - Block bitmap (covers all data blocks)
+  - Two-block metadata redo journal at the end of the filesystem
   - Data blocks (remaining space)
 
 On-disk format (little-endian):
   Superblock (block 0):
     0x000  u32  magic          0x41494E41 ("AINA")
-    0x004  u32  version        1
+    0x004  u32  version        2 (v1 remains mountable without journaling)
     0x008  u32  block_size     4096
     0x00C  u32  flags          0 (clean)
     0x010  u64  total_blocks   total filesystem blocks
@@ -61,7 +62,7 @@ import zlib
 import sys
 
 MAGIC = 0x41494E41  # "AINA"
-VERSION = 1
+VERSION = 2
 BLOCK_SIZE = 4096
 INODE_SIZE = 256
 INODES_PER_BLOCK = BLOCK_SIZE // INODE_SIZE  # 16
@@ -166,8 +167,9 @@ def main():
     else:
         total_blocks = args.blocks
 
-    if total_blocks < 100:
-        ap.error("Filesystem too small (minimum ~100 blocks)")
+    journal_blocks = 2
+    if total_blocks < 100 + journal_blocks:
+        ap.error("Filesystem too small (minimum ~102 blocks including journal)")
 
     inode_count = args.inodes
     if inode_count < 16:
@@ -196,11 +198,12 @@ def main():
     block_bitmap_lba = 1 + inode_table_blocks
     block_bitmap_blocks = blocks_for_bitmap
 
-    # First data block
+    # First data block and reserved v2 journal tail.
     first_data_lba = block_bitmap_lba + block_bitmap_blocks
+    journal_start = total_blocks - journal_blocks
 
     # Verify we have enough space
-    if first_data_lba >= total_blocks:
+    if first_data_lba >= journal_start:
         raise SystemExit("Layout error: no space for data blocks")
 
     print(f"Creating AINA-FS image: {args.out}")
@@ -209,7 +212,8 @@ def main():
     print(f"  Inode table LBA:  {inode_table_lba}")
     print(f"  Bitmap LBA:       {block_bitmap_lba} ({block_bitmap_blocks} blocks)")
     print(f"  First data LBA:   {first_data_lba}")
-    print(f"  Data blocks:      {total_blocks - first_data_lba}")
+    print(f"  Data blocks:      {journal_start - first_data_lba}")
+    print(f"  Journal:          {journal_start} ({journal_blocks} blocks)")
 
     # Create image
     image = bytearray(total_blocks * BLOCK_SIZE)
@@ -266,6 +270,8 @@ def main():
         used_blocks.add(1 + i)  # inode table
     for i in range(block_bitmap_blocks):
         used_blocks.add(block_bitmap_lba + i)  # bitmap
+    for blk in range(journal_start, total_blocks):
+        used_blocks.add(blk)  # journal header + data after-image
     used_blocks.add(root_block)  # root dir
 
     # Build bitmap

@@ -286,14 +286,14 @@ $(CORE_ELF): $(PAYLOAD_SRCS) $(LDS) $(CORE_SYMTAB)
 coreelf: $(CORE_ELF)
 
 # Buddy allocator self-test image (#168): tests allocation, freeing, and slab layer.
-$(BUDDY_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(BUDDY_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DBUDDY_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(BUDDY_SYMTAB): $(BUDDY_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(BUDDY_NOSYM) --out $@
 
-$(BUDDY_ELF): $(PAYLOAD_SRCS) $(LDS) $(BUDDY_SYMTAB)
+$(BUDDY_ELF): $(PAYLOAD_SRCS) $(LDS) $(BUDDY_SYMTAB) $(APPDEMO_AINA)
 	$(CC) $(AARCH64_FLAGS) -DBUDDY_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(BUDDY_SYMTAB)
 
 buddyelf: $(BUDDY_ELF)
@@ -653,14 +653,14 @@ $(LLM_ELF): $(PAYLOAD_SRCS) $(LDS) $(LLM_SYMTAB)
 llmelf: $(LLM_ELF)
 
 # Buddy/slab allocator acceptance image (#168): QEMU/virt only.
-$(MM_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(MM_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DMM_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(MM_SYMTAB): $(MM_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(MM_NOSYM) --out $@
 
-$(MM_ELF): $(PAYLOAD_SRCS) $(LDS) $(MM_SYMTAB)
+$(MM_ELF): $(PAYLOAD_SRCS) $(LDS) $(MM_SYMTAB) $(APPDEMO_AINA)
 	$(CC) $(AARCH64_FLAGS) -DMM_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(MM_SYMTAB)
 
 mmelf: $(MM_ELF)

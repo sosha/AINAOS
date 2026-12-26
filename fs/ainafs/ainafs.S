@@ -4,7 +4,7 @@
 //
 // Superblock (block 0, 4 KiB):
 //   0x000   u32  magic          0x41494E41 ("AINA")
-//   0x004   u32  version        1
+//   0x004   u32  version        1 (legacy) or 2 (two-block redo journal)
 //   0x008   u32  block_size     4096
 //   0x00C   u32  flags          (0 = clean, 1 = dirty)
 //   0x010   u64  total_blocks   total filesystem blocks
@@ -40,6 +40,10 @@
 
 .equ AINAFS_MAGIC,              0x41494E41
 .equ AINAFS_VERSION,            1
+.equ AINAFS_VERSION_JOURNAL,    2
+.equ AFS_JOURNAL_BLOCKS,        2
+.equ AFS_JOURNAL_VERSION,       1
+.equ AFS_JOURNAL_COMMITTED,     1
 .equ AINAFS_BLOCK_SIZE,         4096
 .equ AINAFS_INODE_SIZE,         256
 .equ AINAFS_INODES_PER_BLOCK,   16
@@ -90,6 +94,35 @@ g_fs_superblock_lba:
 .global g_fs_total_blocks
 g_fs_total_blocks:
     .zero 8
+
+.global g_fs_version
+g_fs_version:
+    .zero 8
+
+.global g_fs_journal_start
+g_fs_journal_start:
+    .zero 8
+
+g_afs_journal_lock:
+    .zero 4
+.balign 8
+.global g_afs_journal_seq
+g_afs_journal_seq:
+    .zero 4
+.balign 8
+.global g_afs_journal_header
+g_afs_journal_header:
+    .skip AINAFS_BLOCK_SIZE
+.global g_afs_journal_data
+g_afs_journal_data:
+    .skip AINAFS_BLOCK_SIZE
+
+#ifdef AFS_SELFTEST
+.global g_afs_journal_fault_stage
+g_afs_journal_fault_stage:
+    .word 0                         // 1 = stop after durable commit record
+    .balign 8
+#endif
 
 .global g_fs_inode_table_lba
 g_fs_inode_table_lba:
@@ -150,6 +183,15 @@ afs_read_fs_block:
     mov x19, x0
     mov x20, x1
 
+    // Reject corrupt/out-of-range inode pointers before translating to an
+    // eMMC sector. Mount validates the partition geometry before publishing
+    // g_fs_total_blocks.
+    adrp x9, g_fs_total_blocks
+    add x9, x9, :lo12:g_fs_total_blocks
+    ldr x9, [x9]
+    cmp x19, x9
+    b.hs afs_rfb_range_fail
+
     adrp x0, g_fs_superblock_lba
     add x0, x0, :lo12:g_fs_superblock_lba
     ldr x0, [x0]
@@ -162,17 +204,28 @@ afs_read_fs_block:
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
+afs_rfb_range_fail:
+    mov x0, #EIO
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
 .size afs_read_fs_block, . - afs_read_fs_block
 
-.global afs_write_fs_block
-.type afs_write_fs_block, @function
-afs_write_fs_block:
+.global afs_write_fs_block_raw
+.type afs_write_fs_block_raw, @function
+afs_write_fs_block_raw:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
 
     mov x19, x0
     mov x20, x1
+
+    adrp x9, g_fs_total_blocks
+    add x9, x9, :lo12:g_fs_total_blocks
+    ldr x9, [x9]
+    cmp x19, x9
+    b.hs afs_wfb_range_fail
 
     adrp x0, g_fs_superblock_lba
     add x0, x0, :lo12:g_fs_superblock_lba
@@ -186,7 +239,285 @@ afs_write_fs_block:
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
+afs_wfb_range_fail:
+    mov x0, #EIO
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+.size afs_write_fs_block_raw, . - afs_write_fs_block_raw
+
+// afs_write_fs_block(fsblk, src) journals each 4 KiB metadata after-image
+// on v2 filesystems. The v2 journal is a single-record redo log: payload is
+// flushed first, then a checksummed committed header, then the home block,
+// then the header is cleared. A crash after the commit marker is replayable.
+// File data writes explicitly use afs_write_fs_block_raw after writing data;
+// the following inode/indirect metadata write is journaled and flushes the
+// preceding data before making its pointers durable.
+.global afs_write_fs_block
+.type afs_write_fs_block, @function
+afs_write_fs_block:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    mov x19, x0
+    mov x20, x1
+
+    adrp x9, g_fs_version
+    add x9, x9, :lo12:g_fs_version
+    ldr x9, [x9]
+    cmp x9, #AINAFS_VERSION_JOURNAL
+    b.lo afs_wfb_direct
+    adrp x9, g_fs_journal_start
+    add x9, x9, :lo12:g_fs_journal_start
+    ldr x9, [x9]
+    cmp x19, x9
+    b.hs afs_wfb_journal_range_fail
+
+    bl afs_journal_lock_acquire
+    mov x0, x19
+    mov x1, x20
+    bl afs_journal_write_block
+    mov x21, x0
+    bl afs_journal_lock_release
+    mov x0, x21
+    b afs_wfb_return
+
+afs_wfb_direct:
+    mov x0, x19
+    mov x1, x20
+    bl afs_write_fs_block_raw
+    b afs_wfb_return
+afs_wfb_journal_range_fail:
+    mov x0, #EIO
+afs_wfb_return:
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
 .size afs_write_fs_block, . - afs_write_fs_block
+
+.type afs_journal_lock_acquire, @function
+afs_journal_lock_acquire:
+    adrp x9, g_afs_journal_lock
+    add x9, x9, :lo12:g_afs_journal_lock
+1:
+    ldaxr w10, [x9]
+    cbnz w10, 1b
+    mov w10, #1
+    stxr w11, w10, [x9]
+    cbnz w11, 1b
+    ret
+.type afs_journal_lock_release, @function
+afs_journal_lock_release:
+    adrp x9, g_afs_journal_lock
+    add x9, x9, :lo12:g_afs_journal_lock
+    stlr wzr, [x9]
+    ret
+
+// afs_journal_write_block(target=x0, src=x1) -> x0 (8 or -EIO)
+.type afs_journal_write_block, @function
+afs_journal_write_block:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    mov x19, x0                      // target block
+    mov x20, x1                      // after-image
+
+    // Keep the log record stable before publishing its commit header.
+    adrp x9, g_fs_journal_start
+    add x9, x9, :lo12:g_fs_journal_start
+    ldr x21, [x9]
+    add x0, x21, #1
+    mov x1, x20
+    bl afs_write_fs_block_raw
+    cmp x0, #8
+    b.ne afs_journal_write_fail
+    bl mmc_flush
+    cbnz x0, afs_journal_write_fail
+
+    // Header: magic, version, state, reserved, target, payload CRC, seq,
+    // header CRC. The CRC covers bytes [0,32).
+    adrp x22, g_afs_journal_header
+    add x22, x22, :lo12:g_afs_journal_header
+    mov x0, x22
+    mov x1, #AINAFS_BLOCK_SIZE
+    bl memzero
+    movz w9, #0x4641
+    movk w9, #0x4A53, lsl #16
+    str w9, [x22, #0]
+    mov w9, #AFS_JOURNAL_VERSION
+    str w9, [x22, #4]
+    mov w9, #AFS_JOURNAL_COMMITTED
+    str w9, [x22, #8]
+    str x19, [x22, #16]
+    mov x0, #0xFFFFFFFF
+    mov x1, x20
+    mov x2, #AINAFS_BLOCK_SIZE
+    bl afs_crc32
+    mvn w23, w0
+    str w23, [x22, #24]
+    // Incrementing sequence number (wrap is harmless for this single slot).
+    adrp x9, g_afs_journal_seq
+    add x9, x9, :lo12:g_afs_journal_seq
+    ldr w10, [x9]
+    add w10, w10, #1
+    str w10, [x22, #28]
+    str w10, [x9]
+    mov x0, #0xFFFFFFFF
+    mov x1, x22
+    mov x2, #32
+    bl afs_crc32
+    mvn w0, w0
+    str w0, [x22, #32]
+
+    mov x0, x21
+    mov x1, x22
+    bl afs_write_fs_block_raw
+    cmp x0, #8
+    b.ne afs_journal_write_fail
+    bl mmc_flush
+    cbnz x0, afs_journal_write_fail
+
+#ifdef AFS_SELFTEST
+    adrp x9, g_afs_journal_fault_stage
+    add x9, x9, :lo12:g_afs_journal_fault_stage
+    ldr w9, [x9]
+    cmp w9, #1
+    b.eq afs_journal_write_fail
+#endif
+
+    mov x0, x19
+    mov x1, x20
+    bl afs_write_fs_block_raw
+    cmp x0, #8
+    b.ne afs_journal_write_fail
+    bl mmc_flush
+    cbnz x0, afs_journal_write_fail
+
+    mov x0, x22
+    mov x1, #AINAFS_BLOCK_SIZE
+    bl memzero
+    mov x0, x21
+    mov x1, x22
+    bl afs_write_fs_block_raw
+    cmp x0, #8
+    b.ne afs_journal_write_fail
+    bl mmc_flush
+    cbnz x0, afs_journal_write_fail
+    mov x0, #8
+    b afs_journal_write_done
+
+afs_journal_write_fail:
+    mov x0, #EIO
+afs_journal_write_done:
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
+// afs_journal_replay() -> 0 or -EIO. A valid committed record is replayed
+// idempotently. An absent/uncommitted header is ignored; a committed record
+// with a bad checksum or invalid target blocks writable mount.
+.type afs_journal_replay, @function
+afs_journal_replay:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+
+    adrp x9, g_fs_journal_start
+    add x9, x9, :lo12:g_fs_journal_start
+    ldr x19, [x9]
+    adrp x20, g_afs_journal_header
+    add x20, x20, :lo12:g_afs_journal_header
+    mov x0, x19
+    mov x1, x20
+    bl afs_read_fs_block
+    cmp x0, #8
+    b.ne afs_journal_replay_fail
+
+    ldr w9, [x20, #0]
+    movz w10, #0x4641
+    movk w10, #0x4A53, lsl #16
+    cmp w9, w10
+    b.ne afs_journal_replay_clean
+    ldr w9, [x20, #4]
+    cmp w9, #AFS_JOURNAL_VERSION
+    b.ne afs_journal_replay_fail
+    ldr w9, [x20, #8]
+    cmp w9, #AFS_JOURNAL_COMMITTED
+    b.ne afs_journal_replay_clean
+
+    mov x0, #0xFFFFFFFF
+    mov x1, x20
+    mov x2, #32
+    bl afs_crc32
+    mvn w0, w0
+    ldr w9, [x20, #32]
+    cmp w0, w9
+    b.ne afs_journal_replay_fail
+
+    ldr x21, [x20, #16]             // target FS block
+    adrp x9, g_fs_total_blocks
+    add x9, x9, :lo12:g_fs_total_blocks
+    ldr x9, [x9]
+    cmp x21, x9
+    b.hs afs_journal_replay_fail
+    // Valid targets are strictly before the journal's two-block tail.
+    cmp x19, x21
+    b.ls afs_journal_replay_fail
+
+    adrp x22, g_afs_journal_data
+    add x22, x22, :lo12:g_afs_journal_data
+    add x0, x19, #1
+    mov x1, x22
+    bl afs_read_fs_block
+    cmp x0, #8
+    b.ne afs_journal_replay_fail
+    mov x0, #0xFFFFFFFF
+    mov x1, x22
+    mov x2, #AINAFS_BLOCK_SIZE
+    bl afs_crc32
+    mvn w0, w0
+    ldr w9, [x20, #24]
+    cmp w0, w9
+    b.ne afs_journal_replay_fail
+
+    mov x0, x21
+    mov x1, x22
+    bl afs_write_fs_block_raw
+    cmp x0, #8
+    b.ne afs_journal_replay_fail
+    bl mmc_flush
+    cbnz x0, afs_journal_replay_fail
+
+    mov x0, x20
+    mov x1, #AINAFS_BLOCK_SIZE
+    bl memzero
+    mov x0, x19
+    mov x1, x20
+    bl afs_write_fs_block_raw
+    cmp x0, #8
+    b.ne afs_journal_replay_fail
+    bl mmc_flush
+    cbnz x0, afs_journal_replay_fail
+
+afs_journal_replay_clean:
+    mov x0, #0
+    b afs_journal_replay_done
+afs_journal_replay_fail:
+    mov x0, #EIO
+afs_journal_replay_done:
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
 
 // ------------------------------------------------------------
 // afs_mount(partition_lba, partition_blocks) -> x0 (0=ok, <0=error)
@@ -205,6 +536,10 @@ afs_mount:
     mov x19, x0
     mov x20, x1
 
+    adrp x9, g_fs_mounted
+    add x9, x9, :lo12:g_fs_mounted
+    str xzr, [x9]
+
     sub sp, sp, #AINAFS_BLOCK_SIZE
     mov x21, sp
 
@@ -222,8 +557,12 @@ afs_mount:
     b.ne mount_magic_fail
 
     ldr w22, [x21, #0x004]
+    mov w28, w22
     cmp w22, #AINAFS_VERSION
+    b.eq 1f
+    cmp w22, #AINAFS_VERSION_JOURNAL
     b.ne mount_version_fail
+1:
 
     ldr w22, [x21, #0x008]
     cmp w22, #AINAFS_BLOCK_SIZE
@@ -245,6 +584,54 @@ afs_mount:
     ldr w26, [x21, #0x030]
     ldr x27, [x21, #0x034]
 
+    // Validate every on-disk region against the caller's partition bounds
+    // before publishing globals. partition_blocks is in 512-byte sectors;
+    // AINA-FS blocks are 8 sectors.
+    cbz x22, mount_layout_fail
+    lsr x9, x20, #3
+    cmp x22, x9
+    b.hi mount_layout_fail
+    cmp x23, #1
+    b.lo mount_layout_fail
+    cmp w24, #3
+    b.lo mount_layout_fail
+    cmp x27, #2
+    b.lo mount_layout_fail
+    cmp x27, x24
+    b.hs mount_layout_fail
+    cbz w26, mount_layout_fail
+
+    // inode_end = inode_table_start + ceil(inode_count / 16)
+    add x9, x24, #15
+    lsr x9, x9, #4
+    adds x10, x23, x9
+    b.cs mount_layout_fail
+    cmp x10, x22
+    b.hi mount_layout_fail
+    // Bitmap must follow the inode table and fit inside the filesystem.
+    cmp x25, x10
+    b.lo mount_layout_fail
+    adds x10, x25, x26
+    b.cs mount_layout_fail
+    cmp x10, x22
+    b.hi mount_layout_fail
+    // Require enough bitmap bits to describe every filesystem block.
+    lsr x9, x22, #15
+    and x11, x22, #0x7FFF
+    cbz x11, 1f
+    add x9, x9, #1
+1:
+    cmp x26, x9
+    b.lo mount_layout_fail
+    cmp w28, #AINAFS_VERSION_JOURNAL
+    b.ne 2f
+    cmp x22, #AFS_JOURNAL_BLOCKS
+    b.ls mount_layout_fail
+    sub x9, x22, #AFS_JOURNAL_BLOCKS
+    cmp x9, x10                    // journal must follow metadata regions
+    b.lo mount_layout_fail
+2:
+
     adrp x0, g_fs_superblock_lba
     add x0, x0, :lo12:g_fs_superblock_lba
     str x19, [x0]
@@ -252,6 +639,24 @@ afs_mount:
     adrp x0, g_fs_total_blocks
     add x0, x0, :lo12:g_fs_total_blocks
     str x22, [x0]
+
+    adrp x0, g_fs_version
+    add x0, x0, :lo12:g_fs_version
+    str x28, [x0]
+    adrp x0, g_fs_journal_start
+    add x0, x0, :lo12:g_fs_journal_start
+    mov x1, #0
+    cmp w28, #AINAFS_VERSION_JOURNAL
+    b.ne 3f
+    sub x1, x22, #AFS_JOURNAL_BLOCKS
+3:
+    str x1, [x0]
+    adrp x0, g_afs_journal_lock
+    add x0, x0, :lo12:g_afs_journal_lock
+    stlr wzr, [x0]
+    adrp x0, g_afs_journal_seq
+    add x0, x0, :lo12:g_afs_journal_seq
+    str wzr, [x0]
 
     adrp x0, g_fs_inode_table_lba
     add x0, x0, :lo12:g_fs_inode_table_lba
@@ -273,10 +678,11 @@ afs_mount:
     add x0, x0, :lo12:g_fs_root_inode
     str x27, [x0]
 
+    // Do not expose a writable mount until any committed journal block has
+    // been replayed successfully.
     adrp x0, g_fs_mounted
     add x0, x0, :lo12:g_fs_mounted
-    mov x1, #1
-    str x1, [x0]
+    str xzr, [x0]
 
     // Reset swap state on mount
     adrp x0, g_swap_ready
@@ -289,10 +695,26 @@ afs_mount:
     add x0, x0, :lo12:g_swap_size
     str xzr, [x0]
 
+    cmp w28, #AINAFS_VERSION_JOURNAL
+    b.ne mount_replay_done
+    bl afs_journal_replay
+    cbnz x0, mount_replay_fail
+mount_replay_done:
+    adrp x0, g_fs_mounted
+    add x0, x0, :lo12:g_fs_mounted
+    mov x1, #1
+    str x1, [x0]
+
     mov x0, #0
     b mount_done
 
 mount_read_fail:
+    mov x0, #EIO
+    b mount_done
+mount_layout_fail:
+    mov x0, #EINVAL
+    b mount_done
+mount_replay_fail:
     mov x0, #EIO
     b mount_done
 mount_magic_fail:
@@ -533,6 +955,16 @@ found_bit:
     add x0, x0, x28
     lsl x0, x0, #3
     add x0, x0, x10
+
+    // v2 journal blocks are permanently reserved even if a malformed bitmap
+    // says they are free.
+    adrp x9, g_fs_journal_start
+    add x9, x9, :lo12:g_fs_journal_start
+    ldr x9, [x9]
+    cbz x9, alloc_check_total
+    cmp x0, x9
+    b.hs next_bitmap_block
+alloc_check_total:
 
     cmp x0, x23
     b.hs next_bitmap_block
@@ -1598,9 +2030,12 @@ awf_copy_in:
     mov x2, x28
     bl memcpy
 
+    // File contents are written before their inode/indirect metadata. Keep
+    // the payload out of the one-block metadata journal; the metadata commit
+    // below flushes this ordered data write first.
     mov x0, x25
     mov x1, x26
-    bl afs_write_fs_block
+    bl afs_write_fs_block_raw
     cmp x0, #8
     b.ne awf_io_err
 

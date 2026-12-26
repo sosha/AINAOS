@@ -19,7 +19,8 @@ import sys
 import zlib
 
 MAGIC = 0x41494E41
-VERSION = 1
+VERSION = 2
+SUPPORTED_VERSIONS = {1, 2}
 BLOCK_SIZE = 4096
 INODE_SIZE = 256
 INODES_PER_BLOCK = BLOCK_SIZE // INODE_SIZE
@@ -88,13 +89,17 @@ class AinaFSImage:
             raise RuntimeError("image smaller than one block")
         sb = self.data[:BLOCK_SIZE]
         magic, ver, bsz = struct.unpack_from("<III", sb, 0)
-        if magic != MAGIC or ver != VERSION or bsz != BLOCK_SIZE:
+        if magic != MAGIC or ver not in SUPPORTED_VERSIONS or bsz != BLOCK_SIZE:
             raise RuntimeError(f"invalid AINA-FS superblock: magic=0x{magic:08x} ver={ver} bsz={bsz}")
         crc_stored = struct.unpack_from("<I", sb, SB_CRC32)[0]
         crc_calc = zlib.crc32(sb[:SB_CRC32]) & 0xFFFFFFFF
         if crc_stored != crc_calc:
             raise RuntimeError(f"superblock CRC mismatch: stored=0x{crc_stored:08x} calc=0x{crc_calc:08x}")
         self.total_blocks = struct.unpack_from("<Q", sb, SB_TOTAL_BLOCKS)[0]
+        if self.total_blocks > len(self.data) // BLOCK_SIZE:
+            raise RuntimeError("filesystem total_blocks exceeds image size")
+        self.version = ver
+        self.journal_start = self.total_blocks - 2 if ver >= 2 else self.total_blocks
         self.inode_table_lba = struct.unpack_from("<Q", sb, SB_INODE_TABLE_LBA)[0]
         self.inode_count = struct.unpack_from("<I", sb, SB_INODE_COUNT)[0]
         self.bitmap_lba = struct.unpack_from("<Q", sb, SB_BLOCK_BITMAP_LBA)[0]
@@ -171,7 +176,7 @@ class AinaFSImage:
         bm_off = self.bitmap_lba * BLOCK_SIZE
         bm_end = bm_off + self.bitmap_blocks * BLOCK_SIZE
         bm = self.data[bm_off:bm_end]
-        for blk in range(self.bitmap_lba + self.bitmap_blocks, self.total_blocks):
+        for blk in range(self.bitmap_lba + self.bitmap_blocks, self.journal_start):
             bidx, bit = blk // 8, blk % 8
             if (bm[bidx] & (1 << bit)) == 0:
                 self.data[bm_off + bidx] |= (1 << bit)
@@ -490,6 +495,9 @@ def do_mkfs(img, blocks, size, inodes):
     if blocks is None and size is None:
         raise SystemExit("mkfs requires --blocks or --size")
     total_blocks = parse_size(size) // BLOCK_SIZE if size else blocks
+    journal_blocks = 2
+    if total_blocks < 100 + journal_blocks:
+        raise SystemExit("filesystem too small (minimum ~102 blocks including journal)")
     inode_table_blocks = align_up(inodes, INODES_PER_BLOCK) // INODES_PER_BLOCK
     bm_blocks = align_up(total_blocks, 32768) // 32768
     for _ in range(5):
@@ -497,7 +505,8 @@ def do_mkfs(img, blocks, size, inodes):
         bm_blocks = align_up(data_blocks + bm_blocks, 32768) // 32768
     bm_lba = 1 + inode_table_blocks
     first_data = bm_lba + bm_blocks
-    if first_data >= total_blocks:
+    journal_start = total_blocks - journal_blocks
+    if first_data >= journal_start:
         raise SystemExit("no space for data blocks")
 
     image = bytearray(total_blocks * BLOCK_SIZE)
@@ -509,7 +518,7 @@ def do_mkfs(img, blocks, size, inodes):
     image[0:BLOCK_SIZE] = sb
 
     # Mark superblock, inode table, bitmap, and root block used
-    used = {0, first_data}
+    used = {0, first_data, journal_start, journal_start + 1}
     used.update(range(1, 1 + inode_table_blocks))
     used.update(range(bm_lba, bm_lba + bm_blocks))
     bm_off = bm_lba * BLOCK_SIZE

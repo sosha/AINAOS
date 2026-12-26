@@ -45,7 +45,7 @@ BLU Pure XL, runs an **on-device LLM daemon in the background**, and loads a
 [`docs/gui-spec.md`](docs/gui-spec.md)) capable of driving phone functions from
 user input.
 
-### Immediate Priority — Funding Demo MVP (ASAP)
+### Immediate Priority — Demo MVP (ASAP)
 1. **Boot on BLU Pure XL silicon** (`boot` payload, UART0/LK framebuffer output, verified restore).
 2. **Background LLM daemon** running in EL0 (NEON-enabled, large RAM slab, IPC channel).
 3. **Slab-Metro GUI + Action Harness** loaded on the device display, sending user prompts to the background LLM and executing OS/device actions (with full hardware drivers wired cleanly behind the capability registry post-demo).

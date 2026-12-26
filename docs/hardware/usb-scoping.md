@@ -200,6 +200,27 @@ is unconfirmed. Next hardware session: flash, plug USB, expect a
 plus replug-without-reboot. See `usb-phase3-blocker.md` for the
 Phase 3 status.
 
+### BLU Pure XL hardware check (2026-12-25)
+
+The 94,208-byte diagnostic boot image (`04ed0d52...`) was written to
+boot partition p7 from TWRP and its written image prefix matched the
+build. The host saw no ADB or USB serial device after reboot. This was
+initially reported as a boot failure, but the persistent expdb partition
+shows otherwise: records 678–706 include `platform_init done` at 4.279 s,
+scheduler initialization, shell task creation, and completed touch probing.
+The kernel reached its normal shell boot path; only USB enumeration failed
+or remained absent from the host. `usb_boot_init()` is called before the
+`platform_init done` record, so it returned, but that does not prove the
+controller or PHY was electrically initialized correctly.
+
+This confirms a hardware USB gap rather than a boot-image packaging failure.
+The most concrete unresolved item in this tree is that
+`usb_infra_clock_on()` leaves both `MT_CG_INFRA_USB` and
+`MT_CG_INFRA_USB_MCU` disabled because their bit numbers are still unknown.
+The PERICFG/PHY/MUSB paths are also only fake-register validated. No clock
+bits were guessed or changed during this check. The original boot partition
+was restored from its full-size backup and SHA-256 verified afterward.
+
 ---
 
 ## 4. Connection to #106 (Fastboot Cache Loop)

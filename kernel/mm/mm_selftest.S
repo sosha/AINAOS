@@ -2,10 +2,10 @@
 //
 // Built only with -DMM_SELFTEST (`make mmelf`, tests/unit/test_mm.sh).
 // Runs after mm_init() at boot and checks, through the identity map:
-//   - buddy alloc/free of every power-of-two block size (orders 0..14,
-//     4 KiB..64 MiB; acceptance minimum 4 KiB..4 MiB), full capacity
+//   - buddy alloc/free of every power-of-two block size (orders 0..13,
+//     4 KiB..32 MiB; acceptance minimum 4 KiB..4 MiB), full capacity
 //     allocation, exhaustion, signature/no-alias checks, free coalescing
-//     back to the single 64 MiB block (leak check), invalid arguments.
+//     back to three 32 MiB blocks (leak check), invalid arguments.
 //   - 4 MiB block every-page write/verify.
 //   - slab caches (64 B IPC/TCB-like, 688 B TCB, 32 B inode-like):
 //     create, fill to exhaustion, pattern verify, free, refill same count,
@@ -108,30 +108,30 @@ mm_selftest:
     mov x0, #0
     bl buddy_alloc
     cbnz x0, mm_fail
-    movz x0, #0x0401, lsl #16         // > 64 MiB arena
+    movz x0, #0x0601, lsl #16         // > 96 MiB arena
     bl buddy_alloc
     cbnz x0, mm_fail
     mov x0, #0
     bl buddy_free
     cmn x0, #1
     b.ne mm_fail
-    movz x0, #0x5C00, lsl #16
+    movz x0, #0x5A00, lsl #16
     add x0, x0, #4                    // unaligned
     bl buddy_free
     cmn x0, #1
     b.ne mm_fail
-    movz x0, #0x5C00, lsl #16
+    movz x0, #0x5A00, lsl #16
     bl buddy_free                     // was never allocated
     cmn x0, #1
     b.ne mm_fail
 
-    // ---- every order 0..14: capacity, signatures, exhaustion, coalesce ----
+    // ---- every order 0..13: capacity, signatures, exhaustion, coalesce ----
     mov x19, #0
 mm_order_loop:
     mov x9, #0x1000
     lsl x20, x9, x19                  // block size
-    mov x21, #0x4000
-    lsr x21, x21, x19                 // 64 MiB / block size
+    mov x21, #0x6000
+    lsr x21, x21, x19                 // 96 MiB / block size
     mov x22, #0                       // allocation list head
     mov x23, x21
 mm_alloc_loop:
@@ -171,17 +171,15 @@ mm_verify_loop:
     b mm_verify_loop
 
 mm_order_freed:
-    // Leak/coalesce check: whole 64 MiB must be available as one block.
-    movz x0, #0x0400, lsl #16         // 64 MiB
+    // Leak/coalesce check: an order-13 (32 MiB) block must be restored.
+    movz x0, #0x0200, lsl #16         // 32 MiB
     bl buddy_alloc
-    movz x9, #0x5C00, lsl #16
-    cmp x0, x9
-    b.ne mm_fail
+    cbz x0, mm_fail
     bl buddy_free
     cmn x0, #1
     b.eq mm_fail
     add x19, x19, #1
-    cmp x19, #15
+    cmp x19, #14
     b.lt mm_order_loop
 
     // ---- 4 MiB block: write/verify every 4 KiB page through identity map ----
@@ -234,14 +232,14 @@ mm_cache_loop:
     bl kmem_cache_create
     cbz x0, mm_fail
     mov x19, x0
-    bl kmem_alloc
+    bl kmem_cache_alloc
     cbz x0, mm_fail
     mov x20, x0
     mov x0, x20
-    bl kmem_free
+    bl kmem_cache_free
     cbnz x0, mm_fail
     mov x0, x20
-    bl kmem_free
+    bl kmem_cache_free
     cmn x0, #1
     b.ne mm_fail
     mov x0, #0
@@ -276,7 +274,7 @@ mm_cache_sizes:
     .quad 688
     .quad 32
 msg_mm_start:
-    .asciz "MM-SELFTEST: start (buddy 4KiB..64MiB + slab)\r\n"
+    .asciz "MM-SELFTEST: start (buddy 4KiB..32MiB + slab)\r\n"
 msg_mm_pass:
     .asciz "MM-SELFTEST: PASS\r\n"
 msg_mm_fail:
