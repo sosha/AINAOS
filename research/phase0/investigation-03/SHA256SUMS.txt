@@ -1,5 +1,0 @@
-# SHA-256 integrity hashes — Investigation #3 (lk.bin static disassembly)
-# Workspace: D:\Documents\AINAOS
-# All hashes computed with `sha256sum`; relative paths.
-
-acce7deeacd27123f332281cd6cdd706300d82b6e2b80eb0c3cc52abbabfaa0d  lk.bin
