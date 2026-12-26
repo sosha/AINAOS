@@ -87,7 +87,9 @@ swap_write_disk:
     strh wzr, [x9]
     mov x0, x19
     mov x1, x20
-#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+#ifdef EL0_SELFTEST
+    bl el0test_swap_write_page
+#elif defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
     bl afs_swap_write_page
 #else
     mov x0, #EIO
@@ -156,7 +158,9 @@ swap_decode_done:
 swap_read_disk:
     mov x0, x19
     mov x1, x20
-#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
+#ifdef EL0_SELFTEST
+    bl el0test_swap_read_page
+#elif defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
     bl afs_swap_read_page
 #else
     mov x0, #EIO
