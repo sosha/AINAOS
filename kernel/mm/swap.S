@@ -8,6 +8,7 @@
 .equ RLE_SLOTS,        2048
 .equ SWAP_SLOT_BYTES,  512
 .equ PAGE_BYTES,       4096
+.equ EIO,              -5
 
 .section .bss
 .balign 4096
@@ -86,10 +87,10 @@ swap_write_disk:
     strh wzr, [x9]
     mov x0, x19
     mov x1, x20
-#ifdef EL0_SELFTEST
-    bl el0test_swap_write_page
-#else
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
     bl afs_swap_write_page
+#else
+    mov x0, #EIO
 #endif
     b swap_write_return
 swap_write_invalid:
@@ -155,10 +156,10 @@ swap_decode_done:
 swap_read_disk:
     mov x0, x19
     mov x1, x20
-#ifdef EL0_SELFTEST
-    bl el0test_swap_read_page
-#else
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
     bl afs_swap_read_page
+#else
+    mov x0, #EIO
 #endif
     b swap_read_return
 swap_read_invalid:

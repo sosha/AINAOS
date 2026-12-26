@@ -1142,7 +1142,9 @@ aina_mount_ok:
 
 // aina_overlay_mount(lower_root_inode=x0, upper_root_inode=x1) -> 0 / -errno.
 // PID 1 configures an AINA-FS root overlay; root-level writes use copy-up.
+// Returns -ENODEV on builds without ainafs.S linked (plain QEMU).
 sys_aina_overlay_mount:
+#if defined(PLATFORM_MT6795) || defined(AFS_SELFTEST) || defined(FSRAM_SELFTEST)
     adrp x9, g_current_task
     add x9, x9, :lo12:g_current_task
     mrs x10, mpidr_el1
@@ -1159,6 +1161,10 @@ sys_aina_overlay_mount:
 1:
     bl afs_overlay_mount
     b sys_return
+#else
+    mov x0, #ENODEV
+    b sys_return
+#endif
 
 // ---- AINA-FS file syscalls (#53): open/read/write/close --------------------
 // fd table slots are owner-checked (fs_fd_lookup) and carry the file
