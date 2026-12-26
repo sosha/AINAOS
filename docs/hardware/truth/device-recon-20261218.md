@@ -69,7 +69,7 @@ Other block devices: `mmcblk0` (eMMC), `mmcblk0boot0`, `mmcblk0boot1` (4 MiB e
 ## 5. Live `/proc/cmdline` — Kernel Boot Parameters (Gospel Truth)
 
 ```
-console=tty0 console=ttyMT0,921600n1 root=/dev/ram vmalloc=496M slub_max_order=0 slub_debug=O androidboot.hardware=mt6795 bootopt=64S3,32N2,64N2 lcm=1-gn_smd_s6e3ha0_wqhd fps=5898 vram=67108864 sbc_flag=0 printk.disable_uart=1 bootprof.pl_t=9574 bootprof.lk_t=2025 boot_reason=4 androidboot.serialno=FAQCJZGYSGQW6HEA androidboot.bootreason=wdt_by_pass_pwk gpt=1
+console=tty0 console=ttyMT0,921600n1 root=/dev/ram vmalloc=496M slub_max_order=0 slub_debug=O androidboot.hardware=mt6795 bootopt=64S3,32N2,64N2 lcm=1-gn_smd_s6e3ha0_wqhd fps=5898 vram=67108864 sbc_flag=0 printk.disable_uart=1 bootprof.pl_t=9574 bootprof.lk_t=2025 boot_reason=4 androidboot.serialno=[redacted-serial] androidboot.bootreason=wdt_by_pass_pwk gpt=1
 ```
 
 **Evidence:** `adb shell su -c 'cat /proc/cmdline'`
@@ -320,4 +320,4 @@ lo                     → Loopback
 - MediaTek CPU DVFS thermal framework
 
 ---
-*All data captured 2026-12-18 via live ADB on device serial FAQCJZGYSGQW6HEA. Pre-existing docs superseded where contradicted.*
+*All data captured 2026-12-18 via live ADB on device serial [redacted-serial]. Pre-existing docs superseded where contradicted.*

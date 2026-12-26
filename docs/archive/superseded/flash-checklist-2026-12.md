@@ -10,7 +10,7 @@
 |---|---|---|
 | Device rooted with Magisk 20.4 | ✅ Verified 2026-11-30 | `su -c id` → `uid=0 root` |
 | Full safety backup captured | ✅ 16 partitions + GPT + boot0/1 + /data/nvram | `docs/hardware/device-backup-manifest.txt` |
-| Second copy of nvram/protect1/protect2/seccfg | ✅ Windows path | `%USERPROFILE%\AINAOS-nvram-second-copy\` |
+| Second copy of nvram/protect1/protect2/seccfg | ✅ Windows path | `[redacted-host-path]` |
 | Fastboot restore path verified | ✅ `fastboot devices` + `fastboot reboot` | `docs/bringup-log.md` entry 2026-11-30 |
 | Scatter file correct | ✅ `device/blu-pure-xl/scatter.txt` | Verified against device GPT |
 
@@ -31,7 +31,7 @@
 ### 1. Build the MT6795 payload
 ```bash
 wsl -d Ubuntu-22.04
-cd /mnt/d/Documents/AINAOS
+cd [redacted-doc-path]/AINAOS
 make PLATFORM=mt6795 boot.img
 ```
 

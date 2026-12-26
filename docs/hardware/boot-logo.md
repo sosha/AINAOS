@@ -104,7 +104,7 @@ onto flat ink (`#141414`); there is no tile, rule or footer text:
 Fonts are referenced, never copied into the repo: Gucina from the
 per-user Windows font install
 (`%LOCALAPPDATA%\Microsoft\Windows\Fonts\Gucina-{Bold,Regular}.ttf`,
-`/mnt/c/...` under WSL) or `$AINAOS_GUCINA_BOLD` /
+WSL mount point) or `$AINAOS_GUCINA_BOLD` /
 `$AINAOS_GUCINA_REGULAR`; Welcome Darling (`Welcome Darling.otf`, same
 install, `$AINAOS_WELCOME_DARLING`); Lucida Handwriting Italic
 (`C:\Windows\Fonts\LHANDW.TTF`, `$AINAOS_LUCIDA_HAND`).

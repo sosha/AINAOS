@@ -29,6 +29,8 @@ jobs:
         run: python3 tools/check_docs_links.py
       - name: Stale path check
         run: bash tools/check_stale_paths.sh
+      - name: Secrets and host path check
+        run: python3 tools/check_no_secrets.py
       - name: Gates
         run: make check
 

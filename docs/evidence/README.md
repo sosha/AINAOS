@@ -29,7 +29,7 @@ Verified boot image hashes and sizes:
 - Captured 2026-11-30 over USB ADB as root (Magisk).
 - Method: read-only `dd` from `/dev/block/...` + `tar` of `/data/nvram`.
 - No partition was written; boot chain untouched.
-- Second copy: `%USERPROFILE%\AINAOS-nvram-second-copy\` holds nvram, protect1, protect2 and seccfg (SHA-256 identical).
+- Second copy: `[redacted-host-path]` holds nvram, protect1, protect2 and seccfg (SHA-256 identical).
 - Integrity: MD5 identical device-side and PC-side for all 16 GPT partitions.
 
 ### Stock-runtime

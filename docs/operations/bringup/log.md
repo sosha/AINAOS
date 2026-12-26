@@ -60,7 +60,7 @@ Format:
 - Integrity: MD5 identical device↔PC for all 16 partitions. NVRAM second copy
   SHA-256 identical. SHA-256 recorded below.
 - Backups: `backups/stock-20261130/` (git-ignored via `/backups/`) plus a second
-  copy of nvram/protect1/protect2/seccfg in `%USERPROFILE%\AINAOS-nvram-second-copy\`.
+  copy of nvram/protect1/protect2/seccfg in `[redacted-host-path]`.
 - **No flash performed. Boot chain (BROM → preloader → LK) untouched.**
 
 | Partition | Bytes | SHA-256 |
@@ -146,7 +146,7 @@ Magisk-patched, so flashing replaces the only source of `su`. The on-device
 Run before any flash, while Magisk root is still available. Nothing was
 flashed; this only proves the restore path exists.
 
-- `adb reboot bootloader` → `fastboot devices` listed `FAQCJZGYSGQW6HEA`
+- `adb reboot bootloader` → `fastboot devices` listed `[redacted-serial]`
   on the third poll (~15 s).
 - `fastboot getvar product` → `GIONEE6795_LWT_L1` — matches the
   `preloader_gionee6795_lwt_l1.bin` name and confirms the board.
@@ -197,7 +197,7 @@ Next:
 
 ### Restore path proven (#10)
 
-- Pre-flight baseline over ADB (`FAQCJZGYSGQW6HEA`, model `PURE XL`, build `BLU_P0010UU_V19_GENERIC`, baseband `MOLY.LR9.W1423.MD.LWTG.MP.V40.P27, 2015/11/10 10:53`).
+- Pre-flight baseline over ADB (`[redacted-serial]`, model `PURE XL`, build `BLU_P0010UU_V19_GENERIC`, baseband `MOLY.LR9.W1423.MD.LWTG.MP.V40.P27, 2015/11/10 10:53`).
 - `adb reboot bootloader` → `fastboot devices` (`unlocked: yes`, `product: GIONEE6795_LWT_L1`, `partition-size:boot: 1000000`).
 - Flashed only `boot`:
   - Command: `fastboot flash boot backups/stock-20261130/boot.img`
@@ -233,7 +233,7 @@ Next:
   - Proves on physical MT6795 silicon: LK unpacked `--mtk-gz-dtb`, `_start` disabled `TOPRGU`, `uart_putc` bounded timeout avoided clock-gate hang, `mmu_init` enabled caches/MMU, `gic_init`/`timer_init` ran without 64-bit `Device-nGnRnE` alignment faults (#111), and `fb_lk_probe` + `fb_lk_draw_pattern` + `MM_MUTEX0`/`OVL0_TRIG`/`DSI_START` drove the `1440×2560` `gn_smd_s6e3ha0_wqhd` panel.
   - Next: restore `backups/stock-20261130/boot.img` and confirm stock Android boots cleanly to close #16.
 - Post-test stock restore (#16):
-  - `Volume Up + Power` -> TWRP recovery ADB (`FAQCJZGYSGQW6HEA recovery`) -> `adb reboot bootloader` -> `fastboot flash boot backups/stock-20261130/boot.img` (`16,384 KB` `OKAY`) -> `fastboot reboot` (`OKAY`).
+  - `Volume Up + Power` -> TWRP recovery ADB (`[redacted-serial] recovery`) -> `adb reboot bootloader` -> `fastboot flash boot backups/stock-20261130/boot.img` (`16,384 KB` `OKAY`) -> `fastboot reboot` (`OKAY`).
   - Verified `sys.boot_completed=1`, launcher active (`com.gionee.amisystem/com.android.launcher2.Launcher`), IMEI intact (`354899...887`).
 
 
@@ -425,7 +425,7 @@ Next:
 
 ## 2026-12-13 — Tier-1 device session: Lumen hang, keypad, REGDUMP
 
-- Device: BLU Pure XL (FAQCJZGYSGQW6HEA), TWRP dd flash with readback
+- Device: BLU Pure XL ([redacted-serial]), TWRP dd flash with readback
   sha256 verification on every write.
 - Images: kernshell boot `c08890a9...` (51,200 B) on p7; logo
   `abe1bfc6...` (lowercase "charging") on p11.
@@ -654,7 +654,7 @@ reboot
 
 ### 2026-12-19 — hardware result: current HEAD hangs at BLU splash
 
-- **Device**: BLU Pure XL `FAQCJZGYSGQW6HEA`, TWRP adb `dd` to p7 with
+- **Device**: BLU Pure XL `[redacted-serial]`, TWRP adb `dd` to p7 with
   readback verification.
 - **Baseline re-verified first**: `boot-kshell.img` from 2026-12-14
   (`7eaead33...`, 53,248 B) flashed → **booted AINAOS** (user-confirmed).
@@ -735,7 +735,7 @@ reboot
 
 ## 2026-12-14 — Root cause of the kernshell no-boot: ELF packed as kernel
 
-- **Device**: BLU Pure XL (FAQCJZGYSGQW6HEA), TWRP adb + root.
+- **Device**: BLU Pure XL ([redacted-serial]), TWRP adb + root.
 - **Evidence**: `boot-kshell-TIMING-FIX.img` (81,920 B, sha256
   `285624021572...`) decompresses to a 311,296-byte kernel payload starting
   `7f 45 4c 46` — the ELF `build/ainaos.mt6795.kshell.elf`. The flat binary is
@@ -1539,7 +1539,7 @@ session: live backup.sh run + fastboot boot round-trip (#137).
   (151,672 B). `nm` check shows no `.bss`/`.data` symbols misaligned
   (`g_con_row_col = 0x400aba60`, `g_ui_fb_width = 0x400abadc`,
   `g_ui_fb_stride = 0x400abae4`). Hardware flash/result pending.
-- **Device state:** recovered into TWRP (`FAQCJZGYSGQW6HEA`, state
+- **Device state:** recovered into TWRP (`[redacted-serial]`, state
   `recovery`); p7 still holds the booting `8955db47...` candidate.
   Fixed image `f822cade...` is built and staged for the next flash.
 
@@ -1683,7 +1683,7 @@ session: live backup.sh run + fastboot boot round-trip (#137).
 
 ## 2026-12-22 - Hardware validation on BLU Pure XL (#188/#192/#209/#142)
 
-Device: BLU Pure XL (x2xtreme), MT6795, serial FAQCJZGYSGQW6HEA. Two test
+Device: BLU Pure XL (x2xtreme), MT6795, serial [redacted-serial]. Two test
 boot images were temporarily flashed to p7 via TWRP (fastboot flash boot),
 the on-device tests were run over UART, and stock boot
 cf2b71c1...47e4 (backup/stock-20261130/boot.img) was restored and verified

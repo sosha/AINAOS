@@ -48,8 +48,8 @@
 
 ## Important Notes
 
-- **Serial Numbers**: Do not commit serial numbers (e.g., FAQCJZGYSGQW6HEA). They are redacted in all documentation.
-- **Device Paths**: Host paths like `%USERPROFILE%\AINAOS-nvram-second-copy\` are local-only and should not be referenced in shared docs.
+- **Serial Numbers**: Do not commit serial numbers (e.g., [redacted-serial]). They are redacted in all documentation.
+- **Device Paths**: Host paths like `[redacted-host-path]` are local-only and should not be referenced in shared docs.
 - **STUFF/**: Local flash toolkit (untracked), contains IMEIs and sensitive data - must be quarantined from shared location.
 - **backups/**, **reference/**, **device-snapshot/**, **STUFF/**: Local-only directories, never commit.
 - **docs/**: Canonical documentation tree, must maintain clean structure.

@@ -4,7 +4,7 @@
 - Method: read-only `dd` from `/dev/block/...` plus `tar` of `/data/nvram`.
   **No partition was written. The boot chain is untouched.**
 - Blobs: `backups/stock-20261130/` (git-ignored via `/backups/`).
-- Second copy: `%USERPROFILE%\AINAOS-nvram-second-copy\` holds nvram,
+- Second copy: `[redacted-host-path]` holds nvram,
   protect1, protect2 and seccfg (verified SHA-256 identical).
 - Integrity: MD5 identical device-side and PC-side for all 16 GPT partitions.
 
@@ -39,7 +39,7 @@
 byte values occur, with `4,951,157` bytes `0x00` and `196,454` bytes `0xFF`.
 The first bytes are `7c a1 00 00 94 74 04 00 ff ff ff ff ...`, an MTK NVRAM
 record header rather than a blank partition. The second copy in
-`%USERPROFILE%\AINAOS-nvram-second-copy\` is SHA-256 identical.
+`[redacted-host-path]` is SHA-256 identical.
 
 ## Stock restore target from the ROM
 

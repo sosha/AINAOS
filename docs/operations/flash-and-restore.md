@@ -9,7 +9,7 @@ test it, and safely restore stock Android.**
 |---|---|---|
 | Device rooted with Magisk 20.4 | ✅ Verified 2026-11-30 | `su -c id` → `uid=0 root` |
 | Full safety backup captured | ✅ 16 partitions + GPT + boot0/1 + /data/nvram | `docs/evidence/device-backup-manifest.txt` |
-| Second copy of nvram/protect1/protect2/seccfg | ✅ Local-only Windows path | `%USERPROFILE%\AINAOS-nvram-second-copy\` (never committed) |
+| Second copy of nvram/protect1/protect2/seccfg | ✅ Local-only Windows path | `[redacted-host-path]` (never committed) |
 | Fastboot restore path verified | ✅ `fastboot devices` + `fastboot reboot` | `docs/operations/bringup/log.md` entry 2026-11-30 |
 | Scatter file correct | ✅ `device/blu-pure-xl/scatter.txt` | Verified against device GPT |
 | **Never flash** preloader/boot0/lk/tee1/tee2/secro/nvram/protect1/protect2/seccfg/recovery/system | ✅ See ADR-D8 |

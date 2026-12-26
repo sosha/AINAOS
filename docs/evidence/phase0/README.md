@@ -29,5 +29,5 @@ These are documented, not hidden:
 
 - **Never commit** serial numbers, IMEIs, NVRAM blobs, or device-unique identifiers. Device serials appear only in local, untracked captures.
 - The stock DTB binary (`stock_boot_dtb.dtb`) is **local-only** (`*.dtb` is gitignored); only the decompiled DTS text is tracked here.
-- All paths below are relative to the repository root. Host paths (e.g. `/mnt/d/Documents/AINAOS/...`) were removed — evidence was re-copied into this tree.
+- All paths below are relative to the repository root. Host paths (e.g. `[redacted-doc-path]/AINAOS/...`) were removed — evidence was re-copied into this tree.
 - See `docs/evidence/README.md` for the full local-store index and never-commit rules.

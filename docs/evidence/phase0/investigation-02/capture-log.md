@@ -1,7 +1,7 @@
 # Capture Log — Investigation #2 (Stock DTB Extraction & Hardware Analysis)
 
 **Device:** BLU Pure XL (BLU_PURE_XL, PURE_XL, mt6795, BLU)
-**Serial:** FAQCJZGYSGQW6HEA
+**Serial:** [redacted-serial]
 **Date:** 2026-12-18
 **Root via ADB:** yes (`su`) — used read‑only
 
@@ -12,7 +12,7 @@
 | Step | Command | Exit Code |
 |------|---------|-----------|
 | 1 | `sha256sum <4 original DTB copies>` | 0 |
-| 2 | `cp /mnt/d/Documents/AINAOS/blu-xl/docs/reference/stock_boot_dtb.dtb /mnt/d/Documents/AINAOS/research/phase0/investigation-02/stock_boot_dtb.dtb` | 0 |
+| 2 | `cp [redacted-doc-path]/AINAOS/blu-xl/docs/reference/stock_boot_dtb.dtb [redacted-doc-path]/AINAOS/research/phase0/investigation-02/stock_boot_dtb.dtb` | 0 |
 | 3 | `dtc -I dtb -O dts -o stock_boot_dtb.dts stock_boot_dtb.dtb > investigation-02.log 2>&1` | 0 |
 | 4 | `sha256sum stock_boot_dtb.dtb stock_boot_dtb.dts investigation-02.log | sed ... > SHA256SUMS.md` | 0 |
 

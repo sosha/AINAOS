@@ -1,6 +1,6 @@
 # Bring-Up Trace — BLU Pure XL (MT6795 / Helio X10) — Investigation #3
 
-**Device:** BLU Pure XL (BLU_PURE_XL, mt6795), Serial FAQCJZGYSGQW6HEA
+**Device:** BLU Pure XL (BLU_PURE_XL, mt6795), Serial [redacted-serial]
 **OS:** Linux 3.10.72+ (aarch64)
 **DTB version:** 40 (v17); DTB SHA-256 `4e47a0bcb5a000afc66cd78a3dade99fb7dc0747a0010b4bf8e6c23ef2b56519` (all four copies verified)
 **File:** `reference/firmware/lk.bin` (271,128 B = 0x42318, SHA-256 `acce7dee…abfaa0d`) — size corrected in this audit

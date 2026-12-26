@@ -448,15 +448,15 @@
 
 [persist.radio.cfu.change.1]: [0]
 
-[persist.radio.cfu.iccid.0]: [89254035040046233658]
+[persist.radio.cfu.iccid.0]: [[redacted-iccid]]
 
-[persist.radio.cfu.iccid.1]: [89254035040046233658]
+[persist.radio.cfu.iccid.1]: [[redacted-iccid]]
 
 [persist.radio.cfu.timeslot.0]: []
 
 [persist.radio.cfu.timeslot.1]: []
 
-[persist.radio.data.iccid]: [89254035040046233658]
+[persist.radio.data.iccid]: [[redacted-iccid]]
 
 [persist.radio.default.sim]: [0]
 
@@ -478,7 +478,7 @@
 
 [persist.radio.setcolor]: [false]
 
-[persist.radio.simswitch.iccid]: [89254035040046233658]
+[persist.radio.simswitch.iccid]: [[redacted-iccid]]
 
 [persist.radio.simswitch]: [1]
 
@@ -568,9 +568,9 @@
 
 [ril.flightmode.poweroffMD]: [1]
 
-[ril.ia.iccid]: [89254035040046233658]
+[ril.ia.iccid]: [[redacted-iccid]]
 
-[ril.iccid.sim1]: [89254035040046233658]
+[ril.iccid.sim1]: [[redacted-iccid]]
 
 [ril.iccid.sim2]: [N/A]
 

@@ -129,7 +129,7 @@ All nodes associated with GIC / interrupt controllers / CPU interfaces / redistr
 
 | Item | Value / Evidence |
 |------|------------------|
-| **Original boot image path** | `/mnt/d/Documents/AINAOS/blu-xl/docs/reference/stock_boot_dtb.dtb` (also copied to `rea-work/boot_dtb.dtb`, `reference/lineage-device-tree/appended.dtb`, `research/phase0/investigation-02/stock_boot_dtb.dtb`) |
+| **Original boot image path** | `[redacted-doc-path]/AINAOS/blu-xl/docs/reference/stock_boot_dtb.dtb` (also copied to `rea-work/boot_dtb.dtb`, `reference/lineage-device-tree/appended.dtb`, `research/phase0/investigation-02/stock_boot_dtb.dtb`) |
 | **Original boot image SHA‑256** | `4e47a0bcb5a000afc66cd78a3dade99fb7dc0747a0010b4bf8e6c23ef2b56519` (verified on all four copies) |
 | **DTB extraction offset** | **UNKNOWN** — the DTB was already extracted and stored; no extraction log found. The DTB magic `0xd00dfeed` appears at offset 0 in the stored file. |
 | **DTB size** | 27,929 bytes (matches `totalsize` in header) |

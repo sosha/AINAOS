@@ -13,7 +13,7 @@ accurate to the code.
 | **Kernel memory** | EL1 code/data/services; protected from EL0 by MMU + EL1/EL0 isolation |
 | **eMMC storage** | GPT-partitioned, expdb event log; writable only from EL1 |
 | **Frame buffer** | Dashboard at 1440×2560 RGBA8888; shared memory (0x48000000) |
-| **IMEI/NVRAM** | Device-irreplaceable blobs; **never committed**; backup in `%USERPROFILE%\AINAOS-nvram-second-copy\` |
+| **IMEI/NVRAM** | Device-irreplaceable blobs; **never committed**; backup in `[redacted-host-path]` |
 
 ## Trust boundaries
 

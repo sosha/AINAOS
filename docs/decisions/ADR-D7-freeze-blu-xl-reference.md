@@ -14,4 +14,4 @@ Keeps the existing Linux development without letting it influence the new bare-m
 
 ## Consequences
 - Submodule instructions in root README remain stale; update or remove.
-- Host-specific paths like `/mnt/d/Documents/AINAOS-nvram-second-copy\` are local-only and should not appear in shared docs.
+- Host-specific paths like `[redacted-doc-path]/AINAOS-nvram-second-copy\` are local-only and should not appear in shared docs.

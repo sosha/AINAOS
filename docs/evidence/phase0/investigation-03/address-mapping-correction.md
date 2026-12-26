@@ -14,7 +14,7 @@
 **SMC instruction at 0x216B0**
 
 ```bash
-xxd -s 0x216B0 -l 16 /mnt/d/Documents/AINAOS/reference/firmware/lk.bin
+xxd -s 0x216B0 -l 16 [redacted-doc-path]/AINAOS/reference/firmware/lk.bin
 ```
 
 Output:
@@ -29,7 +29,7 @@ Output:
 **LK container header (file offsets 0x000‑0x1FF)**
 
 ```bash
-xxd -s 0x000 -l 64 /mnt/d/Documents/AINAOS/reference/firmware/lk.bin
+xxd -s 0x000 -l 64 [redacted-doc-path]/AINAOS/reference/firmware/lk.bin
 ```
 
 Key bytes:
