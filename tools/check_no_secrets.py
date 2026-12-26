@@ -14,7 +14,8 @@ Exit 0 = clean, exit 1 = secrets/paths detected.
 
 import subprocess, os, re, sys
 
-os.chdir("D:/Documents/AINAOS")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.chdir(ROOT)
 
 # Get all tracked doc files (md only for now) from docs/ (excluding archive)
 result = subprocess.run(
@@ -35,7 +36,7 @@ host_path_patterns = [
 found_any = False
 
 for fpath in files:
-    full = os.path.join("D:/Documents/AINAOS", fpath)
+    full = os.path.join(ROOT, fpath)
     if not os.path.isfile(full):
         continue
     with open(full, "r", encoding="utf8", errors="replace") as f:
