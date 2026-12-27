@@ -175,13 +175,13 @@ ifeq ($(PLATFORM),mt6795)
     # Keep all found files including platform/mt6795/platform_init.S,
     # platform/mt6795/fb_lk_reuse.S, hal/mmc_hal.S, fs/ainafs/ainafs.S;
     # the QEMU board file is excluded (exactly one board table per build).
-    PAYLOAD_SRCS := $(filter-out platform/qemu/platform_init.S,$(PAYLOAD_SRCS))
+    PAYLOAD_SRCS := $(filter-out platform/qemu/platform_init.S platform/qemu/board.S,$(PAYLOAD_SRCS))
 else
     # kernel/gpt.S is kept for QEMU: hal/mmc_stub_qemu.S (UART_QEMU-only)
     # serves it a RAM GPT image so tests/unit/test_gpt.sh can exercise the
     # real parser, including corrupt-CRC rejection. overlay.S is excluded
     # too: it calls afs_* helpers that live in the filtered-out ainafs.S.
-    PAYLOAD_SRCS := $(filter-out platform/mt6795/platform_init.S platform/mt6795/fb_lk_reuse.S hal/mmc_hal.S fs/ainafs/ainafs.S fs/ainafs/overlay.S,$(PAYLOAD_SRCS))
+    PAYLOAD_SRCS := $(filter-out platform/mt6795/platform_init.S platform/mt6795/board.S platform/mt6795/fb_lk_reuse.S hal/mmc_hal.S fs/ainafs/ainafs.S fs/ainafs/overlay.S,$(PAYLOAD_SRCS))
 endif
 
 # The AFS write-path self-test is linked only into its dedicated test image.
