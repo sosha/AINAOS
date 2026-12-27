@@ -136,7 +136,7 @@ Implemented in `hal/i2c_hal.S`, exercised on QEMU by
 `tests/unit/test_touch_home.sh` + `test_gui.sh`. **Hardware-verified
 2026-12-14:** the MT6795 probe (GPIO102 reset + GPIO90/VGP1 3.0 V power +
 split write/read) ACKs at `0x20` and completes the F01 identity reads
-(expdb: `PROBE final=0x0`); physical taps verified working on Lumen
+(expdb: `PROBE final=0x0`); physical taps verified working on āinaUI
 HOME via the F12 poll path (see `docs/bringup-log.md`).
 
 - **I2C (`#44`):** all five MT6795 buses (I2C0 `0x11007000`, I2C1

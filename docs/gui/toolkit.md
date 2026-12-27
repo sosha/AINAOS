@@ -61,7 +61,7 @@ active geometry and is a no-op when no framebuffer is set up.
 
 | Helper | Signature | Notes |
 |---|---|---|
-| `ui_tile_icon` | `(x, y, w, h, w4 = fill, w5 = icon_id, w6 = icon_col, x7 = label)` | WP7 tile: fill rect + centred 4× icon + PAPER label (scale 4) |
+| `ui_tile_icon` | `(x, y, w, h, w4 = fill, w5 = icon_id, w6 = icon_col, x7 = label)` | āinaUI tile: fill rect + centred 4× icon + PAPER label (scale 4) |
 | `ui_kv_dec` / `ui_kv_hex` | `(x, y, x = label, x3 = val[, w4 = digits])` | `LABEL` + value in `COL_INK` (on accent fills) |
 | `ui_kv_dec_p` / `ui_kv_hex_p` | same | PAPER variants for dark cards |
 
@@ -73,7 +73,7 @@ Labels are NUL-terminated ASCII in `.rodata`; the KV value is drawn at
 | Function | Purpose |
 |---|---|
 | `fb_ui_render()` | draw the active screen to the backbuffer, blit, flush |
-| `ui_set_screen(n)` / `gui_set_screen(n)` | `0=HOME(Diagnostics) 1=LOCK 2=HARNESS 3=CONSOLE 4=DEMO 5=START 6=LUMEN 7=NOTES 8=CALC 9=FILES 10=CLOCK 11=SETTINGS 12=Stoundi`; renders |
+| `ui_set_screen(n)` / `gui_set_screen(n)` | `0=HOME(Diagnostics) 1=LOCK 2=HARNESS 3=CONSOLE 4=DEMO 5=START 6=āinaUI 7=NOTES 8=CALC 9=FILES 10=CLOCK 11=SETTINGS 12=Stoundi`; renders |
 | `ui_set_drawer(n)` / `gui_set_drawer(n)` | `0=CORE 1=CAPTURE 2=TOOLS 3=SYSTEM`; forces HOME; renders |
 | `ui_set_focus(n)` / `gui_set_focus(n)` | focus box `0..5` (stored +1, 0 = none); renders |
 | `ui_tap(x, y)` / `gui_tap(x, y)` | hit-test + dispatch; returns hit id (below) |
@@ -137,7 +137,7 @@ the result strip; the call counter (`CALLS`) increments.
 
 ## Launcher
 
-HOME is the launcher: a 6×10 WP7 tile grid (§3.3 of the spec) with
+HOME is the launcher: a 6×10 āinaUI tile grid (§3.3 of the spec) with
 hard-coded icon tiles (Harness, Core, Phone, Camera, Photos, IRQ,
 Memory, eMMC, Console, System, Shell, Settings). "Launching" a tile:
 
@@ -200,7 +200,7 @@ path for the built-in surfaces above.
   event. The shell routes taps by rect (`win_touch_route`): inside →
   queued, outside → close; keypad LONG also closes; app self-exit is
   reaped by `win_poll` in the shell idle loop (HOME re-render).
-- **Example:** `user/appdemo.S` (`make appdemo`) draws a Metro card,
+- **Example:** `user/appdemo.S` (`make appdemo`) draws a āinaUI card,
   cycles its accent square per tap, and grows a tap bar. Exercised
   end-to-end by `tests/unit/test_appdemo.sh` (launch → orange accent
   → in-window tap → lime accent → outside-tap close → relaunch).
