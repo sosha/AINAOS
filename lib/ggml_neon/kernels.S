@@ -171,6 +171,10 @@ FUNC_BEGIN ggml_get_dot_kernel
     b.eq 2f
     cmp w0, #GGML_TYPE_Q5_0
     b.eq 3f
+    cmp w0, #GGML_TYPE_Q4_K
+    b.eq 4f
+    cmp w0, #GGML_TYPE_Q6_K
+    b.eq 5f
     mov x0, #0
     ret
 1:  ADR_ABS x0, ggml_vec_dot_f32
@@ -178,5 +182,9 @@ FUNC_BEGIN ggml_get_dot_kernel
 2:  ADR_ABS x0, ggml_vec_dot_q8_0_f32
     ret
 3:  ADR_ABS x0, ggml_vec_dot_q5_0_f32
+    ret
+4:  ADR_ABS x0, ggml_vec_dot_q4_k_f32
+    ret
+5:  ADR_ABS x0, ggml_vec_dot_q6_k_f32
     ret
 FUNC_END ggml_get_dot_kernel
