@@ -178,7 +178,7 @@ platform_init:
     bl usb_cdc_init
 
 platform_usb_init_done:
-    // Probe LK DTB & active DISP_OVL0 framebuffer and render initial Slab-Metro UI.
+    // Probe LK DTB & active DISP_OVL0 framebuffer and render initial āinaUI UI.
     bl fb_lk_probe
 
     // ---- Diagnostic: after fb_lk_probe — blue stripe at Y=60 ----

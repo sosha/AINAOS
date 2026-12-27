@@ -1,7 +1,7 @@
 // kernel/cap.S Uniform Device & OS Capability Registry (#56, #117, #69).
 //
 // Provides a single table-driven capability descriptor registry shared by the
-// background LLM action harness and the interactive Slab-Metro GUI.
+// background LLM action harness and the interactive āinaUI GUI.
 
 .equ CAP_ID_OFF,      0
 .equ CAP_NAME_OFF,    8

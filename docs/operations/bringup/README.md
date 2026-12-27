@@ -98,7 +98,7 @@ Full chronology in `../bringup-log.md`. Highlights:
   sequence behind the 0x20 NACKs; split write/read fixed the F01
   reads (`PROBE final=0x0` in expdb, decoded PDT: F34/F01/F12 — this
   panel reports via **F12**, no F11); physical taps verified on
-  Lumen HOME + Diagnostics (#45 closed). See `../bringup-log.md`.
+  āinaUI HOME + Diagnostics (#45 closed). See `../bringup-log.md`.
 - **2026-12-15** — Windowed EL0 stack QEMU-verified (#56): the HOME
   "AppDemo" tile launches an EL0 app into a compositor surface;
   routed taps cycle its accent square (`tests/unit/test_appdemo.sh`).

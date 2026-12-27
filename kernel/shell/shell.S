@@ -3407,7 +3407,7 @@ do_screen:
     mov x0, x20
     adr x1, arg_home
     bl str_eq
-    mov w21, #6                      // Phase 3: home = Lumen HOME (diagnostics = 0)
+    mov w21, #6                      // Phase 3: home = āinaUI HOME (diagnostics = 0)
     cbnz w0, 1f
     mov x0, x20
     adr x1, arg_lock
@@ -4615,7 +4615,7 @@ msg_help:
            "  peek <hex>        read 64-bit word (guarded)\r\n" \
            "  poke <hex> <hex>  write 64-bit word (guarded)\r\n" \
            "  debug [on|off]    enable/disable peek and poke\r\n" \
-           "  ui [hex]          render Slab-Metro dashboard\r\n" \
+           "  ui [hex]          render āinaUI dashboard\r\n" \
            "  llm [prompt]      run resident NEON LLM inference\r\n" \
            "  llm bench [n]     benchmark tok/s, n tokens (default 32)\r\n" \
            "  llm stats         LLM telemetry (tok/s, queue depth, KV cache)\r\n" \
