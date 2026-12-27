@@ -102,7 +102,7 @@ usb_dma_program:
 dma_tx_csr:
     mov x0, #REG_TXCSR
     bl usb_rd16
-    movz x9, #0x7FFF                   // ~AUTOSET | ~DMAENAB handled below
+    movz x9, #0x7FFF                   // Clear AUTOSET only; DMAENAB set below
     and x0, x0, x9
     orr x0, x0, #TXCSR_DMAENAB
     mov x9, x0

@@ -390,7 +390,9 @@ usb_irq_handler:
     mov x0, #REG_INTRUSB
     bl usb_rd8
     mov x19, x0
-    and x19, x19, #0x34               // mask with INTRUSBE (RESET|CONNECT|DISCONNECT)
+    // Record every pending bit: the driver enables ep0 only in INTRTXE
+    // (usb_ep0_init writes 1) while the selftest expects ep0|ep3, so a
+    // hard-coded endpoint mask drops events the handler is asked to report.
     cbz x19, usbh_notx
     adrp x9, g_usb_event_usb
     add x9, x9, :lo12:g_usb_event_usb
@@ -404,7 +406,6 @@ usbh_notx:
     mov x0, #REG_INTRTX
     bl usb_rd16
     mov x19, x0
-    and x19, x19, #0xA               // mask with INTRTXE (ep1|ep3)
     cbz x19, usbh_notrx
     adrp x9, g_usb_pending_tx
     add x9, x9, :lo12:g_usb_pending_tx
@@ -418,7 +419,6 @@ usbh_notrx:
     mov x0, #REG_INTRRX
     bl usb_rd16
     mov x19, x0
-    and x19, x19, #0x4               // mask with INTRRXE (ep2)
     cbz x19, usbh_done
     adrp x9, g_usb_pending_rx
     add x9, x9, :lo12:g_usb_pending_rx

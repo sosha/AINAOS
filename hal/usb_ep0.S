@@ -210,7 +210,10 @@ wr8_notfifo:
     adrp x9, g_usb_fake_index
     add x9, x9, :lo12:g_usb_fake_index
     str x1, [x9]
-    b wr8_regs
+    b wr8_regs                    // CAVEAT: also writes g_usb_fake_regs[0x0E];
+                                  // the fake model latches INDEX in two places,
+                                  // so reads of offset 0x0E return the last value
+                                  // written (not a re-select; matches silicon here).
 wr8_regindex_done:
     cmp x0, #0x0A                      // INTRUSB: write-1-to-clear
     b.ne wr8_notintrusb
