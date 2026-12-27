@@ -11,7 +11,7 @@ aarch64-linux-gnu-gcc -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=non
     -march=armv8-a -I. -T boot/linker.ld -o "$ELF" \
     tests/harnesses/test_phase3_core.S \
     kernel/input/input_core.S kernel/diag.S \
-    lib/ring.S lib/str.S lib/ggml_neon/kernels.S
+    lib/ring.S lib/str.S lib/ggml_neon/kernels.S lib/ggml_neon/q4k_q6k.S
 
 LOG=build/test_phase3_core.log
 rm -f "$LOG"

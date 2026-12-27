@@ -1,7 +1,7 @@
 #!/bin/bash
-# Unit test: built-in AINA LLM app (screen 12) launch -> type -> reply.
+# Unit test: built-in Stoundi app (screen 12) launch -> type -> reply.
 #
-# Boots the QEMU kernshell (Lumen HOME boot default), launches the pre-installed
+# Boots the QEMU kernshell (āinaUI HOME boot default), launches the pre-installed
 # LLM app by tapping its HOME tile (hit 47), types "status" on the on-screen
 # QWERTY keyboard (tap hits = ASCII chars), taps ASK (hit 202), and verifies the
 # resident EL0 transformer daemon produced the structured reply and the app
@@ -94,9 +94,9 @@ if [ -z "$ui_screen_addr" ] || [ -z "$state_addr" ] || [ -z "$len_addr" ] || [ -
     fail=1
 fi
 
-# ---- Boot default is Lumen HOME (screen 6); LLM tile row 6 left (2x1). ----
+# ---- Boot default is āinaUI HOME (screen 6); LLM tile row 6 left (2x1). ----
 send "$(peek_at 720 110)"   || true     # black HOME canvas gap
-send "tap 484 2370"         || true     # AINA LLM tile center -> hit 47
+send "tap 484 2370"         || true     # Stoundi tile center -> hit 47
 wait_for 'tap: hit=47' 100 || true
 send "peek 0x$ui_screen_addr" || true   # screen 12 active
 
@@ -122,7 +122,7 @@ wait_for 'AINA:OK [ACT:SYS.INFO]' 300 || true
 send "peek 0x$state_addr"   || true     # state=2 len=6
 send "peek 0x$reply_addr"   || true     # "AINA:OK " little-endian
 
-# ---- HOME button (hit 203) returns to Lumen HOME; relaunch resets state ---
+# ---- HOME button (hit 203) returns to āinaUI HOME; relaunch resets state ---
 send "tap 1268 88"          || true
 wait_for 'tap: hit=203' 100 || true
 send "peek 0x$ui_screen_addr" || true   # screen 6
@@ -189,7 +189,7 @@ expect_count() {
 }
 
 expect "AISVC: aiinfer pid="                              "supervisor spawned resident LLM daemon"
-expect "tap: hit=47"                                      "HOME AINA LLM tile launches app (hit 47)"
+expect "tap: hit=47"                                      "HOME Stoundi tile launches app (hit 47)"
 expect_re '= 0x[0-9A-Fa-f]{8}0000000C'                    "screen 12 active after tile tap"
 expect "0xFF1E1E1EFF1E1E1E"                               "chat header card rendered"
 expect "0xFFE8F0F3FFE8F0F3"                               "on-screen keyboard key rendered"
@@ -205,7 +205,7 @@ expect "AINA:OK [ACT:SYS.INFO]"                           "LLM daemon returned s
 expect "= 0x0000000600000002"                             "app state 2 = reply after ASK"
 expect "= 0x204B4F3A414E4941"                             "app copied 'AINA:OK ' reply for display"
 expect "tap: hit=203"                                     "HOME button returns to launcher (hit 203)"
-expect_re '= 0x[0-9A-Fa-f]{8}00000006'                    "BACK returns to Lumen HOME (screen 6)"
+expect_re '= 0x[0-9A-Fa-f]{8}00000006'                    "BACK returns to āinaUI HOME (screen 6)"
 expect_count "tap: hit=47" 2                              "app relaunches from HOME tile"
 expect "= 0x0000000000000000"                             "relaunch resets prompt/state"
 expect "tap: hit=200"                                     "DEL key tap (hit 200)"
