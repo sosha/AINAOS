@@ -250,7 +250,7 @@ build: build-stamp $(TARGET)
 # the embedded loop-forever init (initd.aina) as task 1 instead of the EL1
 # kernel shell. The kernel shell remains available via `make kernshell`
 # (and the polled variant via `make shellpoll`).
-$(TARGET): $(PAYLOAD_SRCS) $(LDS) $(SYMTAB) $(INITD_AINA) $(APPDEMO_AINA)
+$(TARGET): $(BUILD_STAMP) $(PAYLOAD_SRCS) $(LDS) $(SYMTAB) $(INITD_AINA) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SYMTAB)
 	$(OBJCOPY) -O binary $@ $(FLAT)
@@ -259,7 +259,7 @@ $(TARGET): $(PAYLOAD_SRCS) $(LDS) $(SYMTAB) $(INITD_AINA) $(APPDEMO_AINA)
 # Two-pass link for the fault symbol table: link once without it, read the
 # text addresses with nm, then link the same sources plus the table. The table
 # lives in .rodata after .text, so text addresses do not move between passes.
-$(NOSYM): $(PAYLOAD_SRCS) $(LDS) $(INITD_AINA) $(APPDEMO_AINA)
+$(NOSYM): $(BUILD_STAMP) $(PAYLOAD_SRCS) $(LDS) $(INITD_AINA) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
