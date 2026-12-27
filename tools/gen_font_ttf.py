@@ -23,7 +23,8 @@ import subprocess
 import sys
 import tempfile
 
-UNICODES = "U+0020-00FF,U+2026"
+# Include Latin Extended-A Ā/ā (U+0100-0101) so "āinaUI" renders natively.
+UNICODES = "U+0020-00FF,U+0100-0101,U+2026"
 
 
 def find_font():
