@@ -73,7 +73,7 @@ Labels are NUL-terminated ASCII in `.rodata`; the KV value is drawn at
 | Function | Purpose |
 |---|---|
 | `fb_ui_render()` | draw the active screen to the backbuffer, blit, flush |
-| `ui_set_screen(n)` / `gui_set_screen(n)` | `0=HOME(Diagnostics) 1=LOCK 2=HARNESS 3=CONSOLE 4=DEMO 5=START 6=LUMEN 7=NOTES 8=CALC 9=FILES 10=CLOCK`; renders |
+| `ui_set_screen(n)` / `gui_set_screen(n)` | `0=HOME(Diagnostics) 1=LOCK 2=HARNESS 3=CONSOLE 4=DEMO 5=START 6=LUMEN 7=NOTES 8=CALC 9=FILES 10=CLOCK 11=SETTINGS 12=AINA LLM`; renders |
 | `ui_set_drawer(n)` / `gui_set_drawer(n)` | `0=CORE 1=CAPTURE 2=TOOLS 3=SYSTEM`; forces HOME; renders |
 | `ui_set_focus(n)` / `gui_set_focus(n)` | focus box `0..5` (stored +1, 0 = none); renders |
 | `ui_tap(x, y)` / `gui_tap(x, y)` | hit-test + dispatch; returns hit id (below) |
@@ -122,7 +122,14 @@ and each handler re-renders:
 | `8` | drawer right card |
 | `45` | AppDemo tile → launch windowed EL0 demo app (`APP.DEMO`) |
 | `46` | tap/touch routed to (or closing) the windowed app |
+| `47` | AINA LLM tile → open built-in LLM app (screen 12) |
 | `50..54` | Clock buttons: TZ−, TZ+, ALARM−, ALARM+, ARM toggle |
+| `60..63` | Settings buttons: BRIGHT−, BRIGHT+, VOL−, VOL+ |
+| `200` | LLM app DEL key |
+| `201` | LLM app CLEAR key |
+| `202` | LLM app ASK button |
+| `203` | LLM app HOME button (return to Lumen HOME) |
+| ASCII | LLM app letter/space keys return their character code (`0x20`, `'a'..'z'`) |
 
 Tapping a drawer card or tile runs `llm_host_query`, which executes the
 mapped capability through the registry (see `kernel/cap.S`) and shows
@@ -139,7 +146,14 @@ Memory, eMMC, Console, System, Shell, Settings). "Launching" a tile:
   SYSTEM drawer (tap again toggles the drawer closed)
 - Console → full-screen console · Core/Phone/IRQ → status query + focus
 - Drawer cards → capability invocation with result card
-- AppDemo (row 6 right cell; Word tile is now 2×1) → execs the embedded
+- AINA LLM (row 6 left 2×1 cell, hit 47) → opens the built-in kernel-side
+  LLM app (screen 12, `gui/logic/llm_app.S`): prompt card, reply card,
+  on-screen QWERTY keyboard (letters return ASCII hits; DEL 200, CLEAR 201,
+  ASK 202, HOME 203), and ASK runs `llm_host_query` against the resident
+  EL0 LLM daemon, copying `SHM_REPLY`/`SHM_GEN` into the displayed reply
+  (state 0=idle, 1=thinking, 2=reply, 3=error). Exercised by
+  `tests/unit/test_llm_app.sh`
+- AppDemo (row 6 right cell) → execs the embedded
   windowed EL0 demo app (`APP.DEMO`, `kernel/win.S`); its window is
   composited over HOME. Taps inside the window go to the app
   (`SYS_TOUCH_READ`); a tap outside, keypad LONG, or the app exiting

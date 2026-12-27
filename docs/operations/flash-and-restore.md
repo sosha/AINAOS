@@ -20,7 +20,7 @@ test it, and safely restore stock Android.**
 
 | Partition | File | Size | Notes |
 |---|---|---|---|
-| **boot** | `build/boot.img` (built with `make PLATFORM=mt6795 bootimg`) | 16 MiB | **Only partition we write** |
+| **boot** | `build/boot-kshell.img` (built with `make PLATFORM=mt6795 kshellimg`) | 16 MiB | **Only partition we write** |
 
 **Never flash:** preloader/boot0/lk/tee1/tee2/secro/nvram/protect1/protect2/seccfg/recovery/system.
 
@@ -31,13 +31,13 @@ test it, and safely restore stock Android.**
 ### 1. Build the MT6795 payload
 
 ```bash
-make PLATFORM=mt6795 bootimg
+make PLATFORM=mt6795 kshellimg
 ```
 
 ### 2. Flash the payload
 
 ```bash
-fastboot flash boot build/boot.img
+fastboot flash boot build/boot-kshell.img
 ```
 
 ### 3. Reboot to test

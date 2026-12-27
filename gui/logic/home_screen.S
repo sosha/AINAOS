@@ -503,7 +503,27 @@ ht_tile_loop:
     cmp x20, x10
     b.hs ht_tile_next
     cmp x21, #15
+    b.eq ht_appdemo
+    cmp x21, #14
     b.ne ht_normal
+    // AINA LLM tile: open the built-in LLM app (screen 12). The app owns
+    // the prompt buffer and calls llm_host_query() against the resident daemon.
+    adrp x9, g_lumen_focus
+    add x9, x9, :lo12:g_lumen_focus
+    str w21, [x9]
+    adrp x9, g_lumen_focus_set
+    add x9, x9, :lo12:g_lumen_focus_set
+    mov w10, #1
+    str w10, [x9]
+    adrp x9, g_lumen_pressed_p1
+    add x9, x9, :lo12:g_lumen_pressed_p1
+    str wzr, [x9]
+    bl llm_app_reset
+    mov w0, #12
+    bl ui_set_screen
+    mov x0, #47
+    b ht_ret
+ht_appdemo:
     // AppDemo tile (#56): launch the windowed EL0 demo app by touch.
     adrp x9, g_lumen_focus
     add x9, x9, :lo12:g_lumen_focus
@@ -585,7 +605,7 @@ lumen_tiles:
     TILE 0, 4, 2, 2, -1, 0, lumen_lbl_xbox
     TILE 2, 4, 1, 1, -1, 0, lumen_lbl_bing
     TILE 2, 5, 1, 1, -1, 0, lumen_lbl_weather
-    TILE 0, 6, 2, 1, -1, 0, lumen_lbl_word
+    TILE 0, 6, 2, 1, -1, 0, lumen_lbl_llm
     TILE 2, 6, 1, 1, -1, 0, lumen_lbl_appdemo
 lumen_lbl_phone:   .asciz "Phone"
 lumen_lbl_camera:  .asciz "Camera"
@@ -601,7 +621,7 @@ lumen_lbl_skype:   .asciz "Skype"
 lumen_lbl_xbox:    .asciz "Xbox"
 lumen_lbl_bing:    .asciz "Bing"
 lumen_lbl_weather: .asciz "Weather"
-lumen_lbl_word:    .asciz "Word"
+lumen_lbl_llm:     .asciz "AINA LLM"
 lumen_lbl_appdemo: .asciz "AppDemo"
 lumen_cap_appdemo: .asciz "APP.DEMO"
 lumen_cal_num:     .asciz "22"

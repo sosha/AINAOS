@@ -1225,6 +1225,8 @@ fb_ui_render:
     b.eq ui_screen_clock
     cmp w10, #11
     b.eq ui_screen_settings
+    cmp w10, #12
+    b.eq ui_screen_llm
 
     // Screen 0: HOME (Metro Panorama + Accordion Drawers)
     LOAD_U32 w0, COL_INK
@@ -3656,6 +3658,12 @@ ui_screen_home_tramp:
     bl home_render_lumen
     b ui_blit_backbuf
 
+// Screen 12: AINA LLM app (gui/logic/llm_app.S). Same trampoline shape so the
+// renderer's saved x25 (front) / x26 (back) survive into ui_blit_backbuf.
+ui_screen_llm:
+    bl llm_app_render
+    b ui_blit_backbuf
+
 
 // ---- Public UI State & Touch/Hit-Test Controls (#56, #117) -------------
 .global ui_set_screen
@@ -3732,6 +3740,8 @@ ui_tap:
     b.eq tap_clock
     cmp w10, #11
     b.eq tap_settings
+    cmp w10, #12
+    b.eq tap_llm_app
     cbz w10, tap_home
 
     // On Lock or Harness screen, tapping unlocks / returns Home
@@ -4051,6 +4061,13 @@ tap_lumen:
     mov x0, x19
     mov x1, x20
     bl home_tap
+    b tap_done
+
+// Screen 12 (AINA LLM) tap trampoline: keyboard/buttons live in llm_app.S.
+tap_llm_app:
+    mov x0, x19
+    mov x1, x20
+    bl llm_app_tap
     b tap_done
 
 // Screen 7 (Notes) tap: y bands [200,360)...[680,840) select slot 0..3.

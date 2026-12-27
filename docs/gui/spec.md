@@ -188,9 +188,10 @@ by `tests/unit/test_lumen_home.sh`.
 ## 4. Screen Layout
 
 Screens are selected by `g_ui_screen` (`0=HOME`/Diagnostics, `1=LOCK`,
-`2=HARNESS`, `3=CONSOLE`, `4=DEMO` — the `#56` toolkit example,
-`docs/gui/toolkit.md` — `5=START` HOME, `#138` — `6=LUMEN` HOME boot default,
-Phase 3 — `7=NOTES`, `8=CALCULATOR`, `9=FILES` PDA apps, `#49`),
+`2=HARNESS`, `3=CONSOLE`, `4=DEMO` - the `#56` toolkit example,
+`docs/gui/toolkit.md` - `5=START` HOME, `#138` - `6=LUMEN` HOME boot default,
+Phase 3 - `7=NOTES`, `8=CALCULATOR`, `9=FILES` PDA apps, `#49` -
+`10=CLOCK`, `11=SETTINGS`, `12=AINA LLM` built-in chat app),
 driven from the shell (`screen home|start|diagnostics|lock|harness|console|demo|notes|calc|files`,
 `drawer core|capture|tools|system`) and by tile taps. All geometry is
 1440×2560-derived; touch mapping (`ui_hit_test`) uses the same tile
@@ -221,12 +222,13 @@ constants, so colour-only changes cannot break input.
    - Four quick-action chips (STATUS / CAM / WIFI / PHONE): dark cards
      with accent-coloured labels (lime / lilac / sky / orange), tapping
      dispatches the matching capability.
-   - Input today is UART/shell (`llm <prompt>`, `llm bench [n]`,
-     `llm load <path>`) plus injected tap/keypad/touch test commands. 📋 On-screen Slab keyboard
-     with key-flash press feedback is **not implemented** (the touch
-     driver `#45` has landed; the keyboard itself is future work);
-     token-level streaming to the GUI is likewise future
-     work — the daemon generation loop itself exists (`#68`).
+   - Input is UART/shell (`llm <prompt>`, `llm bench [n]`,
+     `llm load <path>`) plus the built-in **AINA LLM** app (screen 12,
+     opened from the Lumen HOME "AINA LLM" tile, hit 47): on-screen QWERTY
+     keyboard, prompt/reply cards, DEL/CLEAR/ASK/HOME controls (hits
+     200-203), and ASK invokes `llm_host_query` against the resident EL0
+     daemon and displays the SHM reply. Token-level streaming to the GUI
+     is still future work — the daemon generation loop exists (`#68`).
 4. **Drawer screens** ✅ (CAPTURE/TOOLS/SYSTEM, `#125` tranches 2–3) — dark
    capability cards as in §3.3, opened from the WP7 pivot header row
    (tranche 3) or the Camera/Photos/Shell/Settings tiles. Current card
@@ -254,8 +256,11 @@ constants, so colour-only changes cannot break input.
    reformatted per boot). Settings (screen 11, added 2026-12-15):
    BRIGHTNESS−/+ drive `pwm_set_level` (duty + EN + commit, stock
    `ddp_pwm` order); VOLUME−/+ adjust the persisted level (applied
-   once the audio driver lands — the screen says so). Brightness
+   once the audio driver lands - the screen says so). Brightness
    blanking on hardware is still under diagnosis (`PWMDUTY` log).
+   AINA LLM app (screen 12, added 2026-12-27): built-in chat UI with
+   on-screen QWERTY keyboard and reply card, launched from the Lumen HOME
+   "AINA LLM" tile; QEMU-verified end-to-end by `tests/unit/test_llm_app.sh`.
 7. **Pull-Down Control Center** 📋 — **not implemented**. Remains a
    Phase-B target (quick toggles, brightness/volume slabs, LLM daemon
    status slab) pending the panel/brightness driver path (touch input

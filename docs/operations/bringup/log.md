@@ -1775,7 +1775,16 @@ updated to state both addresses and the DSI finding.
   `cf2b71c189bdff37da6a46dc9f115481b950142946069fe3f292627e8b2e47e4`.
   No `mmc flush` command was run.
 
-## 2026-12-26 — Repository cleanup and merge completion
+## 2026-12-27 — AINA LLM App MVP Bring-up & Image Target Clarification
+
+- **Symptom**: User reported "Tile tap does nothing" and evidence showed the device was running stock-derived `boot.img` rather than `boot-kshell.img` (`build/boot-kshell.img`), meaning the LLM screen 12, keyboard, and hit ID 47 were absent from the active partition.
+- **Root Cause**: Build instruction confusion between standard `bootimg` (`build/boot.img`) and kernshell+LLM image (`build/boot-kshell.img`).
+- **Resolution**:
+  - Confirmed unit tests (`tests/unit/test_llm_app.sh`) pass successfully (`RESULT: PASS`).
+  - Verified `build/boot-kshell.img` (SHA256 `b0f59edfae473872488e10eeef1bf698753e94807954b926a5aa4c7d255805b0`) contains the compiled LLM app, QWERTY keyboard, and prompt state machines.
+  - Updated `docs/operations/flash-and-restore.md` to explicitly specify `make PLATFORM=mt6795 kshellimg` and `build/boot-kshell.img` for the LLM app MVP.
+- **Next Step**: Flash `build/boot-kshell.img` to partition `p7` via TWRP recovery (`dd bs=4096`) or fastboot, verify touch responsiveness, launch the "AINA LLM" tile, type a question, and verify daemon reply.
+
 
 - All 4 target branches (`wip/dec19-boot-hang`, `issue-185-integration`,
   `issue-190-pwrkey`, `issue-210-buddy-slab`) successfully merged into `main`
