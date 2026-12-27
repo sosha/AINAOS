@@ -175,13 +175,13 @@ ifeq ($(PLATFORM),mt6795)
     # Keep all found files including platform/mt6795/platform_init.S,
     # platform/mt6795/fb_lk_reuse.S, hal/mmc_hal.S, fs/ainafs/ainafs.S;
     # the QEMU board file is excluded (exactly one board table per build).
-    PAYLOAD_SRCS := $(filter-out platform/qemu/platform_init.S,$(PAYLOAD_SRCS))
+    PAYLOAD_SRCS := $(filter-out platform/qemu/platform_init.S platform/qemu/board.S,$(PAYLOAD_SRCS))
 else
     # kernel/gpt.S is kept for QEMU: hal/mmc_stub_qemu.S (UART_QEMU-only)
     # serves it a RAM GPT image so tests/unit/test_gpt.sh can exercise the
     # real parser, including corrupt-CRC rejection. overlay.S is excluded
     # too: it calls afs_* helpers that live in the filtered-out ainafs.S.
-    PAYLOAD_SRCS := $(filter-out platform/mt6795/platform_init.S platform/mt6795/fb_lk_reuse.S hal/mmc_hal.S fs/ainafs/ainafs.S fs/ainafs/overlay.S,$(PAYLOAD_SRCS))
+    PAYLOAD_SRCS := $(filter-out platform/mt6795/platform_init.S platform/mt6795/board.S platform/mt6795/fb_lk_reuse.S hal/mmc_hal.S fs/ainafs/ainafs.S fs/ainafs/overlay.S,$(PAYLOAD_SRCS))
 endif
 
 # The AFS write-path self-test is linked only into its dedicated test image.
@@ -250,7 +250,7 @@ build: build-stamp $(TARGET)
 # the embedded loop-forever init (initd.aina) as task 1 instead of the EL1
 # kernel shell. The kernel shell remains available via `make kernshell`
 # (and the polled variant via `make shellpoll`).
-$(TARGET): $(PAYLOAD_SRCS) $(LDS) $(SYMTAB) $(INITD_AINA) $(APPDEMO_AINA)
+$(TARGET): $(BUILD_STAMP) $(PAYLOAD_SRCS) $(LDS) $(SYMTAB) $(INITD_AINA) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SYMTAB)
 	$(OBJCOPY) -O binary $@ $(FLAT)
@@ -259,7 +259,7 @@ $(TARGET): $(PAYLOAD_SRCS) $(LDS) $(SYMTAB) $(INITD_AINA) $(APPDEMO_AINA)
 # Two-pass link for the fault symbol table: link once without it, read the
 # text addresses with nm, then link the same sources plus the table. The table
 # lives in .rodata after .text, so text addresses do not move between passes.
-$(NOSYM): $(PAYLOAD_SRCS) $(LDS) $(INITD_AINA) $(APPDEMO_AINA)
+$(NOSYM): $(BUILD_STAMP) $(PAYLOAD_SRCS) $(LDS) $(INITD_AINA) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
