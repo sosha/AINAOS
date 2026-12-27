@@ -2,9 +2,9 @@
 
 **Status:** Active specification (tracked in GitHub issue `#117`; UI toolkit in
 `#56`). **Visual identity: Windows Phone 7 Metro** per owner direction in
-`#125` (tranches 1–2 landed) — this supersedes the original "Slab-Metro"
-fusion (Windows Phone Metro × Lumen OS 2 Slab UI) for all rendered surfaces.
-The Slab-Metro name survives only in historical code identifiers/comments;
+`#125` (tranches 1–2 landed) — this supersedes the original "āinaUI"
+fusion (Windows Phone Metro × āinaUI Slab UI) for all rendered surfaces.
+The āinaUI name survives only in historical code identifiers/comments;
 the Harness/capability contract (§5) is unchanged. On-device verification of
 every surface at `1440×2560` remains tracked under `#137`.
 
@@ -158,7 +158,7 @@ Diagnostics).
   shows only the live assistant action or "Ask me anything".
 - Entry/exit: `screen start` / `screen diagnostics` shell aliases,
   status-strip long-press (`ui_status_long_press`), keypad NEXT/PREV/
-  SELECT/LONG on screen 5. (Boot default superseded by Lumen HOME, §3.5.)
+  SELECT/LONG on screen 5. (Boot default superseded by āinaUI HOME, §3.5.)
 
 ---
 
@@ -191,7 +191,7 @@ Screens are selected by `g_ui_screen` (`0=HOME`/Diagnostics, `1=LOCK`,
 `2=HARNESS`, `3=CONSOLE`, `4=DEMO` - the `#56` toolkit example,
 `docs/gui/toolkit.md` - `5=START` HOME, `#138` - `6=LUMEN` HOME boot default,
 Phase 3 - `7=NOTES`, `8=CALCULATOR`, `9=FILES` PDA apps, `#49` -
-`10=CLOCK`, `11=SETTINGS`, `12=AINA LLM` built-in chat app),
+`10=CLOCK`, `11=SETTINGS`, `12=Stoundi` built-in chat app),
 driven from the shell (`screen home|start|diagnostics|lock|harness|console|demo|notes|calc|files`,
 `drawer core|capture|tools|system`) and by tile taps. All geometry is
 1440×2560-derived; touch mapping (`ui_hit_test`) uses the same tile
@@ -223,8 +223,8 @@ constants, so colour-only changes cannot break input.
      with accent-coloured labels (lime / lilac / sky / orange), tapping
      dispatches the matching capability.
    - Input is UART/shell (`llm <prompt>`, `llm bench [n]`,
-     `llm load <path>`) plus the built-in **AINA LLM** app (screen 12,
-     opened from the Lumen HOME "AINA LLM" tile, hit 47): on-screen QWERTY
+     `llm load <path>`) plus the built-in **Stoundi** app (screen 12,
+     opened from the āinaUI HOME "Stoundi" tile, hit 47): on-screen QWERTY
      keyboard, prompt/reply cards, DEL/CLEAR/ASK/HOME controls (hits
      200-203), and ASK invokes `llm_host_query` against the resident EL0
      daemon and displays the SHM reply. Token-level streaming to the GUI
@@ -258,9 +258,9 @@ constants, so colour-only changes cannot break input.
    `ddp_pwm` order); VOLUME−/+ adjust the persisted level (applied
    once the audio driver lands - the screen says so). Brightness
    blanking on hardware is still under diagnosis (`PWMDUTY` log).
-   AINA LLM app (screen 12, added 2026-12-27): built-in chat UI with
-   on-screen QWERTY keyboard and reply card, launched from the Lumen HOME
-   "AINA LLM" tile; QEMU-verified end-to-end by `tests/unit/test_llm_app.sh`.
+   Stoundi app (screen 12, added 2026-12-27): built-in chat UI with
+   on-screen QWERTY keyboard and reply card, launched from the āinaUI HOME
+   "Stoundi" tile; QEMU-verified end-to-end by `tests/unit/test_llm_app.sh`.
 7. **Pull-Down Control Center** 📋 — **not implemented**. Remains a
    Phase-B target (quick toggles, brightness/volume slabs, LLM daemon
    status slab) pending the panel/brightness driver path (touch input
