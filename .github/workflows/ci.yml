@@ -79,6 +79,18 @@ jobs:
       - name: Size (MT6795)
         run: make PLATFORM=mt6795 size
 
+      # Beta modular-refactor architectural ratchets (report-only until Phase 8).
+      - name: "Arch ratchet: BSS alignment self-test & QEMU ELF"
+        run: |
+          python3 tools/check_bss_align.py --self-test
+          python3 tools/check_bss_align.py build/ainaos.qemu.elf --warn-only
+          python3 tools/check_bss_align.py build/ainaos.mt6795.elf --warn-only
+
+      - name: "Arch ratchet: cross-layer deps & platform leaks"
+        run: |
+          python3 tools/check_deps.py --warn-only
+          python3 tools/check_no_platform_leaks.py --warn-only
+
       - name: "Gate self-test: size must fail"
         run: |
           # A 9 MB file exceeds the 8 MB full-payload budget.

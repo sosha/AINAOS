@@ -9,6 +9,7 @@ LD            := $(CROSS_COMPILE)ld
 OBJCOPY       := $(CROSS_COMPILE)objcopy
 PYTHON        ?= python3
 PLATFORM      ?= qemu
+DIAG          ?= 0
 UART_QEMU := 1
 UART_MT6795 := 0
 
@@ -162,6 +163,8 @@ AFS_ELF       := $(BUILD)/ainaos.afsself.elf
 AFS_NOSYM     := $(BUILD)/ainaos.afsself.nosym.elf
 AFS_SYMTAB    := $(BUILD)/symtab.afsself.S
 GEN_SYMTAB   := tools/gen_symtab.py
+GEN_STAMP    := tools/gen_build_stamp.py
+BUILD_STAMP  := $(BUILD)/build_stamp.inc
 MKAINABIN    := tools/mkainabin.py
 LDS     := boot/linker.ld
 
@@ -226,7 +229,11 @@ ifeq ($(START_MARKERS),1)
     AARCH64_FLAGS += -DSTART_MARKERS
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf faultexpdbelf el0expdbelf coreelf buddyelf soakelf scheddemo syncelf preemptelf threadelf smpsched smpschedelf shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf ledelf
+.PHONY: all build build-stamp qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf faultexpdbelf el0expdbelf coreelf buddyelf soakelf scheddemo syncelf preemptelf threadelf smpsched smpschedelf shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf ledelf
+
+build-stamp:
+	@mkdir -p $(BUILD)
+	$(PYTHON) $(GEN_STAMP) --platform $(PLATFORM) --diag $(DIAG) --out $(BUILD_STAMP)
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -236,7 +243,7 @@ all: check
 		echo "Skeleton is valid. Next: issue #11 (boot/start.S)."; \
 	fi
 
-build: $(TARGET)
+build: build-stamp $(TARGET)
 
 # Default boot (#53): PID 1 init + EL0 shell service. The default TARGET
 # is built with -DINIT_SELFTEST -DINIT_LOOP_DEFAULT so boot/start.S boots
