@@ -1,9 +1,9 @@
 # AINAOS HOME screen — Lumen specification (#138)
 
 **Status: implemented (QEMU-verified).**
-**Boot default: Lumen HOME (screen 6). START (screen 5) reachable via `screen start`; Diagnostics is screen 0.**
+**Boot default: āinaUI HOME (screen 6). START (screen 5) reachable via `screen start`; Diagnostics is screen 0.**
 
-This document specifies the user-facing HOME screen (Lumen HOME, screen 6).
+This document specifies the user-facing HOME screen (āinaUI HOME, screen 6).
 Diagnostics (screen 0) remains the engineering surface and stays byte-identical in
 look and behaviour.
 

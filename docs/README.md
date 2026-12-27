@@ -28,9 +28,9 @@
 - **ainafs.md**, **el0.md**, **expdb.md**, **faults.md**, **flat-bin.md**, **init.md**, **panic.md**, **scheduler.md**, **security.md**, **shell.md**, **smp.md**, **threads.md**, **ainafs-recovery.md**
 
 ### [docs/gui/] - GUI documentation
-- **spec.md**: GUI specification (WP7 Metro, Lumen HOME screen 6)
+- **spec.md**: GUI specification (āinaUI, āinaUI HOME screen 6)
 - **toolkit.md**: GUI primitives and windowed EL0
-- **screens.md**: Screen definitions (Lumen HOME, START, Diagnostics)
+- **screens.md**: Screen definitions (āinaUI HOME, START, Diagnostics)
 
 ### [docs/hardware/] - Hardware documentation
 - **truth/**: Device truth documentation (MEMORY_MAP.md, device-recon-20261218.md, etc.)

@@ -1,10 +1,10 @@
-// gui/logic/fb_ui_logic.S Diagnostic console capture & Slab-Metro tile dashboard (#38 / docs/gui-spec.md).
+// gui/logic/fb_ui_logic.S Diagnostic console capture & āinaUI tile dashboard (#38 / docs/gui-spec.md).
 // Phase 2: logic only. All framebuffer access goes through the gui_fb_*
 // bridge wrappers (gui/bridge/fb_hw_bridge.S); geometry comes from
 // gui_fb_init (fb_info), never from geometry immediates.
 //
 // Captures every character passed to uart_putc into a 28x52 ring buffer (works
-// without a serial cable) and renders the Slab-Metro diagnostic screen through the gui_fb_* bridge
+// without a serial cable) and renders the āinaUI diagnostic screen through the gui_fb_* bridge
 // using RGBA8888 little-endian (0xAABBGGRR) tokens.
 
 .equ CON_COLS,       52
@@ -233,7 +233,7 @@ con_csi_check_sep:
     cmp w0, #'m'
     b.ne con_esc_done
 
-    // Map ANSI SGR code -> Slab-Metro RGBA8888 token (#42)
+    // Map ANSI SGR code -> āinaUI RGBA8888 token (#42)
     adrp x11, g_con_esc_val
     add x11, x11, :lo12:g_con_esc_val
     ldr w12, [x11]
@@ -1151,7 +1151,7 @@ icon_done:
     ldp x29, x30, [sp], #16
     ret
 
-// fb_ui_render() — Render Slab-Metro diagnostic dashboard (double-buffered) and flush.
+// fb_ui_render() — Render āinaUI diagnostic dashboard (double-buffered) and flush.
 .global fb_ui_render
 .type fb_ui_render, @function
 fb_ui_render:
@@ -1186,7 +1186,7 @@ fb_ui_render:
     mov x0, x26
     bl gui_fb_set_base
 
-    // Boot default: Lumen HOME (screen 6) on the first render only (Phase 3).
+    // Boot default: āinaUI HOME (screen 6) on the first render only (Phase 3).
 #ifndef LUMEN_BOOT_OFF
     adrp x10, g_lumen_boot_set
     add x10, x10, :lo12:g_lumen_boot_set
@@ -3652,13 +3652,13 @@ hs_aina_done:
 hs_blit:
     b ui_blit_backbuf
 
-// Screen 6: Lumen HOME (gui/logic/home_screen.S, Phase 3). Trampoline so the
+// Screen 6: āinaUI HOME (gui/logic/home_screen.S, Phase 3). Trampoline so the
 // renderer's saved x25 (front) / x26 (back) survive into ui_blit_backbuf.
 ui_screen_home_tramp:
     bl home_render_lumen
     b ui_blit_backbuf
 
-// Screen 12: AINA LLM app (gui/logic/llm_app.S). Same trampoline shape so the
+// Screen 12: Stoundi app (gui/logic/llm_app.S). Same trampoline shape so the
 // renderer's saved x25 (front) / x26 (back) survive into ui_blit_backbuf.
 ui_screen_llm:
     bl llm_app_render
@@ -4063,7 +4063,7 @@ tap_lumen:
     bl home_tap
     b tap_done
 
-// Screen 12 (AINA LLM) tap trampoline: keyboard/buttons live in llm_app.S.
+// Screen 12 (Stoundi) tap trampoline: keyboard/buttons live in llm_app.S.
 tap_llm_app:
     mov x0, x19
     mov x1, x20
