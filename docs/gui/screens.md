@@ -1,4 +1,4 @@
-# AINAOS HOME screen — Lumen specification (#138)
+# AINAOS HOME screen — āinaUI specification (#138)
 
 **Status: implemented (QEMU-verified).**
 **Boot default: āinaUI HOME (screen 6). START (screen 5) reachable via `screen start`; Diagnostics is screen 0.**
@@ -24,7 +24,7 @@ The clean-blue HOME screen is the user-facing start experience:
 
 - **Calm and legible** - light canvas, one blue accent family, large tap
   targets, no debug telemetry.
-- **Metro, not a dashboard** - the same WP7 flat-tile grammar (sharp
+- **āinaUI, not a dashboard** - the same āinaUI flat-tile grammar (sharp
   corners, flat fills, no gradients/shadows), re-coloured and re-populated
   for apps.
 - **Honest about bring-up** - tiles that have no driver yet are still
