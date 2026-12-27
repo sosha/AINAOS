@@ -17,8 +17,8 @@ swap file management, and the relationship between the kernel map and `/proc/iom
 | **User private big window** | `0x4010000000 – 0x401FFFFFFF` | CONFIRMED | `kernel/mm/mmu.S:47` `.equ USER_BIG_VA` |
 | **User shared SHM window** | `0x4020000000 – 0x402FFFFFFF` | CONFIRMED | `kernel/mm/mmu.S:48` `.equ USER_SHM_VA` |
 | **User mmap region (demand paged)** | `0x4040000000 – 0x7FFFFFFFFF` | CONFIRMED (demand paged) | `docs/hardware/truth/PARTITION_MAP.md`: "User mmap region (demand paged)" |
-| **System RAM region 1** | `0x40000000 – 0xEBFFFFFF` (2.6875 GiB physical) | CONFIRMED | `device-recon-20261218.md` §4, iomem.txt |
-| **System RAM region 2** | `0xF0200000 – 0xF1FBFFFFF` (2.6875 GiB physical) | CONFIRMED | `iomem.txt` |
+| **System RAM region 1** | `0x40000000 – 0xEBFFFFFF` (2.6875 GiB / `0xAC000000` B) | CONFIRMED | `device-recon-20261218.md` §4, iomem.txt |
+| **System RAM region 2** | `0xF0200000 – 0xF1FBFFFF` (29.75 MiB / `0x01DC0000` B) | CONFIRMED | `iomem.txt` |
 | **Kernel code** | `0x40080000 – 0x40D68FFF` | CONFIRMED | `boot-entry.md` line 14, `cmdline.md` |
 | **Kernel data** | `0x40DD0000 – 0x41150857` | CONFIRMED | `device-recon-20261218.md` §4 |
 | **By-name device path** | `/dev/block/platform/mtk-msdc.0/by-name/` (18 symlinks → mmcblk0pN) | CONFIRMED | `PARTITION_MAP.md` table, `by-name.md` |

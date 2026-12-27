@@ -168,7 +168,7 @@ BUILD_STAMP  := $(BUILD)/build_stamp.inc
 MKAINABIN    := tools/mkainabin.py
 LDS     := boot/linker.ld
 
-RUNTIME_DIRS := boot kernel drivers fs user platform gui hal
+RUNTIME_DIRS := boot kernel drivers fs user platform gui hal lib
 PAYLOAD_SRCS := $(shell find $(RUNTIME_DIRS) -type f \( -name '*.S' -o -name '*.s' \) 2>/dev/null)
 
 ifeq ($(PLATFORM),mt6795)
@@ -196,7 +196,7 @@ MMC_SRCS      := $(filter-out hal/mmc_hal.S,$(PAYLOAD_SRCS)) hal/mmc_hal.S
 # (RAM image), not real driver.
 AFS_SRCS      := $(PAYLOAD_SRCS) fs/ainafs/ainafs.S fs/ainafs/overlay.S fs/ainafs/ainafs_selftest.S
 
-AARCH64_FLAGS := -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none
+AARCH64_FLAGS := -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -I.
 ifeq ($(UART_QEMU),1)
     AARCH64_FLAGS += -DUART_QEMU
 endif

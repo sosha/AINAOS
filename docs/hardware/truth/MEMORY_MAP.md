@@ -52,10 +52,10 @@ console=tty0 console=ttyMT0,921600n1 root=/dev/ram vmalloc=496M slub_max_order=0
 
 | Name | Start | End | Size | Type | Confidence |
 |------|-------|-----|------|------|------------|
-| System RAM (primary) | 0x40000000 | 0xebffffff | ~1.82 GB | System RAM | CONFIRMED |
+| System RAM (primary) | 0x40000000 | 0xebffffff | 2.6875 GiB (`0xAC000000` B) | System RAM | CONFIRMED |
 | Kernel code | 0x40080000 | 0x40d68fff | — | System RAM (sub‑range) | CONFIRMED |
 | Kernel data | 0x40dd0000 | 0x41150857 | — | System RAM (sub‑range) | CONFIRMED |
-| System RAM (secondary) | 0xf0200000 | 0xf1fbffff | — | System RAM | CONFIRMED |
+| System RAM (secondary) | 0xf0200000 | 0xf1fbffff | 29.75 MiB (`0x01DC0000` B) | System RAM | CONFIRMED |
 | I2C0 | 0x11007000 | 0x11007fff | 4 KiB | MMIO (I2C) | CONFIRMED |
 | I2C1 | 0x11008000 | 0x11008fff | 4 KiB | MMIO (I2C) | CONFIRMED |
 | I2C2 | 0x11009000 | 0x11009fff | 4 KiB | MMIO (I2C) | CONFIRMED |
@@ -69,7 +69,7 @@ console=tty0 console=ttyMT0,921600n1 root=/dev/ram vmalloc=496M slub_max_order=0
 **Answer:** Two System RAM regions: `40000000‑ebffffff` and `f0200000‑f1fbffff`. Sub‑ranges for kernel code (`40080000‑40d68fff`) and kernel data (`40dd0000‑41150857`) are nested inside the first System RAM region.
 
 **Q3:** Can we establish the complete DDR start and end addresses from the available evidence?
-**Answer:** No — HYPOTHESIS/UNKNOWN. `/proc/iomem` reports two System RAM regions but does not explicitly label them "DDR" nor give start/end boundaries of the full DDR bank. The `40000000‑ebffffff` region (~1.82 GB) likely corresponds to usable DDR accessible by the kernel, but `f0200000‑f1fbffff` (~248 MiB) could be additional RAM or another mapping. Without `mem=`, `reserved_mem=`, or `/proc/meminfo` showing full physical extent, the complete DDR boundaries remain unknown.
+**Answer:** No — HYPOTHESIS/UNKNOWN. `/proc/iomem` reports two System RAM regions but does not explicitly label them "DDR" nor give start/end boundaries of the full DDR bank. The `40000000‑ebffffff` region (2.6875 GiB / `0xAC000000` bytes) and `f0200000‑f1fbffff` (29.75 MiB / `0x01DC0000` bytes) total ~2.72 GiB of confirmed usable System RAM out of the device's 3 GB nominal DDR. Without `mem=`, `reserved_mem=`, or `/proc/meminfo` showing full physical extent, the complete DDR boundaries remain unknown.
 
 **Q4:** Are any reserved‑memory regions identifiable?
 **Answer:** None explicitly. No `cma=` or `reserved_mem=` cmdline parameters; no named `reserved` regions appear in `/proc/iomem` output.
