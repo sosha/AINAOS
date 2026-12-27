@@ -423,14 +423,14 @@ Next:
 - Next: Tier-1 device session (#137) when the phone is available;
   capture checklist in `docs/bringup/README.md`.
 
-## 2026-12-13 — Tier-1 device session: Lumen hang, keypad, REGDUMP
+## 2026-12-13 — Tier-1 device session: āinaUI hang, keypad, REGDUMP
 
 - Device: BLU Pure XL ([redacted-serial]), TWRP dd flash with readback
   sha256 verification on every write.
 - Images: kernshell boot `c08890a9...` (51,200 B) on p7; logo
   `abe1bfc6...` (lowercase "charging") on p11.
 - Root causes fixed:
-  - Lumen boot hang: `fb_blend_fill` loaded 32-bit `g_fb_stride` as 64-bit,
+  - āinaUI boot hang: `fb_blend_fill` loaded 32-bit `g_fb_stride` as 64-bit,
     merging `g_fb_ovl_en` (=1 on HW) into the stride high half (~4 GiB
     stride, abort on tab-bar row 1). QEMU masked it (ovl_en=0); regression
     test pokes ovl_en=1 before rendering.
@@ -440,7 +440,7 @@ Next:
     3cc459f on branch issue-185-integration).
   - AA glyph garbling: `fb_draw_char_aa` paint loop clobbered the glyph
     row-byte register w11 with its sx counter x11. Reload per column.
-  - Lumen colors byte-swapped (RGB hex into AABBGGRR words); corrected.
+  - āinaUI colors byte-swapped (RGB hex into AABBGGRR words); corrected.
     Bottom nav bar removed (hardware buttons below panel); tiles full height.
   - Kernshell keypad dead: shell idle loop only polled keys when UART RX
     IRQ was disabled, but MT6795 boot enables it (INTID 123) so the wfi
@@ -1510,7 +1510,7 @@ session: live backup.sh run + fastboot boot round-trip (#137).
   `ui_clock_tzbuf` stub in `gui/logic/fb_ui_logic.S`, export
   `tp_log_hex` in `hal/i2c_hal.S`. Image `8955db474aa6002b...` (57,344 B,
   `.bss` 7.07 MB with `g_win_surface` still in `.bss`). Flashed p7 via
-  TWRP `dd bs=4096`, `sync`, 14-block readback matched; **booted to Lumen
+  TWRP `dd bs=4096`, `sync`, 14-block readback matched; **booted to āinaUI
   HOME GUI** (user-confirmed). This also disproves the 7 MB `.bss` zero
   loop as the cause: `3e0916e` has that `.bss` size and boots.
   (`f2b6f27` + the same export/stub edits also links: 55,296 B, sha256

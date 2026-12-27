@@ -30,6 +30,8 @@
 // All .bss objects are 8-byte aligned and explicitly padded to preserve
 // SCTLR_EL1.A alignment safety (#231).
 
+.include "include/board_desc.inc"
+
 .equ MM_BASE,          0x5A000000
 .equ MM_SIZE,          0x06000000        // 96 MiB
 .equ MM_PAGE_SHIFT,    12
@@ -75,6 +77,15 @@ mm_clock_head:
 .global mm_clock_count
 mm_clock_count:
     .zero 8                            // frames currently in clock ring
+.global g_mm_base
+g_mm_base:
+    .zero 8                            // active buddy arena base PA (from g_board_desc)
+.global g_mm_size
+g_mm_size:
+    .zero 8                            // active buddy arena size (clamped <= MM_SIZE)
+.global g_mm_page_count
+g_mm_page_count:
+    .zero 8                            // g_mm_size >> 12
     .balign 8
 .global mm_page_frames
 mm_page_frames:
@@ -243,10 +254,31 @@ mm_head_clear:
     b mm_head_clear
 mm_head_clear_done:
 
+    // Resolve buddy arena bounds from g_board_desc (fallback to MM_BASE/MM_SIZE).
+    adrp x9, g_board_desc
+    add x9, x9, :lo12:g_board_desc
+    ldr x10, [x9, #BD_OFF_BUDDY_BASE_U64]
+    ldr x11, [x9, #BD_OFF_BUDDY_SIZE_U64]
+    movz x12, #0x5A00, lsl #16         // MM_BASE default
+    cbz x10, 1f
+    mov x12, x10
+1:
+    movz x13, #0x0600, lsl #16         // MM_SIZE cap (metadata static bound)
+    cbz x11, 2f
+    cmp x11, x13
+    csel x13, x11, x13, ls
+2:
+    lsr x14, x13, #12                  // page count
+    adrp x9, g_mm_base
+    add x9, x9, :lo12:g_mm_base
+    str x12, [x9]
+    str x13, [x9, #8]
+    str x14, [x9, #16]
+
     adrp x9, mm_order_map
     add x9, x9, :lo12:mm_order_map
     mov x10, #0
-    mov x11, #MM_PAGE_COUNT
+    mov x11, x14
 mm_map_clear:
     cmp x10, x11
     b.hs mm_map_clear_done
@@ -263,9 +295,11 @@ mm_map_clear_done:
 
     adrp x9, mm_page_frames
     add x9, x9, :lo12:mm_page_frames
-    movz x10, #0x5A00, lsl #16         // pa = MM_BASE
+    adrp x15, g_mm_base
+    add x15, x15, :lo12:g_mm_base
+    ldr x10, [x15]                     // pa = g_mm_base
+    ldr x12, [x15, #16]                // g_mm_page_count
     mov x11, #0
-    mov x12, #MM_PAGE_COUNT
     mov w13, #PF_CLOCK_NONE
 pf_init_loop:
     cmp x11, x12
@@ -282,32 +316,67 @@ pf_init_loop:
     b pf_init_loop
 pf_init_done:
 
-    // Seed three 32 MiB blocks spanning the 96 MiB arena at order 13.
+    // Seed 32 MiB (order 13) blocks spanning g_mm_size starting at g_mm_base.
+    adrp x9, g_mm_base
+    add x9, x9, :lo12:g_mm_base
+    ldr x10, [x9]                      // g_mm_base
+    ldr x16, [x9, #8]                  // g_mm_size
+    lsr x17, x16, #25                  // number of 32 MiB blocks
+    cbz x17, mm_seed_done
     adrp x9, mm_order_map
     add x9, x9, :lo12:mm_order_map
-    movz x10, #0x5A00, lsl #16         // MM_BASE
     mov w11, #14                       // order 13 + 1 (free encoding)
-    strb w11, [x9]                     // map[page 0] = order 13
-    mov x12, #0x2000                   // 32 MiB / 4 KiB pages
-    strb w11, [x9, x12]               // map[page 8192] = order 13
-    add x12, x12, x12
-    strb w11, [x9, x12]               // map[page 16384] = order 13
-    adrp x9, mm_free_heads
-    add x9, x9, :lo12:mm_free_heads
-    str x10, [x9, #13 * 8]             // head[13] = first block
-    str xzr, [x10, #8]                 // first block prev = 0
-    movz x15, #0x0200, lsl #16       // 32 MiB block stride
-    add x13, x10, x15                 // second block
-    str x13, [x10]                     // first block next = second
-    add x14, x13, x15                 // third block
-    str x14, [x13]                     // second block next = third
-    str x10, [x13, #8]                 // second block prev = first
-    str xzr, [x14]                     // third block next = 0
-    str x13, [x14, #8]                 // third block prev = second
+    movz x15, #0x0200, lsl #16         // 32 MiB block stride
+    mov x12, #0                        // block index
+    mov x13, #0                        // prev block ptr
+mm_seed_loop:
+    cmp x12, x17
+    b.hs mm_seed_done
+    lsl x14, x12, #13                  // page idx = block_idx * 8192
+    strb w11, [x9, x14]
+    madd x14, x12, x15, x10            // block PA = base + block_idx * 32 MiB
+    str x13, [x14, #8]                 // block->prev = prev
+    str xzr, [x14]                     // block->next = 0
+    cbz x13, 3f
+    str x14, [x13]                     // prev->next = block
+    b 4f
+3:
+    adrp x16, mm_free_heads
+    add x16, x16, :lo12:mm_free_heads
+    str x14, [x16, #13 * 8]            // head[13] = first block
+4:
+    mov x13, x14
+    add x12, x12, #1
+    b mm_seed_loop
+mm_seed_done:
 
     ldp x29, x30, [sp], #16
     ret
 .size mm_init, . - mm_init
+
+// mm_model_arena(x0 = out_base_u64, x1 = out_size_u64) -> w0 = 0 or -19 (ENODEV)
+// Exposes the board-defined GGUF model arena from g_board_desc (e.g. 1 GiB on MT6795).
+.global mm_model_arena
+.type mm_model_arena, @function
+mm_model_arena:
+    adrp x9, g_board_desc
+    add x9, x9, :lo12:g_board_desc
+    ldr x10, [x9, #BD_OFF_MODEL_ARENA_BASE_U64]
+    ldr x11, [x9, #BD_OFF_MODEL_ARENA_SIZE_U64]
+    cbz x10, 1f
+    cbz x11, 1f
+    cbz x0, 2f
+    str x10, [x0]
+2:
+    cbz x1, 3f
+    str x11, [x1]
+3:
+    mov w0, #0
+    ret
+1:
+    mov w0, #-19
+    ret
+.size mm_model_arena, . - mm_model_arena
 
 // ---- buddy_alloc(x0 = size_bytes) -> x0 = physical address or 0 ----
 .global buddy_alloc
@@ -335,8 +404,13 @@ ba_req_done:
     add x9, x9, :lo12:mm_free_heads
     adrp x13, mm_order_map
     add x13, x13, :lo12:mm_order_map
-    movz x12, #0xA000
-    movk x12, #0x5, lsl #16            // MM_BASE >> 12 (0x5A000)
+    adrp x12, g_mm_base
+    add x12, x12, :lo12:g_mm_base
+    ldr x12, [x12]
+    cbnz x12, 1f
+    movz x12, #0x5A00, lsl #16         // fallback MM_BASE
+1:
+    lsr x12, x12, #12                  // g_mm_base >> 12
     mov x20, x19
 ba_find:
     cmp x20, #MM_MAX_ORDER
@@ -437,11 +511,17 @@ buddy_free:
     stp x25, x26, [sp, #-16]!
     cbz x0, bf_fail
     mov x19, x0
-    movz x22, #0x5A00, lsl #16         // MM_BASE
+    adrp x22, g_mm_base
+    add x22, x22, :lo12:g_mm_base
+    ldr x10, [x22, #16]                // g_mm_page_count
+    ldr x22, [x22]                     // g_mm_base
+    cbnz x22, 1f
+    movz x22, #0x5A00, lsl #16         // fallback MM_BASE
+    mov x10, #MM_PAGE_COUNT
+1:
     cmp x19, x22
     b.lo bf_fail
-    lsr x12, x22, #12                  // MM_BASE >> 12
-    mov x10, #0x6000                   // MM_SIZE >> 12 pages
+    lsr x12, x22, #12                  // g_mm_base >> 12
     lsr x9, x19, #12
     sub x11, x9, x12
     cmp x11, x10
@@ -633,7 +713,12 @@ bgs_map_next:
     add x11, x11, #1
     b bgs_map_loop
 bgs_map_done:
-    movz x26, #0x0600, lsl #16         // MM_SIZE = 96 MiB
+    adrp x26, g_mm_size
+    add x26, x26, :lo12:g_mm_size
+    ldr x26, [x26]
+    cbnz x26, 1f
+    movz x26, #0x0600, lsl #16         // fallback MM_SIZE = 96 MiB
+1:
     sub x9, x26, x22
     str x26, [x19, #0]
     str x22, [x19, #8]

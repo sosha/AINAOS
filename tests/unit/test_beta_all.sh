@@ -19,6 +19,7 @@ TESTS=(
     test_phase13
     test_phase14
     test_phase15
+    test_phase17
 )
 
 pass=0

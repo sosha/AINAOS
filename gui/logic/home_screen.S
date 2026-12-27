@@ -1,6 +1,6 @@
 // gui/logic/home_screen.S — āinaUI HOME screen (screen 6, Phase 3 Part B).
 //
-// Black canvas, Metro tiles (rounded gradient, AA labels/icons) under the
+// Black canvas, āinaUI tiles (rounded gradient, AA labels/icons) under the
 // tab_bar.S chrome. Boot default is this screen (set on first fb_ui_render,
 // see fb_ui_logic.S). Diagnostics (screen 0) is a separate renderer in
 // fb_ui_logic.S and is not touched by this file.

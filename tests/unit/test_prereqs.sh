@@ -1,5 +1,5 @@
 #!/bin/bash
-# Unit test: Kernel prerequisites for Background LLM + Slab-Metro GUI (#112, #118).
+# Unit test: Kernel prerequisites for Background LLM + āinaUI GUI (#112, #118).
 #
 # Runs `make prereqelf` under QEMU virt (-m 512M) verifying in one run:
 #   - 12-task spawn+exit reaping (> MAX_TASKS=8, #112)

@@ -4624,7 +4624,7 @@ msg_help:
            "  screen <mode>     home | start | diagnostics | lock | harness | console | demo\r\n" \
            "  harness           jump to Diagnostics dashboard (screen 0)\r\n" \
            "  drawer <tab>      core | capture | tools | system\r\n" \
-           "  focus <0..11>     move WP7 tile focus ring\r\n" \
+           "  focus <0..11>     move āinaUI tile focus ring\r\n" \
            "  kpd [m [ms]]      MT6795 keypad status or debounced test\r\n" \
            "  touch [poll|inject ...|x y [hi]]  Synaptics I2C2 probe/poll/decode\r\n" \
            "  i2c scan [bus]    scan MT6795 I2C bus 0..4 for ACKing slaves\r\n" \

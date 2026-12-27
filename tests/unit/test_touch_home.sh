@@ -131,7 +131,7 @@ expect() {
 expect "screen: start"                                  "screen start selects HOME screen 5 (#138)"
 expect "0xFFFDFAF7FFFDFAF7"                             "HOME canvas is cool white #F7FAFD"
 expect "0xFFEFE4D9FFEFE4D9"                             "HOME status hairline #D9E4EF present"
-expect "0xFFD47800FFD47800"                             "HOME AINA/Phone tiles are Metro blue #0078D4"
+expect "0xFFD47800FFD47800"                             "HOME AINA/Phone tiles are āinaUI blue #0078D4"
 expect "0xFFFFFFFFFFFFFFFF"                             "HOME Camera card is white"
 expect "tap: hit=11"                                    "HOME AINA tile hit id 11"
 expect "tap: hit=12"                                    "HOME All apps tile hit id 12"
