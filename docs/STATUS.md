@@ -9,7 +9,7 @@
 | Kernel | Init, shell, panic, faults, scheduler, SMP, threads | Implemented (QEMU-verified) | `docs/architecture/{init,shell,panic,faults,scheduler,smp,threads}.md` |
 | Memory | Page tables, flat binary VA layout, memory map | Documented | `docs/architecture/flat-bin.md`, `docs/hardware/truth/MEMORY_MAP.md` |
 | FS | AINA-FS read/write, recovery, overlay | Implemented | `docs/architecture/{ainafs,ainafs-recovery}.md` |
-| GUI | WP7 Metro, Lumen HOME screen 6 (default), START screen 5 | Active spec | `docs/gui/spec.md`, `docs/gui/screens.md`, `docs/gui/toolkit.md` |
+| GUI | āinaUI, āinaUI HOME screen 6 (default), START screen 5 | Active spec | `docs/gui/spec.md`, `docs/gui/screens.md`, `docs/gui/toolkit.md` |
 | LLM | Benchmark numbers, assembly reuse, harness research | Research notes | `docs/llm/benchmark.md`, `docs/research/` |
 | Build | `make check` (no-c, no-blobs), QEMU/MT6795 builds, bootimg | Passing (WSL) | `docs/operations/build.md`, `docs/operations/toolchain.md` |
 | CI | GitHub Actions: QEMU build, MT6795 build, tests, size checks | Active | `.github/workflows/ci.yml` |
@@ -30,7 +30,7 @@
 
 ## Known Documentation Contradictions Resolved
 
-- `docs/gui/screens.md` stale pre-Lumen "boot default remains Diagnostics" → replaced with Lumen HOME screen 6.
+- `docs/gui/screens.md` stale pre-Lumen "boot default remains Diagnostics" → replaced with āinaUI HOME screen 6.
 - `docs/safety.md` `frp` partition reference and unsafe TWRP candidate → corrected (no-frp; no d802).
 - `docs/operations/build.md` source discovery omitted `hal/` and `gui/` → updated.
 - Old `docs/evidence/phase0/` path references → redirected to `docs/evidence/phase0/`.

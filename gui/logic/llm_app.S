@@ -1,10 +1,10 @@
-// gui/logic/llm_app.S - Pre-installed AINA LLM app (screen 12).
+// gui/logic/llm_app.S - Pre-installed Stoundi app (screen 12).
 //
-// Minimal phone-sized chat UI launched from the Lumen HOME "AINA LLM" tile:
+// Minimal phone-sized chat UI launched from the āinaUI HOME "Stoundi" tile:
 //   - prompt card (typed question)
 //   - reply card (daemon SHM_REPLY, copied into local BSS on submit)
 //   - on-screen QWERTY keyboard + SPACE / CLEAR / DEL / ASK
-//   - HOME button in the header returns to Lumen HOME (screen 6)
+//   - HOME button in the header returns to āinaUI HOME (screen 6)
 //
 // The keyboard edits g_llm_prompt in place; ASK calls the existing kernel
 // helper llm_host_query() which sends the prompt over SHM + IPC to the
@@ -58,7 +58,7 @@ g_llm_gen:
 
 .section .rodata
 .balign 4
-llm_txt_title:       .asciz "AINA LLM"
+llm_txt_title:       .asciz "Stoundi"
 llm_txt_home:        .asciz "HOME"
 llm_txt_you:         .asciz "YOU"
 llm_txt_aina:        .asciz "AINA"
