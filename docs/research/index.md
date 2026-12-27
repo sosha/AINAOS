@@ -25,7 +25,7 @@ summaries of what was used live in the committed notes and in
 |---|---|
 | `reference/device-tree/` | Stock DTB/DTS extracts and decompilations for the Pure XL panel/touch/CCCI nodes |
 | `reference/firmware/` | Stock `boot.img`, `lk.bin`, preloader images, and the Gionee E8 factory scatter (`MT6795_Android_scatter.txt`) — hashes in `docs/evidence/boot-chain-hashes.txt` |
-| `reference/gui-design/` | Windows Phone 7 Metro / Lumen visual-language references for the GUI spec |
+| `reference/gui-design/` | āinaUI / āinaUI visual-language references for the GUI spec |
 | `reference/lineage-device-tree/` | LineageOS device tree for the MT6795 platform (appended DTB, panel init) |
 | `reference/lineage-kernel/` | LineageOS 3.10 kernel source (drivers, DSI, I2C, USB MU3D references) — see `docs/hardware/lineage-kernel.md` |
 | `reference/lineage-vendor/` | LineageOS vendor blobs for the Pure XL |

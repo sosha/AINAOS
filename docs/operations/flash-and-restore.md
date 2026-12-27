@@ -53,7 +53,7 @@ fastboot reboot
 - `MMU enabled`
 - `EL1`
 - `3GB`
-- Dashboard at 1440x2560 with Lumen HOME tiles, orange Harness bar,
+- Dashboard at 1440x2560 with āinaUI HOME tiles, orange Harness bar,
   dark Settings, SIM1 crossed-out slash, signal bars, battery outline
 
 ---
@@ -63,7 +63,7 @@ fastboot reboot
 | Test | Command | Expected Result |
 |---|---|---|
 | **UART banner** | `dmesg` or `cat /dev/tty` | `AINAOS v0.1`, `AINA HARNESS READY`, `MMU enabled`, `EL1`, `3GB` |
-| **Display** | View dashboard | 1440x2560 pixels, Lumen HOME tiles, correct colors |
+| **Display** | View dashboard | 1440x2560 pixels, āinaUI HOME tiles, correct colors |
 | **SIM1 slash** | `peek_at 1177 31` in device shell | `0xFF2B6AFFFF2B6AFF` (orange slash) |
 | **Signal bars** | `peek_at 1158 47` | `0xFFBCC5C9FFBCC5C9` (muted bars) |
 | **Battery outline** | `peek_at 1364 33` | `0xFFBCC5C9FFBCC5C9` (muted outline) |

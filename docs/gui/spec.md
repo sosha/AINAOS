@@ -1,9 +1,9 @@
 # AINAOS GUI & Action Harness Specification
 
 **Status:** Active specification (tracked in GitHub issue `#117`; UI toolkit in
-`#56`). **Visual identity: Windows Phone 7 Metro** per owner direction in
+`#56`). **Visual identity: āinaUI** per owner direction in
 `#125` (tranches 1–2 landed) — this supersedes the original "āinaUI"
-fusion (Windows Phone Metro × āinaUI Slab UI) for all rendered surfaces.
+fusion (āinaUI × āinaUI Slab UI) for all rendered surfaces.
 The āinaUI name survives only in historical code identifiers/comments;
 the Harness/capability contract (§5) is unchanged. On-device verification of
 every surface at `1440×2560` remains tracked under `#137`.
@@ -42,7 +42,7 @@ end-to-end demo running on the BLU Pure XL ASAP:
    `#67`/`#68`, with `CPACR_EL1.FPEN` + NEON context switching and >2 MB
    user slabs from `#118`). ✅ in QEMU (generation loop + `llm bench`
    harness, `#68`/`#70`).
-3. **Metro GUI + Harness shell** (`#56`, `#117`): Lock/Home screen with
+3. **āinaUI GUI + Harness shell** (`#56`, `#117`): Lock/Home screen with
    pinned **AINA Harness tile**, **live telemetry tiles**,
    **System/Device tiles** (Phone/Camera/WiFi/Fingerprint registered as
    clean stubs), UART/shell input, and live LLM prompt → action execution
@@ -56,9 +56,9 @@ end-to-end demo running on the BLU Pure XL ASAP:
 
 ---
 
-## 3. Visual Identity: Windows Phone 7 Metro (`#125`)
+## 3. Visual Identity: āinaUI (`#125`)
 
-### 3.1 Core Rules (WP7 design guide, 2010)
+### 3.1 Core Rules (āinaUI design guide, 2010)
 1. **Clean, light, open, fast** — ample whitespace, reduced clutter;
    typography is elevated. Our Gucina wordmark stands in for Segoe WP
    (the guide forbids redistributing Segoe; the stand-in is fine).
@@ -86,10 +86,10 @@ physical `1440×2560` (`S ≈ 3.69` on BLU Pure XL, 1440×2560 in QEMU tests):
 | Token | Hex | Role |
 |---|---|---|
 | `ink` | `#141414` | Primary dark canvas/background, text on accent tiles |
-| `card` | `#1E1E1E` | Metro dark card fill (telemetry tiles, drawer cards, workspace) |
+| `card` | `#1E1E1E` | āinaUI dark card fill (telemetry tiles, drawer cards, workspace) |
 | `paper` | `#F3F0E8` | Warm off-white text on `ink`/`card`, glyphs on accent tiles |
 | `muted` | `#C9C5BC` | Secondary metadata, telemetry labels, timestamps on `ink`/`card` |
-| `orange` | `#FF6A2B` | Primary WP7 accent: live tiles (Harness/Core/Phone/…), lock pill, accent bars |
+| `orange` | `#FF6A2B` | Primary āinaUI accent: live tiles (Harness/Core/Phone/…), lock pill, accent bars |
 | `lilac` | `#C8B8FF` | CAPTURE accent: drawer accent bar, Photos icon, chip label |
 | `lime` | `#DFFF5E` | TOOLS accent: drawer accent bar, eMMC icon, focus border, chip label |
 | `sky` | `#7FD4FF` | IRQ icon accent, chip label |
@@ -100,12 +100,12 @@ physical `1440×2560` (`S ≈ 3.69` on BLU Pure XL, 1440×2560 in QEMU tests):
   - Screen/tile headers: `800`-equivalent weight at scale 3–5.
   - Tile values: `600`-equivalent, scale 2 (`ui_kv_*_p` paper variants on
     dark cards, `ui_kv_*` ink variants on accent).
-  - Metro convention: crisp uppercase labels for telemetry tiles.
+  - āinaUI convention: crisp uppercase labels for telemetry tiles.
 
-### 3.3 Implemented HOME dashboard (WP7 start screen, `#123`–`#125`)
+### 3.3 Implemented HOME dashboard (āinaUI start screen, `#123`–`#125`)
 
 The kernel-side dashboard (`gui/logic/fb_ui_logic.S`, `fb_ui_render`) is a
-WP7 start screen: a 6-column × 10-row grid of flat tiles on `ink`, no
+āinaUI start screen: a 6-column × 10-row grid of flat tiles on `ink`, no
 chrome and no hero. ✅ QEMU-verified by `tests/unit/test_fb.sh` +
 `tests/unit/test_gui.sh` pixel peeks.
 
@@ -132,7 +132,7 @@ chrome and no hero. ✅ QEMU-verified by `tests/unit/test_fb.sh` +
   left bar — lilac/lime/paper; PAPER name, MUTED description, paper
   `CALLS` counter) plus a full-width last-capability result card.
   There is **no tab bar** (dead `ui_tab_*` strings removed in tranche 2);
-  instead a **WP7 pivot header row** (`#125` tranche 3, band `y 92..252`
+  instead a **āinaUI pivot header row** (`#125` tranche 3, band `y 92..252`
   above a grid re-origined to `y=252`, row pitch 240→224) shows
   `CORE / CAPTURE / TOOLS / SYSTEM` pivot titles (scale 6; active = PAPER
   with a 6 px accent underline — orange/lilac/lime/paper — inactive =
@@ -162,13 +162,13 @@ Diagnostics).
 
 ---
 
-### 3.5 LUMEN HOME — boot-default user screen (Phase 3, screen 6)
+### 3.5 āinaUI HOME — boot-default user screen (Phase 3, screen 6)
 
 Screen 6 (`gui/logic/home_screen.S` + `gui/logic/tab_bar.S`) is the
 boot-default HOME screen, superseding §3.4 as the user surface (screen 5
 START remains reachable via `screen start`). Black canvas, translucent
-Lumen tab bar (`Home|Apps|People|Settings`, accent `#00A0DC` underline,
-static clock + battery), rounded gradient Metro tiles (radius 8,
+āinaUI tab bar (`Home|Apps|People|Settings`, accent `#00A0DC` underline,
+static clock + battery), rounded gradient āinaUI tiles (radius 8,
 `#00A0DC`→`#008AC0`, AA labels/icons; Calendar "22" and Quotes are the
 live tiles), and a bottom nav bar (Back / Windows / Search). Tile taps
 show a pressed state (20% darken) and return hit ids 30+; tab taps 25–28;
@@ -189,7 +189,7 @@ by `tests/unit/test_lumen_home.sh`.
 
 Screens are selected by `g_ui_screen` (`0=HOME`/Diagnostics, `1=LOCK`,
 `2=HARNESS`, `3=CONSOLE`, `4=DEMO` - the `#56` toolkit example,
-`docs/gui/toolkit.md` - `5=START` HOME, `#138` - `6=LUMEN` HOME boot default,
+`docs/gui/toolkit.md` - `5=START` HOME, `#138` - `6=āinaUI` HOME boot default,
 Phase 3 - `7=NOTES`, `8=CALCULATOR`, `9=FILES` PDA apps, `#49` -
 `10=CLOCK`, `11=SETTINGS`, `12=Stoundi` built-in chat app),
 driven from the shell (`screen home|start|diagnostics|lock|harness|console|demo|notes|calc|files`,
@@ -202,9 +202,9 @@ constants, so colour-only changes cannot break input.
    "just ^" tagline correction; v3 lineage in `#121`), pure-black charge
    frames in charge mode (`#122`). The originally-specified animated
    colour-band slide-in is **not implemented** and is dropped from the
-   target: WP7 has no such splash. On-device photo verification of v4
+   target: āinaUI has no such splash. On-device photo verification of v4
    pending under `#137`.
-2. **Lock Screen** ✅ (Metro, `#125` tranche 2) — flat `ink` ground, no
+2. **Lock Screen** ✅ (āinaUI, `#125` tranche 2) — flat `ink` ground, no
    bands: `ainaos v0.1` top-left (PAPER), giant hour (`12`) and minute
    (`09`) numerals at scale 22, MUTED `AINA: READY` live line, date at
    scale 5, up to two MUTED notification lines, and one orange
@@ -212,7 +212,7 @@ constants, so colour-only changes cannot break input.
    Tapping unlocks to HOME. (Numerals/date are still declarative
    placeholders; a clock source now exists — the `#49` shell `clock`
    wall clock — but the lock numerals are not wired to it yet.)
-3. **Home Screen** ✅ — WP7 start-screen tile grid (§3.3). The Harness
+3. **Home Screen** ✅ — āinaUI start-screen tile grid (§3.3). The Harness
    tile shows live prompt/reply + tok/s when the LLM SHM is live,
    otherwise the static readiness text; tapping it opens the
    **Harness Workspace**:
@@ -230,7 +230,7 @@ constants, so colour-only changes cannot break input.
      daemon and displays the SHM reply. Token-level streaming to the GUI
      is still future work — the daemon generation loop exists (`#68`).
 4. **Drawer screens** ✅ (CAPTURE/TOOLS/SYSTEM, `#125` tranches 2–3) — dark
-   capability cards as in §3.3, opened from the WP7 pivot header row
+   capability cards as in §3.3, opened from the āinaUI pivot header row
    (tranche 3) or the Camera/Photos/Shell/Settings tiles. Current card
    pairings: CAPTURE → `CAM.OPEN`/`AUDIO.BEEP`, TOOLS → `SYS.INFO`/`AUDIO.BEEP`,
    SYSTEM → `TEL.IDLE`/`NET.STAT`; tapping a card invokes the capability
@@ -239,7 +239,7 @@ constants, so colour-only changes cannot break input.
    from the Console tile or long-press; SGR colours map to the token
    palette.
 6. **PDA Apps: Notes / Calculator / Files** ✅ (`#49`) —
-   kernel-side screens 7/8/9 in the Metro style: Notes (4 slots × 32 B,
+   kernel-side screens 7/8/9 in the āinaUI style: Notes (4 slots × 32 B,
    shell `note <slot> <text>` sets, tap-to-focus bands, hit 20+slot),
    Calculator (tap keypad `C / * − 7 8 9 + 4 5 6 = 1 2 3 0`, signed
    display + pending-op glyph, div-by-zero→0), Files (GPT partition
@@ -264,7 +264,7 @@ constants, so colour-only changes cannot break input.
 7. **Pull-Down Control Center** 📋 — **not implemented**. Remains a
    Phase-B target (quick toggles, brightness/volume slabs, LLM daemon
    status slab) pending the panel/brightness driver path (touch input
-   landed with `#45`); it must follow the WP7 rules above when built.
+   landed with `#45`); it must follow the āinaUI rules above when built.
 
 ---
 

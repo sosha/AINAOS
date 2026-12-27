@@ -453,7 +453,7 @@ Next:
   - Clock ungates from stock mt_clkmgr.h (PERI_PDN0_CLR 0x10003010,
     write-mask = ungate): UART0 bit19 in uart_init, I2C0-4 bits 23-27 in
     i2c_init, KP INFRA bit16 (INFRA_PDN_CLR 0x10001044) in kpd_init.
-- Observed on HW (3 consecutive boots): Lumen HOME correct; short VolDown
+- Observed on HW (3 consecutive boots): āinaUI HOME correct; short VolDown
   moves focus; LONG -> Diagnostics; LONG -> fullscreen console; LONG ->
   back. REGDUMP TIMECON0-3 bit-exact vs Android ground truth
   (090E0607 / 1C230A1C / 0B240000 / 000E1C05); PERI_STA=0x10000000 (only
@@ -757,7 +757,7 @@ reboot
   `6c5f2beb...`; timing word `0x012A` at flat offset 123,099).
 - **Flash**: TWRP `su -c 'dd ... of=/dev/block/mmcblk0p7 bs=4096'`, `sync`,
   13-block readback sha256 identical to the image.
-- **Observed**: AINAOS booted to Lumen HOME on the panel (user-confirmed).
+- **Observed**: AINAOS booted to āinaUI HOME on the panel (user-confirmed).
   `adb devices` is empty 45 s after reboot, as expected (kernshell has no
   adbd). Touch-probe output is in the on-screen console ring; photo/console
   readout pending.
@@ -1018,7 +1018,7 @@ bs=4096` to `/dev/block/mmcblk0p7`, `sync`; 13-block readback sha256
 `7040399e...` identical. Stock boot `cf2b71c1...` untouched.
 
 **Expected on hardware:** expdb shows `PDT=` entries, `PDTN=`, `F01CFG=`,
-`F11NF=`, `PROBE final=0x0`; a physical tap on a Lumen HOME tile reacts
+`F11NF=`, `PROBE final=0x0`; a physical tap on a āinaUI HOME tile reacts
 and logs `TPD1=`. Awaiting the tap test (photo or TWRP expdb pull).
 
 **Observed (tap test, image 7040399e):** taps did nothing (keypad focus
@@ -1079,7 +1079,7 @@ this firmware; the per-record status bit is authoritative).
 `p7-before-f12tap.img` (`b78a9359...`); readback hash identical.
 
 **Observed (tap test, image 631c3ce8):** user-confirmed - physical
-taps now react on Lumen HOME tiles. **Touch bring-up complete:**
+taps now react on āinaUI HOME tiles. **Touch bring-up complete:**
 GPIO102 reset + GPIO90/VGP1 3.0 V power, split I2C read, 6-byte PDT,
 F01 `CONFIGURED`, F12 finger-0 polling into `ui_tap` on the down-edge.
 
@@ -1369,7 +1369,7 @@ session: live backup.sh run + fastboot boot round-trip (#137).
 ## 2026-12-20 — QEMU-only: tab bar live clock + battery fill (#186)
 
 - **Status**: QEMU-verified change; no device flash (no boot impact).
-- **Change**: `gui/logic/tab_bar.S` — the Lumen HOME tab bar's top-right
+- **Change**: `gui/logic/tab_bar.S` — the āinaUI HOME tab bar's top-right
   slot now shows a live HH:MM clock (from `clock_now_sod`, formatted via
   a new bitmap-digit `fmt2dec` helper into `ui_clock_buf`, drawn as
   COL_HOME_MUTED scale 3) instead of the static `12:00` string; the
@@ -1485,7 +1485,7 @@ session: live backup.sh run + fastboot boot round-trip (#137).
   `7f318dec10fbb04a98bb1c6c4a3ae2d08f02504b90368117d5b8863dd0dadd9a`,
   `.bss` `0x400a3000–0x4011c5e4` (same as `274bf37d`). Flashed to p7 via
   TWRP `dd bs=4096`, `sync`; 13-block readback SHA-256 matched
-  `7f318dec...`. Rebooted: **booted successfully to Lumen HOME GUI**
+  `7f318dec...`. Rebooted: **booted successfully to āinaUI HOME GUI**
   (user-confirmed). **#186 live clock/battery is not the hang cause.**
 - **Intermediate commits not independently linkable:**
   `f2b6f27` fails link on `pwm_set_level` → undefined `tp_log_hex`;
@@ -1550,7 +1550,7 @@ session: live backup.sh run + fastboot boot round-trip (#137).
   `f822cade60fcfdfeab06b703366f2e65550040538e330881138dabcc5dbcc316`,
   written to p7 via TWRP `dd bs=4096`, `sync`; 14-block readback SHA-256
   matched the image exactly.
-- **Observed:** rebooted and **booted to Lumen HOME GUI** on the panel
+- **Observed:** rebooted and **booted to āinaUI HOME GUI** on the panel
   (user-confirmed). This validates the root cause: c20f9b7's 46-byte
   unpadded clock/lock buffers misaligned `g_con_row_col`/`g_ui_fb_*`,
   and LK's `SCTLR_EL1.A` turned the first render's unaligned load/store
@@ -1775,7 +1775,7 @@ updated to state both addresses and the DSI finding.
   `cf2b71c189bdff37da6a46dc9f115481b950142946069fe3f292627e8b2e47e4`.
   No `mmc flush` command was run.
 
-## 2026-12-27 — AINA LLM App MVP Bring-up & Image Target Clarification
+## 2026-12-27 — Stoundi App MVP Bring-up & Image Target Clarification
 
 - **Symptom**: User reported "Tile tap does nothing" and evidence showed the device was running stock-derived `boot.img` rather than `boot-kshell.img` (`build/boot-kshell.img`), meaning the LLM screen 12, keyboard, and hit ID 47 were absent from the active partition.
 - **Root Cause**: Build instruction confusion between standard `bootimg` (`build/boot.img`) and kernshell+LLM image (`build/boot-kshell.img`).
@@ -1783,7 +1783,7 @@ updated to state both addresses and the DSI finding.
   - Confirmed unit tests (`tests/unit/test_llm_app.sh`) pass successfully (`RESULT: PASS`).
   - Verified `build/boot-kshell.img` (SHA256 `b0f59edfae473872488e10eeef1bf698753e94807954b926a5aa4c7d255805b0`) contains the compiled LLM app, QWERTY keyboard, and prompt state machines.
   - Updated `docs/operations/flash-and-restore.md` to explicitly specify `make PLATFORM=mt6795 kshellimg` and `build/boot-kshell.img` for the LLM app MVP.
-- **Next Step**: Flash `build/boot-kshell.img` to partition `p7` via TWRP recovery (`dd bs=4096`) or fastboot, verify touch responsiveness, launch the "AINA LLM" tile, type a question, and verify daemon reply.
+- **Next Step**: Flash `build/boot-kshell.img` to partition `p7` via TWRP recovery (`dd bs=4096`) or fastboot, verify touch responsiveness, launch the "Stoundi" tile, type a question, and verify daemon reply.
 
 
 - All 4 target branches (`wip/dec19-boot-hang`, `issue-185-integration`,
