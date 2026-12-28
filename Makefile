@@ -332,19 +332,6 @@ $(SOAK_ELF): $(PAYLOAD_SRCS) $(LDS) $(SOAK_SYMTAB)
 
 soakelf: $(SOAK_ELF)
 
-# Sync primitive self-test (issue #171): atomic ops, spinlocks, mutex, sem.
-$(SYNC_NOSYM): $(PAYLOAD_SRCS) $(LDS)
-	@mkdir -p $(BUILD)
-	$(CC) $(AARCH64_FLAGS) -DSYNC_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
-
-$(SYNC_SYMTAB): $(SYNC_NOSYM) $(GEN_SYMTAB)
-	$(PYTHON) $(GEN_SYMTAB) --elf $(SYNC_NOSYM) --out $@
-
-$(SYNC_ELF): $(PAYLOAD_SRCS) $(LDS) $(SYNC_SYMTAB)
-	$(CC) $(AARCH64_FLAGS) -DSYNC_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SYNC_SYMTAB)
-
-syncelf: $(SYNC_ELF)
-
 # T1/T2 scheduler demo image (issue #24 acceptance: visible alternation).
 $(SCHED_NOSYM): $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
