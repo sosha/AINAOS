@@ -66,8 +66,14 @@ jobs:
       - name: Build MT6795
         run: make PLATFORM=mt6795 build
 
-      # `make test` includes tests/unit/test_boot_prompt.sh, which boots the
+      # Beta modular-refactor standalone QEMU suite (hard gate: 19/19 PASS).
+      - name: "Beta modular test suite (test_beta_all.sh)"
+        run: bash tests/unit/test_beta_all.sh
+
+      # Legacy `make test` includes tests/unit/test_boot_prompt.sh, which boots the
       # QEMU image and asserts the "AINAOS> " prompt appears within 5 s.
+      # Note: `pipefail` is intentionally deferred until pre-existing test_aisvc.sh
+      # timeout (also failing on main) is fixed or retired with kernshell (#369).
       - name: Test (QEMU smoke + unit tests)
         run: |
           mkdir -p ci-logs
