@@ -555,7 +555,85 @@ fb_trig_done:
     ldp x29, x30, [sp], #16
     ret
 
+// fb_log_expdb() — record active FB globals and DISP_OVL0 regs into expdb.
+// Called after expdb_init so hardware display glitches can be diagnosed cleanly.
+.global fb_log_expdb
+.type fb_log_expdb, @function
+fb_log_expdb:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+
+    adr x0, msg_lg_fb_base
+    adrp x9, g_fb_base
+    add x9, x9, :lo12:g_fb_base
+    ldr x1, [x9]
+    bl tp_log_hex
+
+    adr x0, msg_lg_fb_src
+    adrp x9, g_fb_source
+    add x9, x9, :lo12:g_fb_source
+    ldr w1, [x9]
+    bl tp_log_hex
+
+    adr x0, msg_lg_fb_str
+    adrp x9, g_fb_stride
+    add x9, x9, :lo12:g_fb_stride
+    ldr w1, [x9]
+    bl tp_log_hex
+
+    adr x0, msg_lg_fb_w
+    adrp x9, g_fb_width
+    add x9, x9, :lo12:g_fb_width
+    ldr w1, [x9]
+    bl tp_log_hex
+
+    adr x0, msg_lg_ovl_en
+    adrp x9, g_fb_ovl_en
+    add x9, x9, :lo12:g_fb_ovl_en
+    ldr w1, [x9]
+    bl tp_log_hex
+
+    adr x0, msg_lg_ovl_sz
+    adrp x9, g_fb_ovl_size
+    add x9, x9, :lo12:g_fb_ovl_size
+    ldr w1, [x9]
+    bl tp_log_hex
+
+    adr x0, msg_lg_ovl_pt
+    adrp x9, g_fb_ovl_pitch
+    add x9, x9, :lo12:g_fb_ovl_pitch
+    ldr w1, [x9]
+    bl tp_log_hex
+
+    movz x19, #0x1400, lsl #16
+    movk x19, #0xC000                // OVL0_BASE = 0x1400C000
+    add x1, x19, #0x030              // OVL0_L0_CON (pixel format / byte swap!)
+    bl peek32
+    mov w1, w0
+    adr x0, msg_lg_ovl_cn
+    bl tp_log_hex
+
+    add x1, x19, #OVL0_L0_ADDR
+    bl peek32
+    mov w1, w0
+    adr x0, msg_lg_ovl_ad
+    bl tp_log_hex
+
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
+
 .section .rodata
+msg_lg_fb_base: .asciz "FB_BASE="
+msg_lg_fb_src:  .asciz "FB_SRC="
+msg_lg_fb_str:  .asciz "FB_STR="
+msg_lg_fb_w:    .asciz "FB_W="
+msg_lg_ovl_en:  .asciz "OVL_EN="
+msg_lg_ovl_sz:  .asciz "OVL_SZ="
+msg_lg_ovl_pt:  .asciz "OVL_PT="
+msg_lg_ovl_cn:  .asciz "OVL_CN="
+msg_lg_ovl_ad:  .asciz "OVL_AD="
 str_chosen:     .asciz "chosen"
 str_fb_base_l:  .asciz "atag,videolfb-fb_base_l"
 str_fb_base_h:  .asciz "atag,videolfb-fb_base_h"

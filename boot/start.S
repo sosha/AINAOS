@@ -918,6 +918,9 @@ bl expdb_log_str
     adr x1, msg_mk_comp
     adr x2, msg_mk_postcreate
     bl expdb_log_str
+#ifdef PLATFORM_MT6795
+    bl fb_log_expdb
+#endif
 
     // AI runtime supervisor task (#56): owns the LLM daemon lifecycle
     // (spawn/respawn) in parallel with the shell, never blocking it.
