@@ -3,7 +3,7 @@
 // A standalone flat EL0 app (linked at the fixed user window via
 // user/flat.ld + libaina), launched by touch from the HOME "AppDemo"
 // tile through the APP.DEMO capability (kernel/win.S). It draws a
-// Metro-style composition into its mapped window surface
+// āinaUI-style composition into its mapped window surface
 // (SYS_FB_INFO returns the window geometry when launched windowed),
 // composites with SYS_FB_FLUSH, then loops on SYS_TOUCH_READ: every
 // tap inside the window cycles the accent square color and grows the

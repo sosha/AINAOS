@@ -1,6 +1,6 @@
 #!/bin/bash
 # Unit test: EL2->EL1 drop (#113), ESC/CSI shell fix (#114), Capability Registry,
-# interactive Slab-Metro GUI screens/drawers/double-buffer/tap (#56, #117).
+# interactive āinaUI GUI screens/drawers/double-buffer/tap (#56, #117).
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -59,7 +59,7 @@ else
 fi
 rm -f "$el2_log" "$el2_fifo"
 
-# ---- 2. Verify ESC/CSI (#114) + Capabilities + Interactive Slab-Metro UI ----
+# ---- 2. Verify ESC/CSI (#114) + Capabilities + Interactive āinaUI UI ----
 log=$(mktemp)
 fifo=$(mktemp -u)
 mkfifo "$fifo"
@@ -170,12 +170,12 @@ else
 fi
 expect "SYS.INFO  [LIVE]"                               "capability registry lists live SYS.INFO"
 expect "APP.DEMO  [LIVE]"                               "capability registry lists live APP.DEMO (#142 stubs retired)"
-expect "screen: lock"                                   "switched to Metro Lock screen (#125 tranche 2)"
+expect "screen: lock"                                   "switched to āinaUI Lock screen (#125 tranche 2)"
 expect "peek 0x0000000048000000 = 0xFF141414FF141414"   "Lock Screen ink ground, no slab bands (#125 tranche 2)"
 expect "tap: hit=0"                                     "tap on Lock Screen unlocked back to Home"
 expect "peek 0x0000000048000000 = 0xFF141414FF141414"   "Home Screen background restored to ink (#141414)"
 expect "tap: hit=7"                                     "tapping Camera tile switched to CAPTURE drawer"
-expect "peek 0x00000000483D8790 = 0xFF1E1E1EFF1E1E1E"   "CAPTURE drawer card is Metro dark (#1E1E1E) #125t2"
+expect "peek 0x00000000483D8790 = 0xFF1E1E1EFF1E1E1E"   "CAPTURE drawer card is āinaUI dark (#1E1E1E) #125t2"
 expect "AINA:OK [ACT:SYS.INFO]"                        "tapping CAPTURE card triggers LLM -> SYS.INFO (#142)"
 expect "tap: hit=1"                                     "tapping Harness tile opens Workspace + queries status"
 expect "peek 0x00000000480546C0 = 0xFF2B6AFFFF2B6AFF"   "Harness Workspace orange accent bar on dark title (#125 tranche 2)"

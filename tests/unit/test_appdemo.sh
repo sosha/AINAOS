@@ -1,7 +1,7 @@
 #!/bin/bash
 # Unit test: windowed EL0 demo app launch/close/input by touch (#56).
 #
-# Boots the QEMU kernshell (Lumen HOME boot default), taps the HOME
+# Boots the QEMU kernshell (āinaUI HOME boot default), taps the HOME
 # "AppDemo" tile to exec the embedded windowed EL0 app, checks the
 # composited pixels (accent square orange -> lime after an in-window
 # tap), routes an injected touch into the app (SYS_TOUCH_READ), then
@@ -87,7 +87,7 @@ else
     fail=1
 fi
 
-# Boot default is Lumen HOME (screen 6). AppDemo tile: row 6 right cell,
+# Boot default is āinaUI HOME (screen 6). AppDemo tile: row 6 right cell,
 # box x=968..1416 y=2208..2532 -> tap its center to launch (hit=45).
 send "tap 1192 2370"        || true
 wait_for 'APPDEMO: ready' 600 || true

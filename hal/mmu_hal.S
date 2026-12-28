@@ -1246,6 +1246,44 @@ user_get_pt_base:
 .size user_get_pt_base, . - user_get_pt_base
 
 
+.include "include/board_desc.inc"
+
+// mmu_board_shm_pa() -> x0 = shared IPC/weights window PA from g_board_desc
+.global mmu_board_shm_pa
+.type mmu_board_shm_pa, @function
+mmu_board_shm_pa:
+    adrp x9, g_board_desc
+    add x9, x9, :lo12:g_board_desc
+    ldr x0, [x9, #BD_OFF_SHM_BASE_U64]
+    cbnz x0, 1f
+    movz x0, #0x5800, lsl #16        // fallback USER_SHM_PA
+1:
+    ret
+.size mmu_board_shm_pa, . - mmu_board_shm_pa
+
+// mmu_board_model_arena(x0 = out_base_u64, x1 = out_size_u64) -> w0 = 0 or -19
+.global mmu_board_model_arena
+.type mmu_board_model_arena, @function
+mmu_board_model_arena:
+    adrp x9, g_board_desc
+    add x9, x9, :lo12:g_board_desc
+    ldr x10, [x9, #BD_OFF_MODEL_ARENA_BASE_U64]
+    ldr x11, [x9, #BD_OFF_MODEL_ARENA_SIZE_U64]
+    cbz x10, 1f
+    cbz x11, 1f
+    cbz x0, 2f
+    str x10, [x0]
+2:
+    cbz x1, 3f
+    str x11, [x1]
+3:
+    mov w0, #0
+    ret
+1:
+    mov w0, #-19
+    ret
+.size mmu_board_model_arena, . - mmu_board_model_arena
+
 .section .rodata
 msg_mmu:
     .asciz "MMU: enabled (1GB blocks, Normal WB RAM, Device MMIO)\r\n"

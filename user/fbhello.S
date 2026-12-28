@@ -1,7 +1,7 @@
 // user/fbhello.S — EL0 framebuffer example for #56 (toolkit EL0 path).
 //
 // A standalone flat EL0 app (linked at the fixed user window via
-// user/flat.ld + libaina) that draws a Metro-style composition
+// user/flat.ld + libaina) that draws a āinaUI-style composition
 // directly into the framebuffer mapped by SYS_FB_INFO, flushes with
 // SYS_FB_FLUSH, then reads pixels back and self-verifies. This is the
 // EL0 counterpart of the kernel-side DEMO screen (screen 4): EL0 apps

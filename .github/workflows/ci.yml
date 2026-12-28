@@ -79,12 +79,15 @@ jobs:
       - name: Size (MT6795)
         run: make PLATFORM=mt6795 size
 
-      # Beta modular-refactor architectural ratchets (report-only until Phase 8).
-      - name: "Arch ratchet: BSS alignment self-test & QEMU ELF"
+      # Beta modular-refactor architectural gates/ratchets.
+      - name: "Arch gate: BSS alignment self-test & ELFs"
         run: |
           python3 tools/check_bss_align.py --self-test
-          python3 tools/check_bss_align.py build/ainaos.qemu.elf --warn-only
-          python3 tools/check_bss_align.py build/ainaos.mt6795.elf --warn-only
+          python3 tools/check_bss_align.py build/ainaos.qemu.elf
+          python3 tools/check_bss_align.py build/ainaos.mt6795.elf
+
+      - name: "Arch gate: āinaUI / Stoundi branding"
+        run: python3 tools/check_beta_branding.py
 
       - name: "Arch ratchet: cross-layer deps & platform leaks"
         run: |

@@ -21,7 +21,7 @@
 .equ COL_SKY,        0xFFFFD47F      // #7FD4FF
 .equ COL_CARD,       0xFF1E1E1E      // #1E1E1E
 
-// HOME / START tokens (#138): clean-blue Metro on cool white. Diagnostics
+// HOME / START tokens (#138): clean-blue āinaUI on cool white. Diagnostics
 // tokens above are unchanged and remain in use on screen 0 only.
 .equ COL_HOME_BG,    0xFFFDFAF7      // #F7FAFD cool-white canvas
 .equ COL_HOME_CARD,  0xFFFFFFFF      // #FFFFFF white app tile
@@ -409,7 +409,7 @@ ui_kv_hex:
     ldp x29, x30, [sp], #16
     ret
 
-// Paper-colour variants for dark Metro cards (#125): same layout as
+// Paper-colour variants for dark āinaUI cards (#125): same layout as
 // ui_kv_hex/ui_kv_dec, but text/value use COL_PAPER on COL_CARD.
 .type ui_kv_hex_p, @function
 ui_kv_hex_p:
@@ -495,7 +495,7 @@ ui_kv_dec:
     ret
 
 // ui_tile_icon(x0=x, x1=y, x2=w, x3=h, w4=fill, w5=icon_id,
-//              w6=icon_col, x7=label) — WP7 tile: fill, centred icon, label.
+//              w6=icon_col, x7=label) — āinaUI tile: fill, centred icon, label.
 ui_tile_icon:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
@@ -1228,7 +1228,7 @@ fb_ui_render:
     cmp w10, #12
     b.eq ui_screen_llm
 
-    // Screen 0: HOME (Metro Panorama + Accordion Drawers)
+    // Screen 0: HOME (āinaUI Panorama + Accordion Drawers)
     LOAD_U32 w0, COL_INK
     bl gui_fb_clear
 
@@ -1308,7 +1308,7 @@ fb_ui_render:
     LOAD_U32 w3, COL_MUTED
     bl gui_fb_draw_icon
 
-    // WP7 pivot header (#125 tranche 3): pivot titles select the drawer
+    // āinaUI pivot header (#125 tranche 3): pivot titles select the drawer
     // (0=CORE grid, 1=CAPTURE, 2=TOOLS, 3=SYSTEM). Active title is PAPER
     // with its accent underline; inactive titles are MUTED. Band y 92..252;
     // the tile grid starts at y=252. Ranges mirror tap_home's pivot test.
@@ -1396,10 +1396,10 @@ fb_ui_render:
     bl gui_fb_draw_rect
 1:
 
-    // 3. No hero banner: the start screen is the WP7 tile grid; the brand
+    // 3. No hero banner: the start screen is the āinaUI tile grid; the brand
     //    lives in the status strip (ui_top_left) and the LK splash.
 
-    // 4. WP7 start-screen tile grid -----------------------------------------
+    // 4. āinaUI start-screen tile grid -----------------------------------------
     //    6 columns x 10 rows: 238 px column pitch, 224 px row pitch, 8 px
     //    gutters, 10 px screen margins (physical 1440x2560), grid origin
     //    y=252 below the pivot header band (#125 tranche 3). Accent tiles
@@ -1837,7 +1837,7 @@ ui_drawer_caps:
     mov x22, #0                      // SYS.INFO
     mov x23, #1                      // APP.DEMO
 2:
-    // Left drawer card (cols 0-1, rows 2-3): Metro dark card (#125 tranche 2)
+    // Left drawer card (cols 0-1, rows 2-3): āinaUI dark card (#125 tranche 2)
     mov x0, #10
     mov x1, #700
     mov x2, #468
@@ -1882,7 +1882,7 @@ ui_drawer_caps:
     adr x2, ui_lbl_calls
     bl ui_kv_dec_p
 3:
-    // Right drawer card (cols 2-3, rows 2-3): Metro dark card (#125 tranche 2)
+    // Right drawer card (cols 2-3, rows 2-3): āinaUI dark card (#125 tranche 2)
     mov x0, #486
     mov x1, #700
     mov x2, #468
@@ -2520,7 +2520,7 @@ ts_done:
     mov x0, x21
     b tap_done
 
-// ---- Screen 1: Lock Screen (Metro, #125 tranche 2) -----------------------
+// ---- Screen 1: Lock Screen (āinaUI, #125 tranche 2) -----------------------
 ui_screen_lock:
     // Ink ground, huge PAPER typography; accent only in the "push up" pill
     LOAD_U32 w0, COL_INK
@@ -2639,7 +2639,7 @@ ui_screen_harness:
     mov w5, #4
     bl gui_fb_draw_text
 
-    // Action Execution Card (Metro dark card, #125 tranche 2)
+    // Action Execution Card (āinaUI dark card, #125 tranche 2)
     mov x0, #48
     mov x1, #200
     mov x2, #1344
@@ -2679,7 +2679,7 @@ ui_screen_harness:
     mov w5, #3
     bl gui_fb_draw_text
 
-    // Quick Action Chips: Metro dark cards, accent-coloured labels (#125 tranche 2)
+    // Quick Action Chips: āinaUI dark cards, accent-coloured labels (#125 tranche 2)
     mov x0, #48
     mov x1, #780
     mov x2, #312
@@ -3355,7 +3355,7 @@ files_invalid:
     bl gui_fb_draw_text
     b ui_blit_backbuf
 
-// ---- Screen 5: START — clean-blue Metro HOME (#138, under #125) --------
+// ---- Screen 5: START — clean-blue āinaUI HOME (#138, under #125) --------
 // Additive sibling of screen 0: cool-white canvas, blue live tiles (AINA +
 // Phone/Messages/People), white app cards, hairline status rule. No debug
 // content (no console, counters, build string). The screen-0 Diagnostics
@@ -3366,7 +3366,7 @@ ui_screen_start:
     bl gui_fb_clear
 
     // Status strip (#125 tranche 4): wordmark left; live HH:MM clock and
-    // battery outline+fill right (WP7 status bar). Hairline rule at
+    // battery outline+fill right (āinaUI status bar). Hairline rule at
     // y=82..84, no accent fill.
     mov x0, #48
     mov x1, #28
@@ -3751,7 +3751,7 @@ ui_tap:
     b tap_done
 
 tap_home:
-    // WP7 pivot header band (#125 tranche 3): y 92..252 selects the drawer
+    // āinaUI pivot header band (#125 tranche 3): y 92..252 selects the drawer
     // (0=CORE closes, 1/2/3 open CAPTURE/TOOLS/SYSTEM; same toggle semantics
     // as tile taps via tap_set_drawer, hit id 7 like other drawer taps).
     // X ranges mirror the pivot titles drawn in the screen-0 render.
