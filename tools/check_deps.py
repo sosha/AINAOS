@@ -75,6 +75,10 @@ def scan() -> tuple[Counter[tuple[str, str]], dict[str, str]]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--warn-only", action="store_true")
+    ap.add_argument("--max-types", type=int, default=None,
+                    help="Ratchet cap: fail if disallowed edge types exceed this value.")
+    ap.add_argument("--max-edges", type=int, default=None,
+                    help="Ratchet cap: fail if total disallowed bl edge count exceeds this value.")
     args = ap.parse_args()
 
     edges, _ = scan()
@@ -87,8 +91,19 @@ def main() -> int:
         if not ok:
             violations.append((src, dst, count))
 
-    print(f"check_deps: {len(violations)} disallowed edge type(s) remaining.")
-    if violations and not args.warn_only:
+    total_edges = sum(c for _, _, c in violations)
+    print(f"check_deps: {len(violations)} disallowed edge type(s) ({total_edges} total edge(s)) remaining.")
+
+    failed = False
+    if args.max_types is not None and len(violations) > args.max_types:
+        print(f"ERROR: disallowed edge types {len(violations)} > ratchet cap {args.max_types}")
+        failed = True
+    if args.max_edges is not None and total_edges > args.max_edges:
+        print(f"ERROR: disallowed edge count {total_edges} > ratchet cap {args.max_edges}")
+        failed = True
+    if failed:
+        return 1
+    if violations and not args.warn_only and args.max_types is None and args.max_edges is None:
         return 1
     return 0
 
