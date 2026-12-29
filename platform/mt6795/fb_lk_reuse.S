@@ -532,20 +532,44 @@ fb_hw_trigger:
     tst w0, #3                       // MODE == 0 -> DSI_CMD_MODE
     b.ne fb_dsi_start
 
+    // Wait for DSI0 idle (INTSTA bit 31 == 0); bail without kicking if busy
+    // so an in-flight dual-port CMD_MODE frame is never interrupted mid-pixel.
     mov w10, #0x10000
 fb_wait_dsi:
     ldr w11, [x24, #0x00C]
-    tbz w11, #31, fb_dsi_cmdq
+    tbz w11, #31, fb_wait_dsi1
     subs w10, w10, #1
     b.ne fb_wait_dsi
+    b fb_trig_done
+
+fb_wait_dsi1:
+    // If dual-DSI is active, also wait for DSI1 (0x1401C000) to go idle.
+    movz x25, #0x1401, lsl #16
+    movk x25, #0xC000                // DSI1_BASE = 0x1401C000
+    add x1, x25, #0x00C              // DSI1_INTSTA
+    bl peek32
+    adrp x9, g_fault_status
+    add x9, x9, :lo12:g_fault_status
+    ldr x9, [x9]
+    cbnz x9, fb_dsi_cmdq             // DSI1 unmapped/faulted -> proceed on DSI0
+    mov w10, #0x10000
+fb_wait_dsi1_loop:
+    ldr w11, [x25, #0x00C]
+    tbz w11, #31, fb_dsi_cmdq
+    subs w10, w10, #1
+    b.ne fb_wait_dsi1_loop
+    b fb_trig_done
+
 fb_dsi_cmdq:
     movz w11, #0x002c, lsl #16
     movk w11, #0x3909                // DCS Write_Memory_Start (0x2C) packet
     str w11, [x24, #0x200]           // DSI_CMDQ[0]
     mov w11, #1
     str w11, [x24, #0x060]           // DSI_CMDQ_SIZE = 1
+    dsb sy
 fb_dsi_start:
     str wzr, [x24, #0x000]           // DSI_START = 0
+    dsb sy
     mov w11, #1
     str w11, [x24, #0x000]           // DSI_START = 1
     dsb sy
@@ -620,6 +644,41 @@ fb_log_expdb:
     adr x0, msg_lg_ovl_ad
     bl tp_log_hex
 
+    // Snapshot DSI0/DSI1 state to diagnose CMD_MODE wrap / 1-byte shift.
+    movz x19, #0x1401, lsl #16
+    movk x19, #0xB000                // DSI0_BASE = 0x1401B000
+    add x1, x19, #0x00C              // DSI0_INTSTA
+    bl peek32
+    mov w1, w0
+    adr x0, msg_lg_d0_st
+    bl tp_log_hex
+
+    add x1, x19, #0x014              // DSI0_MODE_CTRL
+    bl peek32
+    mov w1, w0
+    adr x0, msg_lg_d0_md
+    bl tp_log_hex
+
+    add x1, x19, #0x018              // DSI0_TXRX_CTRL
+    bl peek32
+    mov w1, w0
+    adr x0, msg_lg_d0_tx
+    bl tp_log_hex
+
+    add x1, x19, #0x200              // DSI0_CMDQ[0]
+    bl peek32
+    mov w1, w0
+    adr x0, msg_lg_d0_q0
+    bl tp_log_hex
+
+    movz x19, #0x1401, lsl #16
+    movk x19, #0xC000                // DSI1_BASE = 0x1401C000
+    add x1, x19, #0x00C              // DSI1_INTSTA
+    bl peek32
+    mov w1, w0
+    adr x0, msg_lg_d1_st
+    bl tp_log_hex
+
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
@@ -634,6 +693,11 @@ msg_lg_ovl_sz:  .asciz "OVL_SZ="
 msg_lg_ovl_pt:  .asciz "OVL_PT="
 msg_lg_ovl_cn:  .asciz "OVL_CN="
 msg_lg_ovl_ad:  .asciz "OVL_AD="
+msg_lg_d0_st:   .asciz "D0_ST="
+msg_lg_d0_md:   .asciz "D0_MD="
+msg_lg_d0_tx:   .asciz "D0_TX="
+msg_lg_d0_q0:   .asciz "D0_Q0="
+msg_lg_d1_st:   .asciz "D1_ST="
 str_chosen:     .asciz "chosen"
 str_fb_base_l:  .asciz "atag,videolfb-fb_base_l"
 str_fb_base_h:  .asciz "atag,videolfb-fb_base_h"
