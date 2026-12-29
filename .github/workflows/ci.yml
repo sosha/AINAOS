@@ -97,8 +97,8 @@ jobs:
 
       - name: "Arch ratchet: cross-layer deps & platform leaks"
         run: |
-          python3 tools/check_deps.py --warn-only
-          python3 tools/check_no_platform_leaks.py --warn-only
+          python3 tools/check_deps.py --max-types 21 --max-edges 1107
+          python3 tools/check_no_platform_leaks.py --max-hits 119
 
       - name: "Gate self-test: size must fail"
         run: |

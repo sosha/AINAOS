@@ -23,6 +23,8 @@ LEAK_RE = re.compile(r"\b(PLATFORM_MT6795|UART_QEMU|UART_MT6795)\b")
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--warn-only", action="store_true")
+    ap.add_argument("--max-hits", type=int, default=None,
+                    help="Ratchet cap: fail if total platform leak hits exceed this value.")
     args = ap.parse_args()
 
     counts: Counter[str] = Counter()
@@ -43,6 +45,11 @@ def main() -> int:
     for d, n in sorted(counts.items()):
         print(f"  {d:9}: {n}")
     print(f"check_no_platform_leaks: total={total}")
+    if args.max_hits is not None:
+        if total > args.max_hits:
+            print(f"ERROR: platform leaks {total} > ratchet cap {args.max_hits}")
+            return 1
+        return 0
     if total and not args.warn_only:
         return 1
     return 0
