@@ -48,6 +48,42 @@ FUNC_BEGIN gguf_type_elem_size
     ret
 FUNC_END gguf_type_elem_size
 
+// Aligned-safe little-endian readers. GGUF is a byte stream whose length-prefixed
+// fields (KV key len, string len, array/tensor counts) are not naturally aligned,
+// so plain ldr/ldp would Data Abort on alignment-checking hardware. Byte-gather is
+// cheap (<1% of parse time) and alignment-proof. Clobber x1-x8 only.
+FUNC_BEGIN gguf_le_u64
+    ldrb w1, [x0, #0]
+    ldrb w2, [x0, #1]
+    ldrb w3, [x0, #2]
+    ldrb w4, [x0, #3]
+    ldrb w5, [x0, #4]
+    ldrb w6, [x0, #5]
+    ldrb w7, [x0, #6]
+    ldrb w8, [x0, #7]
+    orr x1, x1, x2, lsl #8
+    orr x1, x1, x3, lsl #16
+    orr x1, x1, x4, lsl #24
+    orr x1, x1, x5, lsl #32
+    orr x1, x1, x6, lsl #40
+    orr x1, x1, x7, lsl #48
+    orr x1, x1, x8, lsl #56
+    mov x0, x1
+    ret
+FUNC_END gguf_le_u64
+
+FUNC_BEGIN gguf_le_u32
+    ldrb w1, [x0, #0]
+    ldrb w2, [x0, #1]
+    ldrb w3, [x0, #2]
+    ldrb w4, [x0, #3]
+    orr x1, x1, x2, lsl #8
+    orr x1, x1, x3, lsl #16
+    orr x1, x1, x4, lsl #24
+    mov w0, w1
+    ret
+FUNC_END gguf_le_u32
+
 // gguf_tensor_byte_size(w0 = ggml_type, x1 = nelem) -> x0 = bytes (0 if unsupported)
 FUNC_BEGIN gguf_tensor_byte_size
     cmp w0, #GGML_TYPE_F32
@@ -110,7 +146,10 @@ sv_string:
     sub x9, x20, x19
     cmp x9, #8
     b.lo sv_err
-    ldr x10, [x19], #8               // str len
+    mov x0, x19
+    bl gguf_le_u64
+    mov x10, x0                      // str len
+    add x19, x19, #8
     sub x9, x20, x19
     cmp x9, x10
     b.lo sv_err
@@ -121,8 +160,14 @@ sv_array:
     sub x9, x20, x19
     cmp x9, #12
     b.lo sv_err
-    ldr w22, [x19], #4               // elem type
-    ldr x21, [x19], #8               // count
+    mov x0, x19
+    bl gguf_le_u32
+    mov w22, w0                      // elem type
+    add x19, x19, #4
+    mov x0, x19
+    bl gguf_le_u64
+    mov x21, x0                      // count
+    add x19, x19, #8
     mov w0, w22
     bl gguf_type_elem_size
     cbz x0, sv_arr_var
@@ -177,17 +222,24 @@ FUNC_BEGIN gguf_parse_header
     cmp x20, #GGUF_HDR_SIZE
     b.lo ph_einval
 
-    ldr w9, [x19, #GGUF_HDR_MAGIC_U32]
+    mov x0, x19
+    bl gguf_le_u32
+    mov w9, w0
     LOAD32 w10, GGUF_MAGIC
     cmp w9, w10
     b.ne ph_einval
 
-    ldr w9, [x19, #GGUF_HDR_VER_U32]
-    cmp w9, #GGUF_VERSION_3
+    add x0, x19, #GGUF_HDR_VER_U32
+    bl gguf_le_u32
+    cmp w0, #GGUF_VERSION_3
     b.ne ph_einval
 
-    ldr x24, [x19, #GGUF_HDR_NTENSORS_U64]
-    ldr x25, [x19, #GGUF_HDR_NKV_U64]
+    add x0, x19, #GGUF_HDR_NTENSORS_U64
+    bl gguf_le_u64
+    mov x24, x0
+    add x0, x19, #GGUF_HDR_NKV_U64
+    bl gguf_le_u64
+    mov x25, x0
     add x26, x19, #GGUF_HDR_SIZE     // cur
     add x20, x19, x20                // end
 
@@ -199,7 +251,10 @@ ph_kv_loop:
     sub x9, x20, x26
     cmp x9, #8
     b.lo ph_einval
-    ldr x10, [x26], #8
+    mov x0, x26
+    bl gguf_le_u64
+    mov x10, x0
+    add x26, x26, #8
     sub x9, x20, x26
     cmp x9, x10
     b.lo ph_einval
@@ -208,7 +263,10 @@ ph_kv_loop:
     sub x9, x20, x26
     cmp x9, #4
     b.lo ph_einval
-    ldr w2, [x26], #4
+    mov x0, x26
+    bl gguf_le_u32
+    mov w2, w0
+    add x26, x26, #4
     // save loop counter across call (callee-saved not available; use stack)
     str x11, [sp, #-16]!
     mov x0, x26
@@ -228,7 +286,10 @@ ph_t_loop:
     sub x9, x20, x26
     cmp x9, #8
     b.lo ph_einval
-    ldr x10, [x26], #8               // name len
+    mov x0, x26
+    bl gguf_le_u64
+    mov x10, x0                      // name len
+    add x26, x26, #8
     sub x9, x20, x26
     cmp x9, x10
     b.lo ph_einval
@@ -236,7 +297,10 @@ ph_t_loop:
     sub x9, x20, x26
     cmp x9, #4
     b.lo ph_einval
-    ldr w12, [x26], #4               // ndims
+    mov x0, x26
+    bl gguf_le_u32
+    mov w12, w0                      // ndims
+    add x26, x26, #4
     cmp w12, #4
     b.hi ph_einval
     lsl x10, x12, #3                 // ndims * 8

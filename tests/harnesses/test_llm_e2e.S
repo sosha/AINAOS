@@ -31,6 +31,7 @@ k_emb:       .asciz "gemma3.embedding_length"
 k_blk:       .asciz "gemma3.block_count"
 k_missing:   .asciz "gemma3.does_not_exist"
 t_out:       .asciz "blk.0.attn_output.weight"
+.balign 4
 c_pi_half:   .single 1.57079633
 c_tol:       .single 0.01
 c_three:     .single 3.0
