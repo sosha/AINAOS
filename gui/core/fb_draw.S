@@ -67,3 +67,81 @@ fr_next:
 fr_done:
     ret
 FUNC_END ainaui_fb_fill_rect
+
+// ainaui_fb_blit_dirty(x0 = dst_fb_info*, x1 = src_fb_info*, x2 = dirty_rect*) -> x0 = bytes_copied
+// Copies only the dirty { u32 x, u32 y, u32 w, u32 h } span from src to dst.
+// Safe for SCTLR_EL1.A (4-byte aligned pixel copies) and clipped to dst/src bounds.
+FUNC_BEGIN ainaui_fb_blit_dirty
+    cbz x0, bd_zero
+    cbz x1, bd_zero
+    cbz x2, bd_zero
+
+    ldr x3, [x0, #FB_OFF_ADDR_U64]   // dst_base
+    ldr x4, [x1, #FB_OFF_ADDR_U64]   // src_base
+    cbz x3, bd_zero
+    cbz x4, bd_zero
+
+    ldr w5, [x0, #FB_OFF_WIDTH_U32]  // max_w = min(dst_w, src_w)
+    ldr w6, [x1, #FB_OFF_WIDTH_U32]
+    cmp w6, w5
+    csel w5, w6, w5, lo
+
+    ldr w6, [x0, #FB_OFF_HEIGHT_U32] // max_h = min(dst_h, src_h)
+    ldr w7, [x1, #FB_OFF_HEIGHT_U32]
+    cmp w7, w6
+    csel w6, w7, w6, lo
+
+    ldr w7, [x0, #FB_OFF_STRIDE_U32] // dst_stride
+    ldr w8, [x1, #FB_OFF_STRIDE_U32] // src_stride
+
+    ldr w9,  [x2, #0]                // x
+    ldr w10, [x2, #4]                // y
+    ldr w11, [x2, #8]                // w
+    ldr w12, [x2, #12]               // h
+
+    cbz w11, bd_zero
+    cbz w12, bd_zero
+    cmp w9, w5
+    b.hs bd_zero
+    cmp w10, w6
+    b.hs bd_zero
+
+    // Clip w, h to max_w, max_h
+    sub w13, w5, w9
+    cmp w11, w13
+    csel w11, w11, w13, lo
+    sub w13, w6, w10
+    cmp w12, w13
+    csel w12, w12, w13, lo
+
+    // Start pointers
+    umull x13, w10, w7
+    add x3, x3, x13
+    add x3, x3, x9, uxtw #2          // dst_row
+    umull x13, w10, w8
+    add x4, x4, x13
+    add x4, x4, x9, uxtw #2          // src_row
+
+    mov x0, #0                       // bytes_copied
+bd_row:
+    cbz w12, bd_done
+    mov x13, x3
+    mov x14, x4
+    mov w15, w11
+bd_col:
+    cbz w15, bd_next
+    ldr w16, [x14], #4
+    str w16, [x13], #4
+    add x0, x0, #4
+    sub w15, w15, #1
+    b bd_col
+bd_next:
+    add x3, x3, x7
+    add x4, x4, x8
+    sub w12, w12, #1
+    b bd_row
+bd_zero:
+    mov x0, #0
+bd_done:
+    ret
+FUNC_END ainaui_fb_blit_dirty

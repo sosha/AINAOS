@@ -26,6 +26,7 @@ TESTS=(
     test_phase18
     test_phase19
     test_phase21_entry
+    test_gui_dirty_subjects
 )
 
 pass=0
@@ -42,4 +43,4 @@ for t in "${TESTS[@]}"; do
     fi
 done
 echo "BETA_ALL: ${pass}/${#TESTS[@]} PASS, ${fail} FAILED"
-exit 0
+[ "$fail" -eq 0 ]
