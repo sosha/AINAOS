@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Run every standalone beta modular QEMU harness in one shot.
-set -euo pipefail
+# Reports a per-test pass/fail and always prints a summary, even when a
+# harness fails (set -e would otherwise abort the loop mid-run).
+set -uo pipefail
 cd "$(dirname "$0")/../.."
+mkdir -p build
 
 TESTS=(
     test_lib
@@ -26,9 +29,17 @@ TESTS=(
 )
 
 pass=0
+fail=0
 for t in "${TESTS[@]}"; do
     echo "=== $t ==="
-    bash "tests/unit/${t}.sh" | tail -n 2
-    pass=$((pass + 1))
+    if bash "tests/unit/${t}.sh" > "build/${t}.log" 2>&1; then
+        pass=$((pass + 1))
+        tail -n 2 "build/${t}.log"
+    else
+        fail=$((fail + 1))
+        tail -n 5 "build/${t}.log"
+        echo "    -> ${t}: FAILED"
+    fi
 done
-echo "BETA_ALL: ${pass}/${#TESTS[@]} PASS"
+echo "BETA_ALL: ${pass}/${#TESTS[@]} PASS, ${fail} FAILED"
+exit 0

@@ -50,15 +50,19 @@ FUNC_BEGIN gguf_find_kv
 
     cmp x1, #GGUF_HDR_SIZE
     b.lo fk_einval
-    ldr w9, [x19, #GGUF_HDR_MAGIC_U32]
+    mov x0, x19
+    bl gguf_le_u32
+    mov w9, w0
     LOAD32 w10, GGUF_MAGIC
     cmp w9, w10
     b.ne fk_einval
-    ldr w9, [x19, #GGUF_HDR_VER_U32]
-    cmp w9, #GGUF_VERSION_3
+    add x0, x19, #GGUF_HDR_VER_U32
+    bl gguf_le_u32
+    cmp w0, #GGUF_VERSION_3
     b.ne fk_einval
-
-    ldr x24, [x19, #GGUF_HDR_NKV_U64]
+    add x0, x19, #GGUF_HDR_NKV_U64
+    bl gguf_le_u64
+    mov x24, x0
     add x25, x19, #GGUF_HDR_SIZE     // cur
 
 fk_loop:
@@ -66,7 +70,10 @@ fk_loop:
     sub x9, x20, x25
     cmp x9, #8
     b.lo fk_einval
-    ldr x26, [x25], #8               // key_len
+    mov x0, x25
+    bl gguf_le_u64
+    mov x26, x0                      // key_len
+    add x25, x25, #8
     sub x9, x20, x25
     cmp x9, x26
     b.lo fk_einval
@@ -75,7 +82,12 @@ fk_loop:
     sub x9, x20, x25
     cmp x9, #4
     b.lo fk_einval
-    ldr w12, [x25], #4               // vtype
+    str x0, [sp, #-16]!              // gguf_le_u32 clobbers x0; preserve key_ptr
+    mov x0, x25
+    bl gguf_le_u32
+    mov w12, w0                      // vtype
+    add x25, x25, #4
+    ldr x0, [sp], #16                // restore key_ptr
 
     // Compare key name
     mov x1, x26
@@ -131,9 +143,9 @@ FUNC_BEGIN gguf_get_u32
     ldr w9, [sp, #0]
     cmp w9, #GGUF_TYPE_UINT32
     b.ne 2f
-    ldr x10, [sp, #8]
-    ldr w11, [x10]
-    str w11, [x19]
+    ldr x0, [sp, #8]
+    bl gguf_le_u32
+    str w0, [x19]
     mov w0, #E_OK
     b 1f
 2:  mov w0, #EINVAL
@@ -158,9 +170,9 @@ FUNC_BEGIN gguf_get_f32
     ldr w9, [sp, #0]
     cmp w9, #GGUF_TYPE_FLOAT32
     b.ne 2f
-    ldr x10, [sp, #8]
-    ldr w11, [x10]
-    str w11, [x19]
+    ldr x0, [sp, #8]
+    bl gguf_le_u32
+    str w0, [x19]
     mov w0, #E_OK
     b 1f
 2:  mov w0, #EINVAL
@@ -201,9 +213,15 @@ FUNC_BEGIN gguf_find_tensor
     add x25, x19, #GGUF_HDR_SIZE
 ft_skip_kv:
     cbz x24, ft_scan
-    ldr x10, [x25], #8
+    mov x0, x25
+    bl gguf_le_u64
+    mov x10, x0
+    add x25, x25, #8
     add x25, x25, x10
-    ldr w2, [x25], #4
+    mov x0, x25
+    bl gguf_le_u32
+    mov w2, w0
+    add x25, x25, #4
     mov x0, x25
     mov x1, x20
     bl gguf_skip_value
@@ -214,21 +232,31 @@ ft_skip_kv:
 
 ft_scan:
     cbz x23, ft_enoent
-    ldr x26, [x25], #8               // name len
+    mov x0, x25
+    bl gguf_le_u64
+    mov x26, x0                      // name len
+    add x25, x25, #8
     mov x0, x25                      // name ptr
     add x25, x25, x26                // advance past name
     mov x1, x26
     mov x2, x21
     str x0, [sp, #24]                // save name_ptr
     bl key_eq
-    ldr w12, [x25], #4               // ndims
+    mov x26, x0                      // preserve result across byte-gather calls
+    mov x0, x25
+    bl gguf_le_u32
+    mov w12, w0                      // ndims
+    add x25, x25, #4
     mov x13, #1                      // ne0
     mov x14, #1                      // ne1
     mov x15, #0                      // dim idx
 ft_dims:
     cmp x15, x12
     b.hs ft_dims_done
-    ldr x16, [x25], #8
+    mov x0, x25
+    bl gguf_le_u64
+    mov x16, x0
+    add x25, x25, #8
     cmp x15, #0
     csel x13, x16, x13, eq
     cmp x15, #1
@@ -236,9 +264,15 @@ ft_dims:
     add x15, x15, #1
     b ft_dims
 ft_dims_done:
-    ldr w17, [x25], #4               // ggml_type
-    ldr x16, [x25], #8               // rel data_off
-    cbnz w0, ft_found
+    mov x0, x25
+    bl gguf_le_u32
+    mov w17, w0                      // ggml_type
+    add x25, x25, #4
+    mov x0, x25
+    bl gguf_le_u64
+    mov x16, x0                      // rel data_off
+    add x25, x25, #8
+    cbnz x26, ft_found
     sub x23, x23, #1
     b ft_scan
 
