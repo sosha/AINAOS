@@ -35,7 +35,7 @@ g_board_desc:
     .quad 0                        // BD_OFF_TIMER_OPS_U64
     .quad 0                        // BD_OFF_IRQ_OPS_U64
     .quad 0                        // BD_OFF_I2C_OPS_U64
-    .quad 0                        // BD_OFF_TOUCH_OPS_U64
+    .quad g_mt6795_touch_ops     // BD_OFF_TOUCH_OPS_U64
     .quad 0                        // BD_OFF_FB_OPS_U64
     .quad 0                        // BD_OFF_PANEL_OPS_U64
     .quad 0                        // BD_OFF_BLOCK_OPS_U64
