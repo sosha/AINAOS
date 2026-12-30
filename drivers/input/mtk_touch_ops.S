@@ -16,6 +16,7 @@
 //   - Coordinates clamped to active window [0..max_w-1] x [0..max_h-1]
 
 .include "include/asm_macros.inc"
+.include "include/board_desc.inc"
 .include "include/errno.inc"
 .include "include/input_abi.inc"
 .include "include/ops.inc"
@@ -49,7 +50,8 @@ FUNC_BEGIN mt6795_touch_init
     ldr x19, [x21, #BD_OFF_TOUCH_OPS_U64]  // load ops ptr (should be us!)
 
     // Verify we are the registered touch ops (sanity check)
-    cmp x19, #g_mt6795_touch_ops
+    ADR_ABS x10, g_mt6795_touch_ops
+    cmp x19, x10
     b.ne 1f                              // mismatch = EINVAL
 
     // TODO: Actually map DSI IPU touch registers here
@@ -111,32 +113,6 @@ FUNC_BEGIN mt6795_touch_poll
     ldp x29, x30, [sp], #16
     ret
 FUNC_END mt6795_touch_poll
-
-// ---------------------------------------------------------------------------
-// mt6795_touch_inject_tap(x0 = x, w1 = y) — staged for user-space / uinput
-// Pure convenience: synthesize a touch-down event at given coordinates.
-// ---------------------------------------------------------------------------
-FUNC_BEGIN mt6795_touch_inject_tap
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    stp x19, x20, [sp, #-16]!
-
-    ADR_ABS x9, g_fake_ev
-    mov w10, #INPUT_EV_TOUCH_DOWN
-    str w10, [x9, #EV_OFF_TYPE_U32]
-    str wzr, [x9, #EV_OFF_CODE_U32]
-    str w0,  [x9, #EV_OFF_X_I32]       // x
-    str w1,  [x9, #EV_OFF_Y_I32]       // y
-    mov w10, #1
-    str w10, [x9, #EV_OFF_PRESSURE_U32]
-    str wzr, [x9, #EV_OFF_RESERVED_U32]
-    str xzr, [x9, #EV_OFF_TS_MS_U64]
-    ADR_ABS x9, g_fake_pending
-    str w10, [x9]
-
-    ldp x29, x30, [sp], #16
-    ret
-FUNC_END mt6795_touch_inject_tap
 
 // Convenience: max touch dimensions for MT6795 display
 .equ MAX_TOUCH_X, 1920
