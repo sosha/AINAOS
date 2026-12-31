@@ -142,6 +142,23 @@ pwm_set_level:
     csel x19, x19, x9, le
     cmp x19, #0
     csel x19, xzr, x19, lt
+    // Preserve the latest nonzero level for power-key unblank.
+    cbz x19, 1f
+    lsl x10, x19, #16
+    adrp x9, g_pwm_saved_duty
+    add x9, x9, :lo12:g_pwm_saved_duty
+    str x10, [x9]
+1:
+#ifdef PLATFORM_MT6795
+    // This S6E3HA0 panel uses DCS brightness; DISP_PWM0 is kept in sync
+    // as a fallback for boards whose backlight is PWM driven.
+    mov x0, x19
+    mov x9, #255
+    mul x0, x0, x9
+    mov x9, #1023
+    udiv x0, x0, x9
+    bl s6e3ha0_set_brightness
+#endif
     // CON_1 duty field (bits[28:16]), keep period bits.
     mov x0, #0x14
     bl pwm_rd

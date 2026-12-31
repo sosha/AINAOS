@@ -27,11 +27,12 @@ elf=build/ainaos.qemu.pwrself.elf
 reg=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_pwm_fake_regs" {print "0x"$1}')
 vol=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_settings_volume" {print "0x"$1}')
 bright=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_settings_bright" {print "0x"$1}')
+screen_off=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_settings_screen_off" {print "0x"$1}')
 persist=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_notes_persist_buf" {print "0x"$1}')
 write_log=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_pwm_fake_writes" {print "0x"$1}')
 write_count=$(aarch64-linux-gnu-nm "$elf" | awk '$3=="g_pwm_fake_write_count" {print "0x"$1}')
-if [ -z "$reg" ] || [ -z "$vol" ] || [ -z "$bright" ] || [ -z "$persist" ] || [ -z "$write_log" ] || [ -z "$write_count" ]; then
-    echo "  FAIL: settings symbols missing (reg=$reg vol=$vol bright=$bright persist=$persist writes=$write_log count=$write_count)"
+if [ -z "$reg" ] || [ -z "$vol" ] || [ -z "$bright" ] || [ -z "$screen_off" ] || [ -z "$persist" ] || [ -z "$write_log" ] || [ -z "$write_count" ]; then
+    echo "  FAIL: settings symbols missing (reg=$reg vol=$vol bright=$bright screen_off=$screen_off persist=$persist writes=$write_log count=$write_count)"
     exit 1
 fi
 r=$((16#${reg#0x}))
@@ -94,6 +95,7 @@ send "peek $bright"
 send "peek $persist"
 payload_bright=$(printf '0x%x' $((16#${persist#0x} + 144)))
 payload_volume=$(printf '0x%x' $((16#${persist#0x} + 148)))
+payload_screen=$(printf '0x%x' $((16#${persist#0x} + 152)))
 send "peek $payload_bright"
 send "peek $payload_volume"
 wl=$((16#${write_log#0x}))
@@ -106,6 +108,12 @@ send "peek $seq1"
 send "peek $seq2"
 send "peek $seq3"
 send "peek $write_count"
+send "screen off"
+send "peek $screen_off"
+send "peek $payload_screen"
+send "screen on"
+send "peek $screen_off"
+send "peek $payload_screen"
 
 exec 4>&- 2>/dev/null || true
 kill "$qpid" 2>/dev/null || true
@@ -113,16 +121,18 @@ wait "$qpid" 2>/dev/null || true
 trap - EXIT
 
 grep -qF "screen: settings" "$log" && ok "screen settings selects Settings" || bad "screen settings missing"
+grep -qF "screen: off" "$log" && ok "screen off command blanked display" || bad "screen off command missing"
+grep -qF "screen: on" "$log" && ok "screen on command restored display" || bad "screen on command missing"
 grep -qF "tap: hit=60" "$log" && ok "BRIGHT- tap hit=60" || bad "BRIGHT- hit missing"
 grep -qF "tap: hit=61" "$log" && ok "BRIGHT+ tap hit=61" || bad "BRIGHT+ hit missing"
 grep -qF "tap: hit=63" "$log" && ok "VOL+ tap hit=63" || bad "VOL+ hit missing"
 # CON_1/EN/volume peeks parsed by address (8-byte reads, LE words):
-python3 - "$log" "$con1" "$en0" "$vol" "$bright" "$persist" "$payload_bright" "$payload_volume" "$seq0" "$seq1" "$seq2" "$seq3" "$write_count" <<'PYEOF' \
+python3 - "$log" "$con1" "$en0" "$vol" "$bright" "$screen_off" "$persist" "$payload_bright" "$payload_volume" "$payload_screen" "$seq0" "$seq1" "$seq2" "$seq3" "$write_count" <<'PYEOF' \
     && ok "CON_1 duty sequence 896/1023-clamp/0, EN cleared at idx0, volume=9, persist block has settings" \
     || bad "peeked PWM/volume state wrong"
 import re, sys
 log = open(sys.argv[1], errors="ignore").read()
-con1_a, en_a, vol_a, bright_a, persist_a, payload_bright_a, payload_volume_a, seq0_a, seq1_a, seq2_a, seq3_a, write_count_a = [int(a, 16) for a in sys.argv[2:]]
+con1_a, en_a, vol_a, bright_a, screen_off_a, persist_a, payload_bright_a, payload_volume_a, payload_screen_a, seq0_a, seq1_a, seq2_a, seq3_a, write_count_a = [int(a, 16) for a in sys.argv[2:]]
 vals = {}
 raw64 = {}
 for a, v in re.findall(r"peek 0x([0-9a-fA-F]+) = 0x([0-9a-fA-F]+)", log):
@@ -140,6 +150,8 @@ assert vals.get(vol_a) and vals[vol_a][0] == 8 and vals[vol_a][-1] == 9, vals.ge
 assert vals.get(persist_a) and vals[persist_a][-1] == 0x3130544E, vals.get(persist_a)
 assert vals.get(payload_bright_a) and vals[payload_bright_a][-1] == 0, vals.get(payload_bright_a)
 assert vals.get(payload_volume_a) and vals[payload_volume_a][-1] == 9, vals.get(payload_volume_a)
+assert vals.get(screen_off_a) and vals[screen_off_a][-2:] == [1, 0], vals.get(screen_off_a)
+assert vals.get(payload_screen_a) and vals[payload_screen_a][-2:] == [1, 0], vals.get(payload_screen_a)
 assert raw64.get(seq0_a) and raw64[seq0_a][-1] == 0x000003FF00000014, raw64.get(seq0_a)
 assert raw64.get(seq1_a) and raw64[seq1_a][-1] == 0, raw64.get(seq1_a)
 assert raw64.get(seq2_a) and raw64[seq2_a][-1] == 0x0000000100000008, raw64.get(seq2_a)

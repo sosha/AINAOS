@@ -28,7 +28,7 @@
 .section .bss
 BSS_U64 g_s6e3ha0_dsi_send_fn
 BSS_U32 g_s6e3ha0_brightness
-BSS_U32 g_s6e3ha0_sleeping
+BSS_U32 g_s6e3ha0_power_state       // 0=sleep, 1=blank, 2=on
 
 .section .data
 .balign 8
@@ -41,6 +41,8 @@ g_panel_s6e3ha0_ops:
     .quad s6e3ha0_unblank
     .quad s6e3ha0_sleep
     .quad s6e3ha0_wake
+    .quad s6e3ha0_get_power_state
+    .quad s6e3ha0_set_power_state
 .size g_panel_s6e3ha0_ops, PANEL_OPS_SIZE
 
 .section .text
@@ -65,8 +67,9 @@ dsi_emit:
 FUNC_BEGIN s6e3ha0_init
     stp x29, x30, [sp, #-16]!
     mov x29, sp
-    ADR_ABS x9, g_s6e3ha0_sleeping
-    str wzr, [x9]
+    ADR_ABS x9, g_s6e3ha0_power_state
+    mov w10, #2
+    str w10, [x9]
     mov w0, #DCS_WRCTRLD
     mov w1, #0x20                    // enable brightness control bit (BCTRL)
     bl dsi_emit
@@ -94,6 +97,11 @@ FUNC_BEGIN s6e3ha0_blank
     mov w0, #DCS_DISPOFF
     mov w1, #-1
     bl dsi_emit
+    cbnz w0, 1f
+    ADR_ABS x9, g_s6e3ha0_power_state
+    mov w10, #1
+    str w10, [x9]
+1:
     ldp x29, x30, [sp], #16
     ret
 FUNC_END s6e3ha0_blank
@@ -104,6 +112,11 @@ FUNC_BEGIN s6e3ha0_unblank
     mov w0, #DCS_DISPON
     mov w1, #-1
     bl dsi_emit
+    cbnz w0, 1f
+    ADR_ABS x9, g_s6e3ha0_power_state
+    mov w10, #2
+    str w10, [x9]
+1:
     ldp x29, x30, [sp], #16
     ret
 FUNC_END s6e3ha0_unblank
@@ -119,7 +132,7 @@ FUNC_BEGIN s6e3ha0_sleep
     mov w1, #-1
     bl dsi_emit
     cbnz w0, 1f
-    ADR_ABS x9, g_s6e3ha0_sleeping
+    ADR_ABS x9, g_s6e3ha0_power_state
     mov w10, #1
     str w10, [x9]
 1:
@@ -138,9 +151,28 @@ FUNC_BEGIN s6e3ha0_wake
     mov w1, #-1
     bl dsi_emit
     cbnz w0, 1f
-    ADR_ABS x9, g_s6e3ha0_sleeping
+    ADR_ABS x9, g_s6e3ha0_power_state
     str wzr, [x9]
 1:
     ldp x29, x30, [sp], #16
     ret
 FUNC_END s6e3ha0_wake
+
+// s6e3ha0_get_power_state() -> w0 = 0=sleep, 1=blank, 2=on
+FUNC_BEGIN s6e3ha0_get_power_state
+    ADR_ABS x9, g_s6e3ha0_power_state
+    ldr w0, [x9]
+    ret
+FUNC_END s6e3ha0_get_power_state
+
+// s6e3ha0_set_power_state(w0 = target_state: 0=sleep, 1=blank, 2=on)
+FUNC_BEGIN s6e3ha0_set_power_state
+    cmp w0, #2
+    b.eq s6e3ha0_wake
+    cmp w0, #1
+    b.eq s6e3ha0_blank
+    cmp w0, #0
+    b.eq s6e3ha0_sleep
+    mov w0, #EINVAL
+    ret
+FUNC_END s6e3ha0_set_power_state
