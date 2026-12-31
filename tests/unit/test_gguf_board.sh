@@ -11,7 +11,7 @@ for BOARD in qemu mt6795; do
     LOG="build/test_gguf_${BOARD}.log"
     aarch64-linux-gnu-gcc -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none \
         -I. -T boot/linker.ld -o "$ELF" \
-        tests/harnesses/test_gguf_board.S "platform/${BOARD}/board.S" lib/gguf/parser.S
+        tests/harnesses/test_gguf_board.S "platform/${BOARD}/board.S" lib/gguf/parser.S drivers/input/mtk_touch_ops.S
     rm -f "$LOG"
     timeout 5 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 128M \
         -nographic -nic none -kernel "$ELF" </dev/null >"$LOG" 2>&1 || true

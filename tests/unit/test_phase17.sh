@@ -11,7 +11,8 @@ aarch64-linux-gnu-gcc -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=non
     tests/harnesses/test_phase17.S \
     drivers/display/mtk_dsi_cmdq.S \
     drivers/display/panel_s6e3ha0.S \
-    platform/mt6795/board.S
+    platform/mt6795/board.S \
+    drivers/input/mtk_touch_ops.S
 
 LOG=build/test_phase17.log
 rm -f "$LOG"
