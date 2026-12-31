@@ -136,39 +136,44 @@ irq_timer_no_preempt:
 2:
     // UART RX (issue #22). The ID is platform-specific and stored by
     // uart_rx_init; g_uart_irq = 0 means RX is disabled.
+    and w10, w19, #0x3ff
     adrp x9, g_uart_irq
     add x9, x9, :lo12:g_uart_irq
     ldr x9, [x9]
-    cbz x9, 1f
-    and w10, w19, #0x3ff
+    cbz x9, irq_check_usb0
     cmp w10, w9
-    b.ne 1f
+    b.ne irq_check_usb0
     bl uart_rx_irq
+    b irq_eoi_common
 
+irq_check_usb0:
     // USB0 (SPI 73, #58). g_usb_irq holds the INTID (105) published
     // by usb_irq_init; 0 = disabled.
+    and w10, w19, #0x3ff
     adrp x9, g_usb_irq
     add x9, x9, :lo12:g_usb_irq
     ldr x9, [x9]
-    cbz x9, irq_usb_done
-    and w10, w19, #0x3ff
+    cbz x9, irq_usb_mu3d
     cmp w10, w9
     b.ne irq_usb_mu3d
     bl usb_irq_handler
-irq_usb_done:
+    b irq_eoi_common
+
 irq_usb_mu3d:
-    // MU3D SSUSB (SPI 122, #211/USB backend). Keep its top half separate:
+    // MU3D SSUSB (SPI 122 -> INTID 154). Keep its top half separate:
     // it drains and latches controller status without running CDC service in
     // IRQ context.
+    and w10, w19, #0x3ff
     adrp x9, g_mu3d_usb_irq
     add x9, x9, :lo12:g_mu3d_usb_irq
     ldr x9, [x9]
-    cbz x9, 1f
-    and w10, w19, #0x3ff
+    cbz x9, irq_check_msdc
     cmp w10, w9
-    b.ne 1f
+    b.ne irq_check_msdc
     bl usb_mu3d_irq_handler
+    b irq_eoi_common
 
+irq_check_msdc:
     // MSDC0 data/DMA completion (stock MT6795 DT SPI 79 -> INTID 111).
     and w10, w19, #0x3ff
     cmp w10, #111

@@ -198,7 +198,7 @@ poll_done:
     ldp x29, x30, [sp], #16
     ret
 
-// kpd_dispatch_event(x0 = event) — apply key event cleanly to Slab-Metro UI
+// kpd_dispatch_event(x0 = event) — apply key event cleanly to āinaUI UI
 .global kpd_dispatch_event
 .type kpd_dispatch_event, @function
 kpd_dispatch_event:
@@ -284,7 +284,7 @@ home_long:
     mov x0, #KPD_EVT_LONG
     b evt_done
 
-// Lumen HOME (screen 6, Phase 3): NEXT/PREV cycle tile focus 0..15,
+// āinaUI HOME (screen 6, Phase 3): NEXT/PREV cycle tile focus 0..15,
 // SELECT taps the focused tile, LONG goes to Diagnostics.
 lumen_evt:
     cmp x0, #KPD_EVT_NEXT

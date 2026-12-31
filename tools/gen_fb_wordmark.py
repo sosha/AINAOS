@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the baked Gucina dashboard wordmark bitmap (gui/bridge/fb_wordmark_hal.S).
 
-The LK splash (tools/make_logo.py) and the in-kernel Slab-Metro dashboard
+The LK splash (tools/make_logo.py) and the in-kernel āinaUI dashboard
 hero should carry the same wordmark: "aina" in Gucina Bold and "os" in
 Gucina Regular on a shared baseline (BRAND/splash.png mockup).  The kernel
 runtime is assembly-only with a static 8x8 bitmap font (gui/bridge/fb_font_hal.S),

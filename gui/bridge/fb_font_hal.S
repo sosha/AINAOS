@@ -87,16 +87,21 @@ tpg_ret:
     ldp x29, x30, [sp], #16
     ret
 
-// ttf_clamp_cp(w0 = codepoint) -> w0 = cp if 0x20..0xFF (except 0x7F), else space
-// Leaf; clobbers flags only. (Subset font covers U+0020..U+00FF, #154.)
+// ttf_clamp_cp(w0 = codepoint) -> w0 = cp if 0x20..0xFF (excl. 0x7F) or U+0100..U+0101 (Ā/ā), else space
+// Leaf; clobbers flags only.
 .type ttf_clamp_cp, @function
 ttf_clamp_cp:
+    cmp w0, #0x0100
+    b.eq 2f
+    cmp w0, #0x0101
+    b.eq 2f
     cmp w0, #0x20
     b.lo 1f
     cmp w0, #0xFF
     b.hi 1f
     cmp w0, #0x7F
     b.eq 1f
+2:
     ret
 1:
     mov w0, #0x20
@@ -165,12 +170,17 @@ u8_fallback:
     mov w1, #0x20
     ret
 u8_clamp:
+    cmp w10, #0x0100
+    b.eq u8_ok
+    cmp w10, #0x0101
+    b.eq u8_ok
     cmp w10, #0x20
     b.lo u8_fb2
     cmp w10, #0xFF
     b.hi u8_fb2
     cmp w10, #0x7F
     b.eq u8_fb2
+u8_ok:
     mov w1, w10
     ret
 u8_fb2:

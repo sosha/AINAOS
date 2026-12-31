@@ -504,8 +504,8 @@ ht_tile_loop:
     b.hs ht_tile_next
     cmp x21, #14
     b.ne ht_normal
-    // AINA LLM tile (tile 14, hit 47): open the built-in LLM app (screen 12).
-    // The app owns the prompt buffer and calls llm_host_query() against the resident daemon.
+    // Stoundi tile: open the built-in LLM app (screen 12). The app owns
+    // the prompt buffer and calls llm_host_query() against the resident daemon.
     adrp x9, g_lumen_focus
     add x9, x9, :lo12:g_lumen_focus
     str w21, [x9]

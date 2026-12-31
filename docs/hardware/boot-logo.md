@@ -167,7 +167,7 @@ fastboot flash logo build/logo-ainaos-charge.img
 
 ## In-kernel dashboard wordmark
 
-The HOME screen is now a WP7 start-screen tile grid (6 columns, flat
+The HOME screen is now a āinaUI start-screen tile grid (6 columns, flat
 tiles) with no hero banner, so the baked wordmark is no longer drawn on
 the dashboard — the brand lives in the status strip (`ainaos v0.1`) and
 the LK splash. The bitmap is still available: `aina` in Gucina Bold
@@ -197,7 +197,7 @@ design changes; do not hand-edit it.
   black backgrounds (#122).
 - 2026-12-10: v3 splash (`ø` + swapped wordmark + lowercase right-aligned
   tagline) generated, sha256 `4aae10e4…`; charge image regenerated with
-  BGRA + black frames, sha256 `e873ba14…`. Flashed boot (Metro tranche 1
+  BGRA + black frames, sha256 `e873ba14…`. Flashed boot (āinaUI tranche 1
   dashboard, #125) and charge logo; on-device photos pending.
 - 2026-12-10: #120 verified on device — orange bolt/colours correct
   after the BGRA emit swap (photo evidence). #122 verified: charge

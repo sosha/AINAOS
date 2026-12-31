@@ -531,7 +531,12 @@ pi_tlbi:
     dsb ish
     isb
     // Associate the resident frame with its owning mapping for safe eviction.
+    adrp x11, g_mm_base
+    add x11, x11, :lo12:g_mm_base
+    ldr x11, [x11]
+    cbnz x11, 1f
     movz x11, #0x5A00, lsl #16
+1:
     sub x9, x25, x11
     lsr x9, x9, #12
     adrp x10, mm_page_frames

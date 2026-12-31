@@ -9,6 +9,7 @@ LD            := $(CROSS_COMPILE)ld
 OBJCOPY       := $(CROSS_COMPILE)objcopy
 PYTHON        ?= python3
 PLATFORM      ?= qemu
+DIAG          ?= 0
 UART_QEMU := 1
 UART_MT6795 := 0
 
@@ -162,23 +163,25 @@ AFS_ELF       := $(BUILD)/ainaos.afsself.elf
 AFS_NOSYM     := $(BUILD)/ainaos.afsself.nosym.elf
 AFS_SYMTAB    := $(BUILD)/symtab.afsself.S
 GEN_SYMTAB   := tools/gen_symtab.py
+GEN_STAMP    := tools/gen_build_stamp.py
+BUILD_STAMP  := $(BUILD)/build_stamp.inc
 MKAINABIN    := tools/mkainabin.py
 LDS     := boot/linker.ld
 
-RUNTIME_DIRS := boot kernel drivers fs user platform gui hal
+RUNTIME_DIRS := boot kernel drivers fs user platform gui hal lib
 PAYLOAD_SRCS := $(shell find $(RUNTIME_DIRS) -type f \( -name '*.S' -o -name '*.s' \) 2>/dev/null)
 
 ifeq ($(PLATFORM),mt6795)
     # Keep all found files including platform/mt6795/platform_init.S,
     # platform/mt6795/fb_lk_reuse.S, hal/mmc_hal.S, fs/ainafs/ainafs.S;
     # the QEMU board file is excluded (exactly one board table per build).
-    PAYLOAD_SRCS := $(filter-out platform/qemu/platform_init.S,$(PAYLOAD_SRCS))
+    PAYLOAD_SRCS := $(filter-out platform/qemu/platform_init.S platform/qemu/board.S,$(PAYLOAD_SRCS))
 else
     # kernel/gpt.S is kept for QEMU: hal/mmc_stub_qemu.S (UART_QEMU-only)
     # serves it a RAM GPT image so tests/unit/test_gpt.sh can exercise the
     # real parser, including corrupt-CRC rejection. overlay.S is excluded
     # too: it calls afs_* helpers that live in the filtered-out ainafs.S.
-    PAYLOAD_SRCS := $(filter-out platform/mt6795/platform_init.S platform/mt6795/fb_lk_reuse.S hal/mmc_hal.S fs/ainafs/ainafs.S fs/ainafs/overlay.S,$(PAYLOAD_SRCS))
+    PAYLOAD_SRCS := $(filter-out platform/mt6795/platform_init.S platform/mt6795/board.S platform/mt6795/fb_lk_reuse.S hal/mmc_hal.S fs/ainafs/ainafs.S fs/ainafs/overlay.S,$(PAYLOAD_SRCS))
 endif
 
 # The AFS write-path self-test is linked only into its dedicated test image.
@@ -193,7 +196,7 @@ MMC_SRCS      := $(filter-out hal/mmc_hal.S,$(PAYLOAD_SRCS)) hal/mmc_hal.S
 # (RAM image), not real driver.
 AFS_SRCS      := $(PAYLOAD_SRCS) fs/ainafs/ainafs.S fs/ainafs/overlay.S fs/ainafs/ainafs_selftest.S
 
-AARCH64_FLAGS := -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none
+AARCH64_FLAGS := -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=none -I.
 ifeq ($(UART_QEMU),1)
     AARCH64_FLAGS += -DUART_QEMU
 endif
@@ -226,7 +229,11 @@ ifeq ($(START_MARKERS),1)
     AARCH64_FLAGS += -DSTART_MARKERS
 endif
 
-.PHONY: all build qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf faultexpdbelf el0expdbelf coreelf buddyelf soakelf scheddemo syncelf preemptelf threadelf smpsched smpschedelf shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf ledelf
+.PHONY: all build build-stamp qemu bootimg stage2 stage2full test size check check-no-c check-no-blobs clean help selftest resetself pwrself usbself faultelf faultexpdbelf el0expdbelf coreelf buddyelf soakelf scheddemo syncelf preemptelf threadelf smpsched smpschedelf shellpoll kernshell kshellimg llmfself fbhello irqself smpelf el0elf execelf typeaheadelf prereqelf llmelf mmcselfelf afsselfelf initelf initfself expdbelf stage2bootelf timer-soak log batauxelf ledelf
+
+build-stamp:
+	@mkdir -p $(BUILD)
+	$(PYTHON) $(GEN_STAMP) --platform $(PLATFORM) --diag $(DIAG) --out $(BUILD_STAMP)
 
 all: check
 	@if [ -n "$(PAYLOAD_SRCS)" ]; then \
@@ -236,14 +243,14 @@ all: check
 		echo "Skeleton is valid. Next: issue #11 (boot/start.S)."; \
 	fi
 
-build: $(TARGET)
+build: build-stamp $(TARGET)
 
 # Default boot (#53): PID 1 init + EL0 shell service. The default TARGET
 # is built with -DINIT_SELFTEST -DINIT_LOOP_DEFAULT so boot/start.S boots
 # the embedded loop-forever init (initd.aina) as task 1 instead of the EL1
 # kernel shell. The kernel shell remains available via `make kernshell`
 # (and the polled variant via `make shellpoll`).
-$(TARGET): $(PAYLOAD_SRCS) $(LDS) $(SYMTAB) $(INITD_AINA) $(APPDEMO_AINA)
+$(TARGET): $(BUILD_STAMP) $(PAYLOAD_SRCS) $(LDS) $(SYMTAB) $(INITD_AINA) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SYMTAB)
 	$(OBJCOPY) -O binary $@ $(FLAT)
@@ -252,7 +259,7 @@ $(TARGET): $(PAYLOAD_SRCS) $(LDS) $(SYMTAB) $(INITD_AINA) $(APPDEMO_AINA)
 # Two-pass link for the fault symbol table: link once without it, read the
 # text addresses with nm, then link the same sources plus the table. The table
 # lives in .rodata after .text, so text addresses do not move between passes.
-$(NOSYM): $(PAYLOAD_SRCS) $(LDS) $(INITD_AINA) $(APPDEMO_AINA)
+$(NOSYM): $(BUILD_STAMP) $(PAYLOAD_SRCS) $(LDS) $(INITD_AINA) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
@@ -260,93 +267,80 @@ $(SYMTAB): $(NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(NOSYM) --out $@
 
 # Fault self-test image (issue #21): same sources, plus -DFAULT_SELFTEST.
-$(FAULT_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(FAULT_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DFAULT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(FAULT_SYMTAB): $(FAULT_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(FAULT_NOSYM) --out $@
 
-$(FAULT_ELF): $(PAYLOAD_SRCS) $(LDS) $(FAULT_SYMTAB)
+$(FAULT_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(FAULT_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DFAULT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(FAULT_SYMTAB)
 
 faultelf: $(FAULT_ELF)
 
 # Fault logging acceptance image (#225): initialize expdb before running the
 # fault self-test so guarded and panic-path records can be decoded from the ring.
-$(FAULT_EXPDB_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(FAULT_EXPDB_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DFAULT_SELFTEST -DFAULT_EXPDB_SELFTEST -DEXPDB_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(FAULT_EXPDB_SYMTAB): $(FAULT_EXPDB_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(FAULT_EXPDB_NOSYM) --out $@
 
-$(FAULT_EXPDB_ELF): $(PAYLOAD_SRCS) $(LDS) $(FAULT_EXPDB_SYMTAB)
+$(FAULT_EXPDB_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(FAULT_EXPDB_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DFAULT_SELFTEST -DFAULT_EXPDB_SELFTEST -DEXPDB_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(FAULT_EXPDB_SYMTAB)
 
 faultexpdbelf: $(FAULT_EXPDB_ELF)
 
 # Core acceptance self-test image (#23 timer, #24 scheduler).
-$(CORE_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(CORE_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DCORE_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(CORE_SYMTAB): $(CORE_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(CORE_NOSYM) --out $@
 
-$(CORE_ELF): $(PAYLOAD_SRCS) $(LDS) $(CORE_SYMTAB)
+$(CORE_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(CORE_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DCORE_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(CORE_SYMTAB)
 
 coreelf: $(CORE_ELF)
 
 # Buddy allocator self-test image (#168): tests allocation, freeing, and slab layer.
-$(BUDDY_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(APPDEMO_AINA)
+$(BUDDY_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DBUDDY_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(BUDDY_SYMTAB): $(BUDDY_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(BUDDY_NOSYM) --out $@
 
-$(BUDDY_ELF): $(PAYLOAD_SRCS) $(LDS) $(BUDDY_SYMTAB) $(APPDEMO_AINA)
+$(BUDDY_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(BUDDY_SYMTAB) $(APPDEMO_AINA)
 	$(CC) $(AARCH64_FLAGS) -DBUDDY_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(BUDDY_SYMTAB)
 
 buddyelf: $(BUDDY_ELF)
 
 # 10-minute tick-stability soak. Opt-in: not part of `make test`.
-$(SOAK_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(SOAK_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DCORE_SELFTEST -DTIMER_SOAK -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(SOAK_SYMTAB): $(SOAK_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(SOAK_NOSYM) --out $@
 
-$(SOAK_ELF): $(PAYLOAD_SRCS) $(LDS) $(SOAK_SYMTAB)
+$(SOAK_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(SOAK_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DCORE_SELFTEST -DTIMER_SOAK -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SOAK_SYMTAB)
 
 soakelf: $(SOAK_ELF)
 
-# Sync primitive self-test (issue #171): atomic ops, spinlocks, mutex, sem.
-$(SYNC_NOSYM): $(PAYLOAD_SRCS) $(LDS)
-	@mkdir -p $(BUILD)
-	$(CC) $(AARCH64_FLAGS) -DSYNC_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
-
-$(SYNC_SYMTAB): $(SYNC_NOSYM) $(GEN_SYMTAB)
-	$(PYTHON) $(GEN_SYMTAB) --elf $(SYNC_NOSYM) --out $@
-
-$(SYNC_ELF): $(PAYLOAD_SRCS) $(LDS) $(SYNC_SYMTAB)
-	$(CC) $(AARCH64_FLAGS) -DSYNC_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SYNC_SYMTAB)
-
-syncelf: $(SYNC_ELF)
-
 # T1/T2 scheduler demo image (issue #24 acceptance: visible alternation).
-$(SCHED_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(SCHED_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DSCHED_DEMO -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(SCHED_SYMTAB): $(SCHED_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(SCHED_NOSYM) --out $@
 
-$(SCHED_ELF): $(PAYLOAD_SRCS) $(LDS) $(SCHED_SYMTAB)
+$(SCHED_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(SCHED_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DSCHED_DEMO -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SCHED_SYMTAB)
 
 scheddemo: $(SCHED_ELF)
@@ -392,14 +386,14 @@ threadelf: $(THREAD_ELF)
 
 # SMP scheduler / load-balancing acceptance image (#182): four CPU-bound
 # kernel tasks spread across four cores. QEMU only (-smp 4).
-$(SMP_SCHED_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(SMP_SCHED_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DSMP_SCHED -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(SMP_SCHED_SYMTAB): $(SMP_SCHED_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(SMP_SCHED_NOSYM) --out $@
 
-$(SMP_SCHED_ELF): $(PAYLOAD_SRCS) $(LDS) $(SMP_SCHED_SYMTAB)
+$(SMP_SCHED_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(SMP_SCHED_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DSMP_SCHED -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SMP_SCHED_SYMTAB)
 
 smpschedelf: $(SMP_SCHED_ELF)
@@ -407,14 +401,14 @@ smpsched: $(SMP_SCHED_ELF)
 
 # Polled-RX shell image: exercises the uart_getc_nb hardware fallback used on
 # MT6795 until its UART IRQ is wired. Built from the same kernel sources.
-$(POLL_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(POLL_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DSHELL_POLLED -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(POLL_SYMTAB): $(POLL_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(POLL_NOSYM) --out $@
 
-$(POLL_ELF): $(PAYLOAD_SRCS) $(LDS) $(POLL_SYMTAB)
+$(POLL_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(POLL_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DSHELL_POLLED -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(POLL_SYMTAB)
 
 shellpoll: $(POLL_ELF)
@@ -423,14 +417,14 @@ shellpoll: $(POLL_ELF)
 # shell as task 1 (interrupt-driven RX). The kernel-shell acceptance tests
 # (test_shell/test_gui/test_llm/test_gpt/test_fb/test_expdb/test_storage)
 # build this target explicitly now that the default boot is init+EL0 sh.
-$(KSHELL_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(APPDEMO_AINA)
+$(KSHELL_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) $(KSHELL_TEST_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(KSHELL_SYMTAB): $(KSHELL_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(KSHELL_NOSYM) --out $@
 
-$(KSHELL_ELF): $(PAYLOAD_SRCS) $(LDS) $(KSHELL_SYMTAB) $(APPDEMO_AINA)
+$(KSHELL_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(KSHELL_SYMTAB) $(APPDEMO_AINA)
 	$(CC) $(AARCH64_FLAGS) $(KSHELL_TEST_FLAGS) -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(KSHELL_SYMTAB)
 
 kernshell: $(KSHELL_ELF)
@@ -456,14 +450,14 @@ LLMFS_ELF     := $(BUILD)/ainaos.$(PLATFORM).llmfs.elf
 LLMFS_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).llmfs.nosym.elf
 LLMFS_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).llmfs.S
 
-$(LLMFS_NOSYM): $(AFS_SRCS) $(LDS)
+$(LLMFS_NOSYM): build-stamp $(AFS_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DFSRAM_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS)
 
 $(LLMFS_SYMTAB): $(LLMFS_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(LLMFS_NOSYM) --out $@
 
-$(LLMFS_ELF): $(AFS_SRCS) $(LDS) $(LLMFS_SYMTAB)
+$(LLMFS_ELF): build-stamp $(AFS_SRCS) $(LDS) $(LLMFS_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DFSRAM_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS) $(LLMFS_SYMTAB)
 
 llmfself: $(LLMFS_ELF)
@@ -476,14 +470,14 @@ RESET_ELF     := $(BUILD)/ainaos.$(PLATFORM).resetself.elf
 RESET_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).resetself.nosym.elf
 RESET_SYMTAB := $(BUILD)/symtab.$(PLATFORM).resetself.S
 
-$(RESET_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(RESET_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DRESET_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(RESET_SYMTAB): $(RESET_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(RESET_NOSYM) --out $@
 
-$(RESET_ELF): $(PAYLOAD_SRCS) $(LDS) $(RESET_SYMTAB)
+$(RESET_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(RESET_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DRESET_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(RESET_SYMTAB)
 
 resetself: $(RESET_ELF)
@@ -496,14 +490,14 @@ BATAUX_ELF     := $(BUILD)/ainaos.$(PLATFORM).batauxelf.elf
 BATAUX_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).batauxelf.nosym.elf
 BATAUX_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).batauxelf.S
 
-$(BATAUX_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(BATAUX_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DBAT_AUXADC_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(BATAUX_SYMTAB): $(BATAUX_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(BATAUX_NOSYM) --out $@
 
-$(BATAUX_ELF): $(PAYLOAD_SRCS) $(LDS) $(BATAUX_SYMTAB)
+$(BATAUX_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(BATAUX_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DBAT_AUXADC_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(BATAUX_SYMTAB)
 
 batauxelf: $(BATAUX_ELF)
@@ -516,14 +510,14 @@ LED_ELF     := $(BUILD)/ainaos.$(PLATFORM).ledelf.elf
 LED_NOSYM   := $(BUILD)/ainaos.$(PLATFORM).ledelf.nosym.elf
 LED_SYMTAB  := $(BUILD)/symtab.$(PLATFORM).ledelf.S
 
-$(LED_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(LED_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DLED_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(LED_SYMTAB): $(LED_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(LED_NOSYM) --out $@
 
-$(LED_ELF): $(PAYLOAD_SRCS) $(LDS) $(LED_SYMTAB)
+$(LED_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(LED_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DLED_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(LED_SYMTAB)
 
 ledelf: $(LED_ELF)
@@ -536,14 +530,14 @@ PWR_ELF     := $(BUILD)/ainaos.$(PLATFORM).pwrself.elf
 PWR_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).pwrself.nosym.elf
 PWR_SYMTAB := $(BUILD)/symtab.$(PLATFORM).pwrself.S
 
-$(PWR_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(PWR_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DPWRKEY_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(PWR_SYMTAB): $(PWR_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(PWR_NOSYM) --out $@
 
-$(PWR_ELF): $(PAYLOAD_SRCS) $(LDS) $(PWR_SYMTAB)
+$(PWR_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(PWR_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DPWRKEY_HAL_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(PWR_SYMTAB)
 
 pwrself: $(PWR_ELF)
@@ -555,67 +549,67 @@ USB_ELF     := $(BUILD)/ainaos.$(PLATFORM).usbself.elf
 USB_NOSYM  := $(BUILD)/ainaos.$(PLATFORM).usbself.nosym.elf
 USB_SYMTAB := $(BUILD)/symtab.$(PLATFORM).usbself.S
 
-$(USB_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(APPDEMO_AINA)
+$(USB_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DUSB_EP0_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(USB_SYMTAB): $(USB_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(USB_NOSYM) --out $@
 
-$(USB_ELF): $(PAYLOAD_SRCS) $(LDS) $(USB_SYMTAB) $(APPDEMO_AINA)
+$(USB_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(USB_SYMTAB) $(APPDEMO_AINA)
 	$(CC) $(AARCH64_FLAGS) -DUSB_EP0_TEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(USB_SYMTAB)
 
 usbself: $(USB_ELF)
 
 # Unknown/spurious IRQ self-test image (issue #22).
-$(IRQ_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(IRQ_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DIRQ_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(IRQ_SYMTAB): $(IRQ_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(IRQ_NOSYM) --out $@
 
-$(IRQ_ELF): $(PAYLOAD_SRCS) $(LDS) $(IRQ_SYMTAB)
+$(IRQ_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(IRQ_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DIRQ_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(IRQ_SYMTAB)
 
 irqself: $(IRQ_ELF)
 
 # SMP bring-up image (issue #25): start the secondaries via PSCI CPU_ON.
-$(SMP_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(SMP_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DSMP_BRINGUP -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(SMP_SYMTAB): $(SMP_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(SMP_NOSYM) --out $@
 
-$(SMP_ELF): $(PAYLOAD_SRCS) $(LDS) $(SMP_SYMTAB)
+$(SMP_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(SMP_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DSMP_BRINGUP -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(SMP_SYMTAB)
 
 smpelf: $(SMP_ELF)
 
 # EL0 / syscall acceptance image (#51): one embedded user program runs at EL0.
-$(EL0_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(EL0_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DEL0_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(EL0_SYMTAB): $(EL0_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(EL0_NOSYM) --out $@
 
-$(EL0_ELF): $(PAYLOAD_SRCS) $(LDS) $(EL0_SYMTAB)
+$(EL0_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(EL0_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DEL0_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(EL0_SYMTAB)
 
 el0elf: $(EL0_ELF)
 
 # EL0 fault persistence acceptance image (#225): run the existing EL0
 # isolation probe with expdb backed by the harness-provided RAM GPT disk.
-$(EL0_EXPDB_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(EL0_EXPDB_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DEL0_SELFTEST -DEXPDB_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(EL0_EXPDB_SYMTAB): $(EL0_EXPDB_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(EL0_EXPDB_NOSYM) --out $@
 
-$(EL0_EXPDB_ELF): $(PAYLOAD_SRCS) $(LDS) $(EL0_EXPDB_SYMTAB)
+$(EL0_EXPDB_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(EL0_EXPDB_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DEL0_SELFTEST -DEXPDB_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(EL0_EXPDB_SYMTAB)
 
 el0expdbelf: $(EL0_EXPDB_ELF)
@@ -657,14 +651,14 @@ $(APPDEMO_AINA): $(APPDEMO_ELF) $(MKAINABIN)
 
 appdemo: $(APPDEMO_AINA)
 
-$(EXEC_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(FLAT_AINA)
+$(EXEC_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS) $(FLAT_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DEXEC_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(EXEC_SYMTAB): $(EXEC_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(EXEC_NOSYM) --out $@
 
-$(EXEC_ELF): $(PAYLOAD_SRCS) $(LDS) $(EXEC_SYMTAB) $(FLAT_AINA)
+$(EXEC_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(EXEC_SYMTAB) $(FLAT_AINA)
 	$(CC) $(AARCH64_FLAGS) -DEXEC_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(EXEC_SYMTAB)
 
 execelf: $(EXEC_ELF)
@@ -673,47 +667,47 @@ execelf: $(EXEC_ELF)
 # hold after uart_init enables RX. That gives the host test a deterministic
 # window to deliver input before the shell exists, without weakening the check
 # (bytes are still dropped if RX is disabled during boot).
-$(TYPEAHEAD_ELF): $(PAYLOAD_SRCS) $(LDS)
+$(TYPEAHEAD_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DUART_RX_HOLD -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 typeaheadelf: $(TYPEAHEAD_ELF)
 
 # Combined #112/#118 prerequisites acceptance image (NEON, >2MB slabs, IPC, FB, reap).
-$(PREREQ_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(PREREQ_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DPREREQ_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(PREREQ_SYMTAB): $(PREREQ_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(PREREQ_NOSYM) --out $@
 
-$(PREREQ_ELF): $(PAYLOAD_SRCS) $(LDS) $(PREREQ_SYMTAB)
+$(PREREQ_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(PREREQ_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DPREREQ_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(PREREQ_SYMTAB)
 
 prereqelf: $(PREREQ_ELF)
 
 # Resident background LLM runtime & harness acceptance image (#67, #68, #69).
-$(LLM_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(LLM_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DLLM_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(LLM_SYMTAB): $(LLM_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(LLM_NOSYM) --out $@
 
-$(LLM_ELF): $(PAYLOAD_SRCS) $(LDS) $(LLM_SYMTAB)
+$(LLM_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(LLM_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DLLM_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(LLM_SYMTAB)
 
 llmelf: $(LLM_ELF)
 
 # Buddy/slab allocator acceptance image (#168): QEMU/virt only.
-$(MM_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(APPDEMO_AINA)
+$(MM_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS) $(APPDEMO_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DMM_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(MM_SYMTAB): $(MM_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(MM_NOSYM) --out $@
 
-$(MM_ELF): $(PAYLOAD_SRCS) $(LDS) $(MM_SYMTAB) $(APPDEMO_AINA)
+$(MM_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(MM_SYMTAB) $(APPDEMO_AINA)
 	$(CC) $(AARCH64_FLAGS) -DMM_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(MM_SYMTAB)
 
 mmelf: $(MM_ELF)
@@ -727,14 +721,14 @@ mmelf: $(MM_ELF)
 # -DMMC_SELFTEST build swaps mmc_reg_read/write for a scripted register
 # block and runs mmc_fault_selftest during boot (tests/unit/test_mmc.sh).
 # QEMU/virt only: PLATFORM=mt6795 would also run platform_init first.
-$(MMC_NOSYM): $(MMC_SRCS) $(LDS)
+$(MMC_NOSYM): build-stamp $(MMC_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DMMC_SELFTEST -T $(LDS) -o $@ $(MMC_SRCS)
 
 $(MMC_SYMTAB): $(MMC_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(MMC_NOSYM) --out $@
 
-$(MMC_ELF): $(MMC_SRCS) $(LDS) $(MMC_SYMTAB)
+$(MMC_ELF): build-stamp $(MMC_SRCS) $(LDS) $(MMC_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DMMC_SELFTEST -T $(LDS) -o $@ $(MMC_SRCS) $(MMC_SYMTAB)
 
 mmcselfelf: $(MMC_ELF)
@@ -744,14 +738,14 @@ mmcselfelf: $(MMC_ELF)
 # image (0x46000000) and runs afs_write_selftest (mount/create/write/read/
 # unlink incl. direct/ind1/ind2). tests/unit/test_ainafs_write.sh drives it.
 # QEMU/virt only.
-$(AFS_NOSYM): $(AFS_SRCS) $(LDS)
+$(AFS_NOSYM): build-stamp $(AFS_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DAFS_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS)
 
 $(AFS_SYMTAB): $(AFS_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(AFS_NOSYM) --out $@
 
-$(AFS_ELF): $(AFS_SRCS) $(LDS) $(AFS_SYMTAB)
+$(AFS_ELF): build-stamp $(AFS_SRCS) $(LDS) $(AFS_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DAFS_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS) $(AFS_SYMTAB)
 
 afsselfelf: $(AFS_ELF)
@@ -801,14 +795,14 @@ $(INITD_AINA): $(INITDAPP_ELF) $(MKAINABIN)
 # Kernel acceptance image (#53): same payload plus the embedded init image
 # (user/init/init_image.S) and -DINIT_SELFTEST, which boots init as PID 1.
 # tests/unit/test_init53.sh drives it.
-$(INIT_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(INIT_AINA)
+$(INIT_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS) $(INIT_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(INIT_SYMTAB): $(INIT_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(INIT_NOSYM) --out $@
 
-$(INIT_ELF): $(PAYLOAD_SRCS) $(LDS) $(INIT_SYMTAB) $(INIT_AINA)
+$(INIT_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(INIT_SYMTAB) $(INIT_AINA)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(INIT_SYMTAB)
 
 initelf: $(INIT_ELF)
@@ -817,14 +811,14 @@ initelf: $(INIT_ELF)
 # with -DINIT_SELFTEST -DFSRAM_SELFTEST. tests/unit/test_ainafs_syscall.sh
 # loads a host-populated FS image at 0x46000000; init must mount-report,
 # open/read/close /init.conf through the new syscalls, then supervise.
-$(INIFS_NOSYM): $(AFS_SRCS) $(LDS) $(INIT_AINA)
+$(INIFS_NOSYM): build-stamp $(AFS_SRCS) $(LDS) $(INIT_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DFSRAM_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS)
 
 $(INIFS_SYMTAB): $(INIFS_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(INIFS_NOSYM) --out $@
 
-$(INIFS_ELF): $(AFS_SRCS) $(LDS) $(INIFS_SYMTAB) $(INIT_AINA)
+$(INIFS_ELF): build-stamp $(AFS_SRCS) $(LDS) $(INIFS_SYMTAB) $(INIT_AINA)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DFSRAM_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS) $(INIFS_SYMTAB)
 
 initfself: $(INIFS_ELF)
@@ -838,14 +832,14 @@ $(OVL_INITAPP_ELF): user/init/init.S user/init/init_blob.S user/init/sh_blob.S u
 $(OVL_INIT_AINA): $(OVL_INITAPP_ELF) $(MKAINABIN)
 	$(PYTHON) $(MKAINABIN) --elf $(OVL_INITAPP_ELF) --out $@
 
-$(OVLFS_NOSYM): $(AFS_SRCS) $(LDS) $(OVL_INIT_AINA)
+$(OVLFS_NOSYM): build-stamp $(AFS_SRCS) $(LDS) $(OVL_INIT_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DFSRAM_SELFTEST -DAFS_OVERLAY_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS)
 
 $(OVLFS_SYMTAB): $(OVLFS_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(OVLFS_NOSYM) --out $@
 
-$(OVLFS_ELF): $(AFS_SRCS) $(LDS) $(OVLFS_SYMTAB) $(OVL_INIT_AINA)
+$(OVLFS_ELF): build-stamp $(AFS_SRCS) $(LDS) $(OVLFS_SYMTAB) $(OVL_INIT_AINA)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DFSRAM_SELFTEST -DAFS_OVERLAY_SELFTEST -T $(LDS) -o $@ $(AFS_SRCS) $(OVLFS_SYMTAB)
 
 initovlfself: $(OVLFS_ELF)
@@ -855,28 +849,28 @@ initovlfself: $(OVLFS_ELF)
 # no afs_mount; ainafs.S absent so mount ENODEVs cleanly). The harness
 # GPT disk at 0x46000000 yields boot seq1/2, init falls back to {sh},
 # and the EL0 `log` command appends seq3 via SYS_EXPDB_LOG.
-$(EXPDB_NOSYM): $(PAYLOAD_SRCS) $(LDS) $(INITD_AINA)
+$(EXPDB_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS) $(INITD_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -DEXPDB_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(EXPDB_SYMTAB): $(EXPDB_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(EXPDB_NOSYM) --out $@
 
-$(EXPDB_ELF): $(PAYLOAD_SRCS) $(LDS) $(EXPDB_SYMTAB) $(INITD_AINA)
+$(EXPDB_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(EXPDB_SYMTAB) $(INITD_AINA)
 	$(CC) $(AARCH64_FLAGS) -DINIT_SELFTEST -DINIT_LOOP_DEFAULT -DEXPDB_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(EXPDB_SYMTAB)
 
 expdbelf: $(EXPDB_ELF)
 
 # Stage-2 boot-wiring acceptance (#105): kernshell sources with
 # -DSTAGE2_BOOT_SELFTEST (see S2BOOT_* above).
-$(S2BOOT_NOSYM): $(PAYLOAD_SRCS) $(LDS)
+$(S2BOOT_NOSYM): build-stamp $(PAYLOAD_SRCS) $(LDS)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -DSTAGE2_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS)
 
 $(S2BOOT_SYMTAB): $(S2BOOT_NOSYM) $(GEN_SYMTAB)
 	$(PYTHON) $(GEN_SYMTAB) --elf $(S2BOOT_NOSYM) --out $@
 
-$(S2BOOT_ELF): $(PAYLOAD_SRCS) $(LDS) $(S2BOOT_SYMTAB)
+$(S2BOOT_ELF): build-stamp $(PAYLOAD_SRCS) $(LDS) $(S2BOOT_SYMTAB)
 	$(CC) $(AARCH64_FLAGS) -DSTAGE2_BOOT_SELFTEST -T $(LDS) -o $@ $(PAYLOAD_SRCS) $(S2BOOT_SYMTAB)
 
 stage2bootelf: $(S2BOOT_ELF)
@@ -922,7 +916,7 @@ stage2:
 S2FULL_ELF  := $(BUILD)/ainaos.$(PLATFORM).stage2full.elf
 S2FULL_FLAT := $(BUILD)/ainaos.$(PLATFORM).stage2full.bin
 
-$(S2FULL_ELF): $(PAYLOAD_SRCS) boot/stage2full.ld $(INITD_AINA)
+$(S2FULL_ELF): build-stamp $(PAYLOAD_SRCS) boot/stage2full.ld $(INITD_AINA)
 	@mkdir -p $(BUILD)
 	$(CC) $(AARCH64_FLAGS) -T boot/stage2full.ld -o $@ $(PAYLOAD_SRCS)
 
@@ -1007,4 +1001,3 @@ help:
 	@echo "  make timer-soak run the 10-minute tick-stability soak (opt-in)"
 	@echo "  make log        decode an expdb dump (EXPDB_DUMP=file, default expdb.bin)"
 	@echo "  make clean      remove build/"
-

@@ -160,12 +160,6 @@ platform_init:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
 
-    // ---- Diagnostic: platform_init entered — purple stripe at Y=20 ----
-    mov x0, #20
-    movz w1, #0x00FF
-    movk w1, #0xFF00, lsl #16        // 0xFF0000FF purple
-    bl fb_stripe_early
-
     bl board_mm_init
     bl board_irq_init                // x0 = 123 (ignored; start.S re-reads it)
 
@@ -178,22 +172,9 @@ platform_init:
     bl usb_cdc_init
 
 platform_usb_init_done:
-    // Probe LK DTB & active DISP_OVL0 framebuffer and render initial Slab-Metro UI.
+    // Probe LK DTB & active DISP_OVL0 framebuffer and render initial āinaUI HOME.
     bl fb_lk_probe
-
-    // ---- Diagnostic: after fb_lk_probe — blue stripe at Y=60 ----
-    mov x0, #60
-    movz w1, #0x0000
-    movk w1, #0xFF00, lsl #16        // 0xFF0000FF blue
-    bl fb_stripe_early
-
     bl fb_ui_render
-
-    // ---- Diagnostic: after fb_ui_render — cyan stripe at Y=80 ----
-    mov x0, #80
-    movz w1, #0xFFFF
-    movk w1, #0x0000, lsl #16        // 0xFF00FFFF cyan
-    bl fb_stripe_early
 
     ldp x29, x30, [sp], #16
     ret

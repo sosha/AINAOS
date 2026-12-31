@@ -1,6 +1,6 @@
-// gui/logic/tab_bar.S — Lumen tab bar for HOME (Phase 3).
+// gui/logic/tab_bar.S — āinaUI tab bar for HOME (Phase 3).
 //
-// Screen 6 (Lumen HOME) chrome, split from home_screen.S: the top tab bar
+// Screen 6 (āinaUI HOME) chrome, split from home_screen.S: the top tab bar
 // ([ Home | Apps | People | Settings ], active = white + accent underline).
 // All geometry derives from g_fb_width/g_fb_height via gui_fb_init — no
 // immediates for panel size. Diagnostics (screen 0) does not use this file.
@@ -248,7 +248,7 @@ fmt2dec:
     ret
 
 // (Bottom nav bar removed: the panel has hardware buttons below it;
-// Lumen tiles use the full height. Back = LONG VolDown -> Diagnostics.)
+// āinaUI tiles use the full height. Back = LONG VolDown -> Diagnostics.)
 
 .section .rodata
 lumen_tab_labels:

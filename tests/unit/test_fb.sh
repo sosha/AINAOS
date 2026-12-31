@@ -1,9 +1,9 @@
 #!/bin/bash
-# Unit test: Slab-Metro framebuffer renderer, font blitter, and console capture (#38).
+# Unit test: āinaUI framebuffer renderer, font blitter, and console capture (#38).
 #
 # Boots QEMU virt with 512M RAM, prints a console marker, renders the 1440x2560
-# Slab-Metro dashboard at 0x48000000 via `ui 48000000`, and verifies pixel
-# values across background, harness bar, Metro tiles, and rendered console text.
+# āinaUI dashboard at 0x48000000 via `ui 48000000`, and verifies pixel
+# values across background, harness bar, āinaUI tiles, and rendered console text.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -84,7 +84,7 @@ send "$log" 3 "ui"                    || true
 send "$log" 3 "ui xyz"                || true
 send "$log" 3 "echo fb-console-probe" || true
 send "$log" 3 "ui 48000000"           || true
-send "$log" 3 "screen diagnostics"  || true   # Phase 3: boot default is Lumen HOME; dashboard is Diagnostics
+send "$log" 3 "screen diagnostics"  || true   # Phase 3: boot default is āinaUI HOME; dashboard is Diagnostics
 # Verify background ink (#141414 -> 0xFF141414), Harness tile orange (#FF6A2B),
 # Core tile orange, the flat #1E1E1E telemetry tiles (IRQ/Memory/eMMC), the
 # console tile + its PAPER header glyph, and the dark Settings tile (#125).
@@ -97,7 +97,7 @@ send "$log" 3 "$(peek_at 1000 1204)"       || true
 send "$log" 3 "$(peek_at 900 2016)"       || true
 send "$log" 3 "$(peek_at 34 1624)"       || true
 send "$log" 3 "$(peek_at 500 2286)"       || true
-# WP7 pivot header (#125 tranche 3): drawer closed -> CORE active (orange
+# āinaUI pivot header (#125 tranche 3): drawer closed -> CORE active (orange
 # underline at y214..219); CAPTURE title has no underline yet (ink gap).
 send "$log" 3 "$(peek_at 100 216)"       || true
 send "$log" 3 "$(peek_at 300 216)"       || true
@@ -105,7 +105,7 @@ send "$log" 3 "$(peek_at 300 216)"       || true
 send "$log" 3 "$(peek_at 1177 31)"       || true
 send "$log" 3 "$(peek_at 1158 47)"       || true
 send "$log" 3 "$(peek_at 1364 33)"       || true
-# Metro tranche 2 (#125): lock screen (ink ground + orange pill),
+# āinaUI tranche 2 (#125): lock screen (ink ground + orange pill),
 # harness workspace (dark title/card/chips), CAPTURE drawer (dark card + lilac bar).
 send "$log" 3 "screen lock"     || true
 send "$log" 3 "ui"              || true
@@ -116,7 +116,7 @@ send "$log" 3 "ui"              || true
 send "$log" 3 "$(peek_at 1200 140)"   || true
 send "$log" 3 "$(peek_at 100 300)"   || true
 send "$log" 3 "$(peek_at 60 800)"    || true
-send "$log" 3 "screen diagnostics" || true   # Phase 3: screen home = Lumen HOME now
+send "$log" 3 "screen diagnostics" || true   # Phase 3: screen home = āinaUI HOME now
 send "$log" 3 "drawer capture"  || true
 send "$log" 3 "ui"              || true
 send "$log" 3 "$(peek_at 450 1110)"  || true
@@ -162,7 +162,7 @@ expect() {
 
 expect "ui: fb=0x0000000048000000"       "ui reports boot-published fake fb (platform_init, #56)"
 expect "bad hex"                         "ui rejects malformed address"
-expect "ui: fb=0x0000000048000000"       "ui rendered Slab-Metro dashboard at 0x48000000"
+expect "ui: fb=0x0000000048000000"       "ui rendered āinaUI dashboard at 0x48000000"
 expect "peek 0x0000000048000000 = 0xFF141414FF141414" "background ink (#141414)"
 expect "peek 0x000000004817BB50 = 0xFF2B6AFFFF2B6AFF" "orange Harness tile (#FF6A2B)"
 expect "peek 0x00000000481A40A0 = 0xFF2B6AFFFF2B6AFF" "orange Core tile (#FF6A2B)"
@@ -172,7 +172,7 @@ expect "peek 0x000000004869E1A0 = 0xFF1E1E1EFF1E1E1E" "dark eMMC tile (#1E1E1E)"
 expect "peek 0x0000000048B13E10 = 0xFF1E1E1EFF1E1E1E" "dark Console tile (#1E1E1E)"
 expect "peek 0x00000000488EBC88 = 0xFF1E1E1EFF1E1E1E" "console PAPER header glyph pixel (updated for 15-tile grid)"
 expect "peek 0x0000000048C8F2D0 = 0xFF1E1E1EFF1E1E1E" "dark Settings tile (#1E1E1E)"
-# WP7 pivot header (#125 tranche 3): CORE active underline orange, CAPTURE
+# āinaUI pivot header (#125 tranche 3): CORE active underline orange, CAPTURE
 # underline absent (ink) while grid shows; lilac + ink-gap under CAPTURE
 # drawer; CORE tap (hit 7) restores tiles + orange underline.
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 216*FB_STRIDE + 100*4))) = 0xFF2B6AFFFF2B6AFF" "pivot CORE underline orange (drawer closed) #125t3"
@@ -183,7 +183,7 @@ expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 1110*FB_STRIDE + 450*4))) = 
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 31*FB_STRIDE + 1177*4))) = 0xFF2B6AFFFF2B6AFF" "SIM1 crossed-out slash orange (#124)"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 47*FB_STRIDE + 1158*4))) = 0xFFBCC5C9FFBCC5C9" "SIM1 signal bars muted (#124)"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 33*FB_STRIDE + 1364*4))) = 0xFFBCC5C9FFBCC5C9" "battery outline muted (#124)"
-# Metro tranche 2 (#125): lock ink ground + orange pill, harness dark
+# āinaUI tranche 2 (#125): lock ink ground + orange pill, harness dark
 # title/card/chip, drawer dark card + lilac accent bar.
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 900*FB_STRIDE + 20*4))) = 0xFF141414FF141414" "lock ink ground (no bands) #125t2"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 2380*FB_STRIDE + 100*4))) = 0xFF2B6AFFFF2B6AFF" "lock orange push-up pill #125t2"
@@ -208,7 +208,7 @@ expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 40*FB_STRIDE + 1356*4))) = 0
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 40*FB_STRIDE + 1373*4))) = 0xFF7B6B5BFFFDFAF7" "START battery fill ends at 95% #125t4"
 
 if [ "$fail" -eq 0 ]; then
-    echo "RESULT: PASS (Slab-Metro tiles, harness bar, console buffer, RGBA8888 verified)"
+    echo "RESULT: PASS (āinaUI tiles, harness bar, console buffer, RGBA8888 verified)"
     exit 0
 fi
 

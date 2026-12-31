@@ -1,6 +1,6 @@
 #!/bin/bash
-# Unit test: Lumen HOME screen (screen 6, Phase 3) — black canvas, tab bar,
-# rounded blue gradient Metro tiles, bottom nav — and that Diagnostics
+# Unit test: āinaUI HOME screen (screen 6, Phase 3) — black canvas, tab bar,
+# rounded blue gradient āinaUI tiles, bottom nav — and that Diagnostics
 # (screen 0, orange) is unchanged and reachable via Back nav / `harness`.
 # Boot default must be HOME: the first peeks run with no `screen` command.
 set -eu
@@ -72,7 +72,7 @@ wait_for 'AINAOS> ' 100 || true
 send "debug on"             || true
 send "ui 48000000"          || true
 
-# ---- Boot default = Lumen HOME (no screen command sent yet) ----
+# ---- Boot default = āinaUI HOME (no screen command sent yet) ----
 send "$(peek_at 5 5)"       || true     # tab bar: #0A0A0A @ alpha220 over black
 send "$(peek_at 720 110)"   || true     # black canvas gap below tab bar
 send "$(peek_at 200 121)"   || true     # Phone tile gradient top row (#00A0DC as AABBGGRR 0xFFDCA000)
@@ -101,13 +101,13 @@ send "kpd 1 650"            || true     # LONG -> evt=4 -> Diagnostics
 send "$(peek_at 0 0)"       || true     # Diagnostics ink canvas
 send "$(peek_at 900 400)"   || true     # Diagnostics orange Harness tile (fill-only spot, #125t3 geometry)
 
-# ---- Shell: screen home = Lumen, harness = Diagnostics ----
+# ---- Shell: screen home = āinaUI, harness = Diagnostics ----
 send "screen home"          || true
-send "$(peek_at 720 110)"   || true     # Lumen black canvas again
+send "$(peek_at 720 110)"   || true     # āinaUI black canvas again
 send "harness"              || true
 send "$(peek_at 0 0)"       || true     # Diagnostics ink again
 
-# ---- Keypad on Lumen HOME: NEXT focus outline, LONG -> Diagnostics ----
+# ---- Keypad on āinaUI HOME: NEXT focus outline, LONG -> Diagnostics ----
 send "screen home"          || true
 send "kpd 1"                || true     # NEXT: focus Phone(0) -> Camera(1)
 send "$(peek_at 501 125)"   || true     # Camera tile white focus outline
@@ -117,15 +117,15 @@ send "$(peek_at 0 0)"       || true     # Diagnostics ink canvas
 # ---- HW regression: fb_blend_fill stride load must be 32-bit ----
 # g_fb_stride (u32) sits directly below g_fb_ovl_en (u32, =1 on MT6795,
 # =0 on QEMU). A 64-bit load merged ovl_en into the stride high half:
-# ~4 GiB stride, abort on tab-bar row 1, Lumen never blits (on-device
+# ~4 GiB stride, abort on tab-bar row 1, āinaUI never blits (on-device
 # boot hang, QEMU masked it). Simulate the HW neighbour value here.
 ovl_en_addr=$(nm build/ainaos.qemu.kshell.elf 2>/dev/null | awk '$3=="g_fb_ovl_en"{print $1}')
 if [ -n "$ovl_en_addr" ]; then
     send "poke 0x$ovl_en_addr 1" || true
     if send "screen home"; then
-        echo "  ok: Lumen renders with g_fb_ovl_en=1 (HW blend_fill stride regression)"
+        echo "  ok: āinaUI renders with g_fb_ovl_en=1 (HW blend_fill stride regression)"
     else
-        echo "  FAIL: Lumen render hung with g_fb_ovl_en=1 (blend_fill stride regression)"
+        echo "  FAIL: āinaUI render hung with g_fb_ovl_en=1 (blend_fill stride regression)"
         fail=1
     fi
     send "$(peek_at 300 93)" || true     # Apps underline accent spot
@@ -158,14 +158,14 @@ expect "tap: hit=25"          "tap Home tab hit id 25"
 expect "tap: hit=28"          "tap Settings tab hit id 28"
 expect "0xFF141414FF141414"   "Diagnostics ink canvas unchanged after HOME round-trip"
 expect "0xFF2B6AFFFF2B6AFF"   "Diagnostics orange tile unchanged (no blue in Diagnostics)"
-expect "screen: home"         "screen home selects Lumen HOME"
+expect "screen: home"         "screen home selects āinaUI HOME"
 expect "harness: diagnostics" "shell harness jumps to Diagnostics"
-expect "kpd: evt=1"           "keypad NEXT on Lumen HOME emits event 1"
-expect "0xFFFFFFFFFFFFFFFF"   "Lumen focus outline on Camera tile after NEXT"
-expect "kpd: evt=4"           "keypad LONG on Lumen HOME emits event 4"
+expect "kpd: evt=1"           "keypad NEXT on āinaUI HOME emits event 1"
+expect "0xFFFFFFFFFFFFFFFF"   "āinaUI focus outline on Camera tile after NEXT"
+expect "kpd: evt=4"           "keypad LONG on āinaUI HOME emits event 4"
 
 if [ "$fail" -eq 0 ]; then
-    echo "RESULT: PASS (Lumen HOME boot default, tabs/nav/tile taps, Diagnostics preserved)"
+    echo "RESULT: PASS (āinaUI HOME boot default, tabs/nav/tile taps, Diagnostics preserved)"
     exit 0
 fi
 

@@ -3407,7 +3407,7 @@ do_screen:
     mov x0, x20
     adr x1, arg_home
     bl str_eq
-    mov w21, #6                      // Phase 3: home = Lumen HOME (diagnostics = 0)
+    mov w21, #6                      // Phase 3: home = āinaUI HOME (diagnostics = 0)
     cbnz w0, 1f
     mov x0, x20
     adr x1, arg_lock
@@ -4615,7 +4615,7 @@ msg_help:
            "  peek <hex>        read 64-bit word (guarded)\r\n" \
            "  poke <hex> <hex>  write 64-bit word (guarded)\r\n" \
            "  debug [on|off]    enable/disable peek and poke\r\n" \
-           "  ui [hex]          render Slab-Metro dashboard\r\n" \
+           "  ui [hex]          render āinaUI dashboard\r\n" \
            "  llm [prompt]      run resident NEON LLM inference\r\n" \
            "  llm bench [n]     benchmark tok/s, n tokens (default 32)\r\n" \
            "  llm stats         LLM telemetry (tok/s, queue depth, KV cache)\r\n" \
@@ -4624,7 +4624,7 @@ msg_help:
            "  screen <mode>     home | start | diagnostics | lock | harness | console | demo\r\n" \
            "  harness           jump to Diagnostics dashboard (screen 0)\r\n" \
            "  drawer <tab>      core | capture | tools | system\r\n" \
-           "  focus <0..11>     move WP7 tile focus ring\r\n" \
+           "  focus <0..11>     move āinaUI tile focus ring\r\n" \
            "  kpd [m [ms]]      MT6795 keypad status or debounced test\r\n" \
            "  touch [poll|inject ...|x y [hi]]  Synaptics I2C2 probe/poll/decode\r\n" \
            "  i2c scan [bus]    scan MT6795 I2C bus 0..4 for ACKing slaves\r\n" \

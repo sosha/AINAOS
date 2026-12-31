@@ -11,6 +11,7 @@
 .equ U3D_EPIER,           0x84
 .equ U3D_LV1IER,          0x04
 .equ U3D_LV1IESR,         0x08
+.equ U3D_LV1IECR,         0x0C
 .equ U3D_BMU_INTR,        0x01
 .equ U3D_MAC2_INTR,       0x10
 .equ U3D_EP0CSR,          0x100
@@ -833,7 +834,12 @@ usb_mu3d_cdc_service:
     adrp x9, g_usb_cdc_tx_tail
     add x9, x9, :lo12:g_usb_cdc_tx_tail
     str x21, [x9]
-9:  ldp x21, x22, [sp], #16
+9:
+    // Re-arm MU3D level-1 sources after cooperative service drains CSRs.
+    mov x0, #U3D_LV1IESR
+    mov w1, #(U3D_BMU_INTR | U3D_MAC2_INTR)
+    bl usb_mu3d_wr
+    ldp x21, x22, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     mov x0, #0
@@ -860,6 +866,12 @@ usb_mu3d_irq_handler:
     ldr w19, [x9, #U3D_LV1IER]
     ldr w20, [x9, #0x00]
     and w20, w20, w19
+    cbz w20, 3f
+    // SPI 122 is level-sensitive and endpoint CSRs are drained in thread
+    // context (usb_mu3d_cdc_service). Mask the asserted LV1 sources here
+    // to prevent an instant IRQ storm on CPU0; cdc_service re-arms them.
+    str w20, [x9, #U3D_LV1IECR]
+    dsb sy
     tst w20, #U3D_BMU_INTR
     b.eq 1f
     ldr w10, [x9, #U3D_EPIER]

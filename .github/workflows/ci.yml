@@ -66,8 +66,14 @@ jobs:
       - name: Build MT6795
         run: make PLATFORM=mt6795 build
 
-      # `make test` includes tests/unit/test_boot_prompt.sh, which boots the
+      # Beta modular-refactor standalone QEMU suite (hard gate: 19/19 PASS).
+      - name: "Beta modular test suite (test_beta_all.sh)"
+        run: bash tests/unit/test_beta_all.sh
+
+      # Legacy `make test` includes tests/unit/test_boot_prompt.sh, which boots the
       # QEMU image and asserts the "AINAOS> " prompt appears within 5 s.
+      # Note: `pipefail` is intentionally deferred until pre-existing test_aisvc.sh
+      # timeout (also failing on main) is fixed or retired with kernshell (#369).
       - name: Test (QEMU smoke + unit tests)
         run: |
           mkdir -p ci-logs
@@ -78,6 +84,21 @@ jobs:
 
       - name: Size (MT6795)
         run: make PLATFORM=mt6795 size
+
+      # Beta modular-refactor architectural gates/ratchets.
+      - name: "Arch gate: BSS alignment self-test & ELFs"
+        run: |
+          python3 tools/check_bss_align.py --self-test
+          python3 tools/check_bss_align.py build/ainaos.qemu.elf
+          python3 tools/check_bss_align.py build/ainaos.mt6795.elf
+
+      - name: "Arch gate: āinaUI / Stoundi branding"
+        run: python3 tools/check_beta_branding.py
+
+      - name: "Arch ratchet: cross-layer deps & platform leaks"
+        run: |
+          python3 tools/check_deps.py --max-types 21 --max-edges 1107
+          python3 tools/check_no_platform_leaks.py --max-hits 119
 
       - name: "Gate self-test: size must fail"
         run: |

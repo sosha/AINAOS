@@ -5,7 +5,7 @@
 # aina_fb_info/aina_fb_flush wrappers, direct mapped-FB writes,
 # readback self-check), installs it as /bin/custom in a RAM AINA-FS
 # image, and boots the init+FS acceptance image. Init must exec the
-# distinct /bin/custom binary by path; fbhello draws a Metro-style
+# distinct /bin/custom binary by path; fbhello draws a āinaUI-style
 # composition (ink bg, orange border, card panel, lime accent,
 # checker strip), flushes, reads pixels back and prints
 # "FBHELLO: PASS" before exiting 0.
