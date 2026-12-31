@@ -141,9 +141,9 @@ wait "$qpid" 2>/dev/null || true
 # LED/expdb markers in start.S; was dropped=5 at 67e88de, dropped=2
 # before the touch bring-up added marker logs) before the shell sets a
 # real base. That counter survives expdb_init.
-grep -qF "expdb: valid=1 base=173312 seq=2 slot=1 records=0 written=1 werr=0 dropped=6" "$log" \
+grep -qF "expdb: valid=1 base=173312 seq=2 slot=1 records=0 written=1 werr=0 dropped=7" "$log" \
     && ok "first expdb command: init ok at expdb+8MiB (lba 173312), seq=1 logged" \
-    || bad "first expdb status line mismatch (want valid=1 base=173312 seq=2 slot=1 records=0 written=1 werr=0 dropped=6)"
+    || bad "first expdb status line mismatch (want valid=1 base=173312 seq=2 slot=1 records=0 written=1 werr=0 dropped=7)"
 grep -qF "expdb: valid=1 base=173312 seq=3 slot=2 records=1 written=1" "$log" \
     && ok "second expdb command: re-scan resumed at seq=2 (persistence), logged seq=2" \
     || bad "second expdb status line mismatch (want seq=3 slot=2 records=1)"

@@ -294,7 +294,7 @@ home_render_lumen:
 
     mov x21, #0                          // idx
 hr_loop:
-    cmp x21, #16
+    cmp x21, #15
     b.hs hr_navbar
     mov w0, w21
     bl home_tile_box                     // x0=x x1=y x2=w x3=h
@@ -487,7 +487,7 @@ ht_nav:
 ht_tiles:
     mov x21, #0                          // idx
 ht_tile_loop:
-    cmp x21, #16
+    cmp x21, #15
     b.hs ht_miss
     mov w0, w21
     bl home_tile_box                     // x0=x x1=y x2=w x3=h
@@ -502,12 +502,10 @@ ht_tile_loop:
     add x10, x1, x3
     cmp x20, x10
     b.hs ht_tile_next
-    cmp x21, #15
-    b.eq ht_appdemo
     cmp x21, #14
     b.ne ht_normal
-    // AINA LLM tile: open the built-in LLM app (screen 12). The app owns
-    // the prompt buffer and calls llm_host_query() against the resident daemon.
+    // AINA LLM tile (tile 14, hit 47): open the built-in LLM app (screen 12).
+    // The app owns the prompt buffer and calls llm_host_query() against the resident daemon.
     adrp x9, g_lumen_focus
     add x9, x9, :lo12:g_lumen_focus
     str w21, [x9]
@@ -522,31 +520,6 @@ ht_tile_loop:
     mov w0, #12
     bl ui_set_screen
     mov x0, #47
-    b ht_ret
-ht_appdemo:
-    // AppDemo tile (#56): launch the windowed EL0 demo app by touch.
-    adrp x9, g_lumen_focus
-    add x9, x9, :lo12:g_lumen_focus
-    str w21, [x9]
-    adrp x9, g_lumen_focus_set
-    add x9, x9, :lo12:g_lumen_focus_set
-    mov w10, #1
-    str w10, [x9]
-    adrp x9, g_lumen_pressed_p1
-    add x9, x9, :lo12:g_lumen_pressed_p1
-    str wzr, [x9]
-    adrp x0, lumen_cap_appdemo
-    add x0, x0, :lo12:lumen_cap_appdemo
-    mov x1, #2                         // caller class 2 = GUI tap (#142)
-    bl cap_invoke                      // x0 = app pid (>0) or -errno
-    cmp x0, #0
-    b.gt 1f
-    bl fb_ui_render                    // launch failed: show HOME as usual
-    b 2f
-1:                                     // launched: app window owns the screen;
-                                     // do NOT re-render HOME over its composite
-2:
-    mov x0, #45
     b ht_ret
 ht_normal:
     adrp x9, g_lumen_focus
@@ -605,8 +578,7 @@ lumen_tiles:
     TILE 0, 4, 2, 2, -1, 0, lumen_lbl_xbox
     TILE 2, 4, 1, 1, -1, 0, lumen_lbl_bing
     TILE 2, 5, 1, 1, -1, 0, lumen_lbl_weather
-    TILE 0, 6, 2, 1, -1, 0, lumen_lbl_llm
-    TILE 2, 6, 1, 1, -1, 0, lumen_lbl_appdemo
+    TILE 0, 6, 3, 1, -1, 0, lumen_lbl_llm
 lumen_lbl_phone:   .asciz "Phone"
 lumen_lbl_camera:  .asciz "Camera"
 lumen_lbl_photos:  .asciz "Photos"
@@ -622,7 +594,6 @@ lumen_lbl_xbox:    .asciz "Xbox"
 lumen_lbl_bing:    .asciz "Bing"
 lumen_lbl_weather: .asciz "Weather"
 lumen_lbl_llm:     .asciz "AINA LLM"
-lumen_lbl_appdemo: .asciz "AppDemo"
 lumen_cap_appdemo: .asciz "APP.DEMO"
 lumen_cal_num:     .asciz "22"
 lumen_quotes_body: .asciz "Words can have different inte..."

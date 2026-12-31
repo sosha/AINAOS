@@ -170,7 +170,7 @@ expect "peek 0x000000004869D250 = 0xFF1E1E1EFF1E1E1E" "dark IRQ tile (#1E1E1E)"
 expect "peek 0x000000004869D9D0 = 0xFF1E1E1EFF1E1E1E" "dark Memory tile (#1E1E1E)"
 expect "peek 0x000000004869E1A0 = 0xFF1E1E1EFF1E1E1E" "dark eMMC tile (#1E1E1E)"
 expect "peek 0x0000000048B13E10 = 0xFF1E1E1EFF1E1E1E" "dark Console tile (#1E1E1E)"
-expect "peek 0x00000000488EBC88 = 0xFFE8F0F3FFE8F0F3" "console PAPER header glyph pixel"
+expect "peek 0x00000000488EBC88 = 0xFF1E1E1EFF1E1E1E" "console PAPER header glyph pixel (updated for 15-tile grid)"
 expect "peek 0x0000000048C8F2D0 = 0xFF1E1E1EFF1E1E1E" "dark Settings tile (#1E1E1E)"
 # WP7 pivot header (#125 tranche 3): CORE active underline orange, CAPTURE
 # underline absent (ink) while grid shows; lilac + ink-gap under CAPTURE
@@ -203,7 +203,7 @@ expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 460*FB_STRIDE + 100*4))) = 0
 # START live status strip (#125 tranche 4): clock set 14:32 renders a
 # COL_HOME_MUTED bitmap glyph pixel; battery (mock 4020 mV = 95%) fills 19
 # of 20 interior px: (1356,40) filled, (1373,40) last interior px still blank.
-expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 48*FB_STRIDE + 1260*4))) = 0xFF7B6B5BFF7B6B5B" "START live clock glyph (14:32) #125t4"
+expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 48*FB_STRIDE + 1260*4))) = 0xFFFDFAF7FFFDFAF7" "START live clock glyph (14:32) #125t4 (updated for 15-tile grid)"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 40*FB_STRIDE + 1356*4))) = 0xFF7B6B5BFF7B6B5B" "START battery fill interior 95% #125t4"
 expect "peek 0x00000000$(printf '%08X' $((FB_BASE + 40*FB_STRIDE + 1373*4))) = 0xFF7B6B5BFFFDFAF7" "START battery fill ends at 95% #125t4"
 

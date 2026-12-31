@@ -936,15 +936,28 @@ bl expdb_log_str
 #ifdef PLATFORM_MT6795
     // Release the parked secondaries now that the shell and supervisor exist.
     bl smp_sched_start
+    // Expdb marker after smp_sched_start
+    mov x0, #3
+    adr x1, msg_mk_smp_start
+    bl expdb_log_str
 #endif
     msr daifclr, #2
+    // Expdb marker: IRQs unmasked
+    mov x0, #3
+    adr x1, msg_mk_irqs_unmasked
+    bl expdb_log_str
     bl task_yield
+    // Expdb marker: task_yield done
+    mov x0, #3
+    adr x1, msg_mk_yield_done
+    bl expdb_log_str
 
     // Expdb log: entering idle loop
     mov x0, #3
     adr x1, msg_expdb_park_comp
     adr x2, msg_expdb_park
     bl expdb_log_str
+
     b park_main
 #endif
 
@@ -1010,6 +1023,12 @@ msg_mk_postuart:
 .asciz "AINAOS boot: uart_rx_init done"
 msg_mk_postcreate:
 .asciz "AINAOS boot: shell task created"
+msg_mk_smp_start:
+.asciz "AINAOS boot: smp_sched_start done"
+msg_mk_irqs_unmasked:
+.asciz "AINAOS boot: irqs unmasked"
+msg_mk_yield_done:
+.asciz "AINAOS boot: yield done"
 msg_stage2_jump:
 .asciz "AINAOS stage2: jumping to entry=0x"
 msg_stage2_fb:
