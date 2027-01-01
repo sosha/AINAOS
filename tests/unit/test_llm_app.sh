@@ -115,7 +115,25 @@ send "tap 300 1650"         || true     # s = 115
 send "peek 0x$state_addr"   || true     # state=0 len=6
 send "peek 0x$prompt_addr"  || true     # "status\0\0"
 
+# Shift is one-shot; symbols and number layouts are persistent until toggled.
+send "tap 850 2130"         || true     # clear
+send "tap 80 1890"          || true     # SHIFT layout
+send "tap 210 1410"         || true     # uppercase W
+send "tap 850 2130"         || true     # clear
+send "tap 80 2130"          || true     # QWERTY -> symbols
+send "tap 50 1410"          || true     # symbol '1'
+send "tap 80 2130"          || true     # symbols -> numbers
+send "tap 1300 1410"        || true     # number '0'
+send "tap 80 2130"          || true     # numbers -> QWERTY
+send "tap 850 2130"         || true     # clear
+
 # ---- ASK (hit 202): daemon runs transformer -> structured reply -----------
+send "tap 300 1650"         || true     # type status again
+send "tap 650 1410"         || true
+send "tap 160 1650"         || true
+send "tap 650 1410"         || true
+send "tap 930 1410"         || true
+send "tap 300 1650"         || true
 send "tap 1206 2130"        || true
 wait_for "LLM: prompt='status'" 300 || true
 wait_for 'AINA:OK [ACT:SYS.INFO]' 300 || true
@@ -197,6 +215,11 @@ expect "tap: hit=115"                                     "keyboard tap emits 's
 expect "tap: hit=116"                                     "keyboard tap emits 't' (ASCII 116)"
 expect "tap: hit=97"                                      "keyboard tap emits 'a' (ASCII 97)"
 expect "tap: hit=117"                                     "keyboard tap emits 'u' (ASCII 117)"
+expect "tap: hit=204"                                     "SHIFT layout control is delivered"
+expect "tap: hit=87"                                      "shifted keyboard tap emits 'W' (ASCII 87)"
+expect "tap: hit=205"                                     "layout control is delivered"
+expect "tap: hit=49"                                      "symbols layout emits '1' (ASCII 49)"
+expect "tap: hit=48"                                      "numbers layout emits '0' (ASCII 48)"
 expect "= 0x0000000600000000"                             "prompt length 6, idle state after typing status"
 expect "= 0x0000737574617473"                             "prompt buffer holds 'status'"
 expect "tap: hit=202"                                     "ASK button tap (hit 202)"

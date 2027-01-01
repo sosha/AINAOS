@@ -11,7 +11,7 @@
 .equ CAP_CALLS_OFF,   40
 .equ CAP_POLICY_OFF,  48
 .equ CAP_SIZE,        56
-.equ CAP_COUNT,       2
+.equ CAP_COUNT,       3
 
 // Per-capability caller policy (#142): cap_invoke x1 = caller class
 // (0=shell keyboard, 1=daemon action path, 2=GUI tap, 3=other).
@@ -30,6 +30,8 @@ g_cap_table:
     // shell (0) and GUI tile tap (2) still launch. (#142 permission gate;
     // state gate at cap_invoke ensures LIVE only.)
     .quad cap_id_app,   cap_nm_app,   cap_st_live, cap_pr_app,   cap_fn_app,   0, CAP_POLICY_NO_DAEMON
+    // APP.STOUNDI is a GUI-only screen launch capability (#362).
+    .quad cap_id_stoundi, cap_nm_stoundi, cap_st_live, cap_pr_stoundi, cap_fn_stoundi, 0, CAP_POLICY_NO_DAEMON
 
 .section .bss
 .balign 8
@@ -136,6 +138,11 @@ cap_fn_sys:
     ldp x21, xzr, [sp], #16
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
+    ret
+
+// cap_fn_stoundi(x0 = cap_entry_ptr) -> success; screen transition stays in screen_mgr.
+cap_fn_stoundi:
+    mov x0, #0
     ret
 
 // cap_fn_app(x0 = cap_entry_ptr) -> launch the windowed EL0 demo app
@@ -367,6 +374,10 @@ cap_pr_sys:  .asciz "status"
 cap_id_app:  .asciz "APP.DEMO"
 cap_nm_app:  .asciz "Windowed Demo App"
 cap_pr_app:  .asciz "appdemo"
+ .global cap_id_stoundi
+cap_id_stoundi: .asciz "APP.STOUNDI"
+cap_nm_stoundi: .asciz "Stoundi Chat Screen"
+cap_pr_stoundi: .asciz "stoundi"
 
 cap_st_live: .asciz "LIVE"
 

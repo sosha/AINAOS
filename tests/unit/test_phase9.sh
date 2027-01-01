@@ -18,4 +18,4 @@ timeout 5 qemu-system-aarch64 -M virt -cpu cortex-a53 -m 128M \
 
 cat "$LOG"
 grep -q "PHASE9_TEST: PASS" "$LOG" || { echo "RESULT: FAIL"; exit 1; }
-echo "RESULT: PASS"
+echo "RESULT: PASS (keyboard layouts, slider, clipped fb_draw, UART)"

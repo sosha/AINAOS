@@ -1,0 +1,10 @@
+<screen id="settings" screen_id="11" width="1440" height="2560">
+  <stack dir="column" gap="48" pad="48">
+    <button id="home" w="200" h="120" hit="203" text="HOME" theme="AINAUI_C_CARD" />
+    <label id="title" w="100%" h="112" text="Settings" theme="AINAUI_C_PAPER" />
+    <slider id="brightness" w="100%" h="140" hit="60" bind="brightness" theme="AINAUI_C_BLUE" />
+    <button id="screen_off" w="100%" h="140" hit="61" text="Screen Off" theme="AINAUI_C_CARD" />
+    <button id="power_off" w="100%" h="140" hit="62" text="Power Off" theme="AINAUI_C_CARD" />
+    <button id="reboot" w="100%" h="140" hit="63" text="Reboot" theme="AINAUI_C_CARD" />
+  </stack>
+</screen>

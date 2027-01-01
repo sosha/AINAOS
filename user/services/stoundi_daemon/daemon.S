@@ -58,7 +58,7 @@ FUNC_BEGIN stoundi_daemon_step
     mov w9, #STOUNDI_STATUS_BUSY
     str w9, [x19, #ST_OFF_STATUS_U32]
 
-    // Call pluggable inference callback
+    // Call pluggable inference callback (prompt in SHM, reply dst in SHM)
     add x0, x19, #ST_OFF_PROMPT_BUF
     add x1, x19, #ST_OFF_REPLY_BUF
     mov x2, #ST_REPLY_CAP

@@ -27,6 +27,7 @@ TESTS=(
     test_phase19
     test_phase21_entry
     test_gui_dirty_subjects
+    test_ui_layout
 )
 
 pass=0

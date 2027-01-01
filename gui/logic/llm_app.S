@@ -55,6 +55,9 @@ g_llm_reply:
 .global g_llm_gen
 g_llm_gen:
     .zero 64                         // copied from SHM_GEN (telemetry/tests)
+.global g_llm_layout
+g_llm_layout:
+    .zero 4                          // 0=qwerty, 1=shift, 2=symbols, 3=numbers
 
 .section .rodata
 .balign 4
@@ -70,14 +73,20 @@ llm_txt_try:         .asciz "TRY: STATUS / CAM / WIFI / PHONE / FP"
 llm_txt_space:       .asciz "SPACE"
 llm_txt_clear:       .asciz "CLEAR"
 llm_txt_ask:         .asciz "ASK"
+llm_txt_shift:       .asciz "SHIFT"
+llm_txt_layout_num:  .asciz "123"
+llm_txt_layout_abc:  .asciz "ABC"
 llm_txt_del:         .asciz "DEL"
 llm_txt_foot_ready:  .asciz "LLM READY - TAP KEYS TO TYPE"
 llm_txt_foot_busy:   .asciz "LLM WORKING..."
 llm_txt_foot_ok:     .asciz "LLM REPLY SHOWN"
 llm_txt_foot_err:    .asciz "LLM ERROR"
-llm_kb_row0:         .ascii "qwertyuiop"
-llm_kb_row1:         .ascii "asdfghjkl"
-llm_kb_row2:         .ascii "zxcvbnm"
+.balign 8
+llm_kb_row_table:
+    .quad kb_row0, kb_row1, kb_row2
+    .quad kb_row0_shift, kb_row1_shift, kb_row2_shift
+    .quad kb_row0_sym, kb_row1_sym, kb_row2_sym
+    .quad kb_row0_num, kb_row1_num, kb_row2_num
 
 .section .text
 .align 4
@@ -93,6 +102,19 @@ llm_app_reset:
     str xzr, [x9], #8
     subs x10, x10, #1
     b.ne 1b
+    adrp x9, g_llm_layout
+    add x9, x9, :lo12:g_llm_layout
+    str wzr, [x9]
+    ret
+
+// llm_keyboard_row_ptr(w0=mode, w1=row) -> x0=key string.
+.type llm_keyboard_row_ptr, @function
+llm_keyboard_row_ptr:
+    add w2, w0, w0, lsl #1
+    add w2, w2, w1
+    adrp x9, llm_kb_row_table
+    add x9, x9, :lo12:llm_kb_row_table
+    ldr x0, [x9, x2, lsl #3]
     ret
 
 // llm_clear_reply() - prompt edits invalidate the previous reply card.
@@ -388,9 +410,17 @@ lr_reply_done:
     bl gui_fb_draw_text_aa
 
     // ---- On-screen keyboard --------------------------------------------
+    adrp x9, g_llm_layout
+    add x9, x9, :lo12:g_llm_layout
+    ldr w19, [x9]
     mov x0, #26
     mov x1, #KB_Y0
-    adr x2, llm_kb_row0
+    mov w0, w19
+    mov w1, #0
+    bl llm_keyboard_row_ptr
+    mov x2, x0
+    mov x0, #26
+    mov x1, #KB_Y0
     mov x3, #10
     LOAD32 w4, C_PAPER
     LOAD32 w5, C_INK
@@ -399,26 +429,46 @@ lr_reply_done:
 
     mov x0, #96
     mov x1, #(KB_Y0 + KB_PITCH_Y)
-    adr x2, llm_kb_row1
+    mov w0, w19
+    mov w1, #1
+    bl llm_keyboard_row_ptr
+    mov x2, x0
+    mov x0, #96
+    mov x1, #(KB_Y0 + KB_PITCH_Y)
     mov x3, #9
     LOAD32 w4, C_PAPER
     LOAD32 w5, C_INK
     mov x6, #72
     bl llm_draw_row
 
-    mov x0, #236
+    mov x0, #166
     mov x1, #(KB_Y0 + 2 * KB_PITCH_Y)
-    adr x2, llm_kb_row2
+    mov w0, w19
+    mov w1, #2
+    bl llm_keyboard_row_ptr
+    mov x2, x0
+    mov x0, #166
+    mov x1, #(KB_Y0 + 2 * KB_PITCH_Y)
     mov x3, #7
     LOAD32 w4, C_PAPER
     LOAD32 w5, C_INK
     mov x6, #72
     bl llm_draw_row
 
-    // DEL key at the end of row 2.
-    mov x0, #1220
+    // SHIFT key at the left, DEL at the end of row 2.
+    mov x0, #24
     mov x1, #(KB_Y0 + 2 * KB_PITCH_Y)
-    mov x2, #192
+    mov x2, #130
+    mov x3, #KB_KEY_H
+    LOAD32 w4, C_SLATE
+    LOAD32 w5, C_PAPER
+    adr x6, llm_txt_shift
+    mov w7, #40
+    bl llm_draw_key
+
+    mov x0, #1146
+    mov x1, #(KB_Y0 + 2 * KB_PITCH_Y)
+    mov x2, #244
     mov x3, #KB_KEY_H
     LOAD32 w4, C_SLATE
     LOAD32 w5, C_PAPER
@@ -426,10 +476,23 @@ lr_reply_done:
     mov w7, #48
     bl llm_draw_key
 
-    // Row 3: SPACE / CLEAR / ASK.
+    // Row 3: layout toggle / SPACE / CLEAR / ASK.
     mov x0, #24
     mov x1, #(KB_Y0 + 3 * KB_PITCH_Y)
-    mov x2, #676
+    mov x2, #146
+    mov x3, #KB_KEY_H
+    LOAD32 w4, C_SLATE
+    LOAD32 w5, C_PAPER
+    adr x6, llm_txt_layout_num
+    cmp w19, #2
+    adr x9, llm_txt_layout_abc
+    csel x6, x9, x6, hs
+    mov w7, #40
+    bl llm_draw_key
+
+    mov x0, #180
+    mov x1, #(KB_Y0 + 3 * KB_PITCH_Y)
+    mov x2, #520
     mov x3, #KB_KEY_H
     LOAD32 w4, C_PAPER
     LOAD32 w5, C_INK
@@ -508,73 +571,58 @@ llm_app_tap:
     b lt_ret
 
 lt_keys:
-    cmp x20, #KB_Y0
-    b.lo lt_miss
-    cmp x20, #(KB_Y0 + 3 * KB_PITCH_Y + KB_KEY_H)
-    b.hs lt_miss
-    sub x9, x20, #KB_Y0
-    mov x10, #KB_PITCH_Y
-    udiv x21, x9, x10                // row 0..3
-    msub x9, x21, x10, x9            // y within row
-    cmp x9, #KB_KEY_H
-    b.hs lt_miss
-    cmp x21, #0
-    b.eq lt_row0
-    cmp x21, #1
-    b.eq lt_row1
-    cmp x21, #2
-    b.eq lt_row2
-    b lt_row3
-
-lt_row0:
-    adr x12, llm_kb_row0
-    mov x13, #10
-    mov x14, #26
-    b lt_letters
-lt_row1:
-    adr x12, llm_kb_row1
-    mov x13, #9
-    mov x14, #96
-    b lt_letters
-lt_row2:
-    cmp x19, #1220
-    b.lo lt_row2_letters
-    cmp x19, #1412
-    b.hs lt_miss
-    b lt_del
-lt_row2_letters:
-    adr x12, llm_kb_row2
-    mov x13, #7
-    mov x14, #236
-lt_letters:
-    cmp x19, x14
-    b.lo lt_miss
-    sub x9, x19, x14
-    mov x10, #KB_PITCH_X
-    udiv x15, x9, x10                // col
-    msub x9, x15, x10, x9            // x within key
-    cmp x9, #KB_KEY_W
-    b.hs lt_miss
-    cmp x15, x13
-    b.hs lt_miss
-    ldrb w21, [x12, x15]             // ASCII char
+    mov w0, w19
+    mov w1, w20
+    adrp x9, g_llm_layout
+    add x9, x9, :lo12:g_llm_layout
+    ldr w2, [x9]
+    bl ainaui_kb_hit_test
+    mov w21, w0
+    cbz w21, lt_miss
+    cmp w21, #204
+    b.eq lt_shift
+    cmp w21, #205
+    b.eq lt_layout
+    cmp w21, #200
+    b.eq lt_del
+    cmp w21, #201
+    b.eq lt_clear
+    cmp w21, #202
+    b.eq lt_ask
     b lt_append
 
-lt_row3:
-    cmp x19, #700
-    b.lo lt_space
-    cmp x19, #980
-    b.lo lt_clear
-    cmp x19, #1000
-    b.lo lt_miss
-    cmp x19, #1412
-    b.hs lt_miss
-    b lt_ask
-lt_space:
-    cmp x19, #24
-    b.lo lt_miss
-    mov w21, #0x20
-    b lt_append
+lt_shift:
+    adrp x9, g_llm_layout
+    add x9, x9, :lo12:g_llm_layout
+    ldr w10, [x9]
+    cmp w10, #1
+    csel w10, wzr, w10, eq
+    cset w10, ne
+    str w10, [x9]
+    bl fb_ui_render
+    mov x0, #204
+    b lt_ret
+
+lt_layout:
+    adrp x9, g_llm_layout
+    add x9, x9, :lo12:g_llm_layout
+    ldr w10, [x9]
+    cmp w10, #2
+    b.eq lt_layout_numbers
+    cmp w10, #3
+    b.eq lt_layout_qwerty
+    mov w10, #2
+    b lt_layout_store
+lt_layout_numbers:
+    mov w10, #3
+    b lt_layout_store
+lt_layout_qwerty:
+    mov w10, #0
+lt_layout_store:
+    str w10, [x9]
+    bl fb_ui_render
+    mov x0, #205
+    b lt_ret
 
 lt_append:
     adrp x9, g_llm_len
@@ -588,6 +636,13 @@ lt_append:
     add w10, w10, #1
     str w10, [x9]
     strb wzr, [x11, x10]
+    adrp x9, g_llm_layout
+    add x9, x9, :lo12:g_llm_layout
+    ldr w10, [x9]
+    cmp w10, #1
+    b.ne 1f
+    str wzr, [x9]                    // SHIFT is one-shot.
+1:
     bl llm_clear_reply
     bl fb_ui_render
     mov x0, x21
