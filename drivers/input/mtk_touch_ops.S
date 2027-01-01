@@ -1,19 +1,9 @@
-// drivers/input/mtk_touch_ops.S — MediaTek MT6795 DSI touchscreen driver.
-// Implements touch_ops vtable for the MT6795 S6E3HA0 panel interface.
+// MT6795 touch_ops bridge for an RMI4 F12 record source.
 //
-// Touch hardware: Synaptics RMI4 F12 over DSI interface.
-// See: drivers/input/rmi4_decode.S for the pure decoder.
-//      include/input_abi.inc for event layout.
-//      include/ops.inc for TOUCH_OPS_* definitions.
-//
-// g_board_desc.TOUCH_OPS_U64 -> g_mt6795_touch_ops
-//
-// Protocol:
-//   - DSI touch panel sends 8-byte finger records over DSI IPU
-//   - Record format: [status(x0)][x_lo(x1)][x_hi(x2)][y_lo(x3)][y_hi(x4)][z(x5)][wx(x6)][wy(x7)]
-//   - status bit 0 = finger present (authoritative)
-//   - x = (x_hi << 8) | x_lo, y = (y_hi << 8) | y_lo
-//   - Coordinates clamped to active window [0..max_w-1] x [0..max_h-1]
+// The board must bind a transport callback before boot. The callback fills an
+// 8-byte F12 record and returns E_OK, or returns EAGAIN when no record is
+// pending. Keeping transport separate from decoding lets boards use their
+// actual I2C/IRQ wiring without inventing a DSI touch FIFO.
 
 .include "include/asm_macros.inc"
 .include "include/board_desc.inc"
@@ -21,101 +11,91 @@
 .include "include/input_abi.inc"
 .include "include/ops.inc"
 
-// ---------------------------------------------------------------------------
-// g_mt6795_touch_ops — touch_ops vtable published via g_board_desc.
-// TOUCH_OPS_SIZE = 16 bytes (2 x 8-byte function pointers)
-// ---------------------------------------------------------------------------
+.section .bss
+.balign 8
+g_mt6795_touch_read_fn: .zero 8
+g_mt6795_touch_prev_down: .zero 4
+g_mt6795_touch_initialized: .zero 4
+g_mt6795_touch_record: .zero 8
+g_mt6795_touch_event: .zero EV_SIZE
+
 .section .data
-.align 8
+.balign 8
 .global g_mt6795_touch_ops
 .type g_mt6795_touch_ops, @object
 g_mt6795_touch_ops:
-    .quad mt6795_touch_init    // TOUCH_OPS_INIT (0x00)
-    .quad mt6795_touch_poll    // TOUCH_OPS_POLL  (0x08)
-.size g_mt6795_touch_ops, . - g_mt6795_touch_ops
+    .quad mt6795_touch_init
+    .quad mt6795_touch_poll
+.size g_mt6795_touch_ops, TOUCH_OPS_SIZE
 
-// ---------------------------------------------------------------------------
-// mt6795_touch_init() -> w0 = E_OK / EINVAL
-// Platform init: map DSI IPU registers, verify panel is awake, return ops ptr.
-// ---------------------------------------------------------------------------
+.section .text
+// mt6795_touch_bind_reader(x0 = callback(record8_ptr) -> E_OK/EAGAIN/error)
+FUNC_BEGIN mt6795_touch_bind_reader
+    ADR_ABS x9, g_mt6795_touch_read_fn
+    str x0, [x9]
+    ret
+FUNC_END mt6795_touch_bind_reader
+
+// mt6795_touch_init() -> E_OK only when the board published us and has a
+// record source. Missing hardware is reported as ENODEV, not fake success.
 FUNC_BEGIN mt6795_touch_init
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    stp x19, x20, [sp, #-16]!
-    stp x21, x22, [sp, #-16]!
-
-    // Read base/address from g_board_desc (populated by boardbringup)
-    adrp x21, g_board_desc
-    add x21, x21, :lo12:g_board_desc
-    ldr x19, [x21, #BD_OFF_TOUCH_OPS_U64]  // load ops ptr (should be us!)
-
-    // Verify we are the registered touch ops (sanity check)
-    ADR_ABS x10, g_mt6795_touch_ops
-    cmp x19, x10
-    b.ne 1f                              // mismatch = EINVAL
-
-    // TODO: Actually map DSI IPU touch registers here
-    // For now: mark initialized and enable polling path
-
+    ADR_ABS x9, g_board_desc
+    ldr x10, [x9, #BD_OFF_TOUCH_OPS_U64]
+    ADR_ABS x11, g_mt6795_touch_ops
+    cmp x10, x11
+    b.ne 1f
+    ADR_ABS x9, g_mt6795_touch_read_fn
+    ldr x10, [x9]
+    cbz x10, 1f
+    ADR_ABS x9, g_mt6795_touch_prev_down
+    str wzr, [x9]
+    ADR_ABS x9, g_mt6795_touch_initialized
+    mov w10, #1
+    str w10, [x9]
     mov w0, #E_OK
-    b 2f
-
+    ret
 1:
-    mov w0, #EINVAL
-
-2:
-    ldp x21, x22, [sp], #16
-    ldp x19, x20, [sp], #16
-    ldp x29, x30, [sp], #16
+    mov w0, #ENODEV
     ret
 FUNC_END mt6795_touch_init
 
-// ---------------------------------------------------------------------------
-// mt6795_touch_poll() -> w0 = E_OK / EAGAIN / ENODEV
-// Core loop: read DSI IPU touch FIFO, decode RMI4 F12 records,
-//           push input_event(s) via input_push_event, return status.
-// ---------------------------------------------------------------------------
+// mt6795_touch_poll() -> E_OK when an event was queued, EAGAIN when idle,
+// transport error otherwise.
 FUNC_BEGIN mt6795_touch_poll
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     stp x19, x20, [sp, #-16]!
-    stp x21, x22, [sp, #-16]!
+    ADR_ABS x9, g_mt6795_touch_initialized
+    ldr w10, [x9]
+    cbz w10, touch_no_device
+    ADR_ABS x9, g_mt6795_touch_read_fn
+    ldr x19, [x9]
+    cbz x19, touch_no_device
+    ADR_ABS x0, g_mt6795_touch_record
+    blr x19
+    cbnz w0, touch_return
 
-    // Check if touch hardware is ready (simulate for now)
-    // TODO: Replace with actual DSI IPU register read
-    // ldr w1, [x0, #DSI_TOUCH_STATUS_REG]
+    ADR_ABS x0, g_mt6795_touch_record
+    mov w1, #1440
+    mov w2, #2560
+    ADR_ABS x3, g_mt6795_touch_prev_down
+    ADR_ABS x4, g_mt6795_touch_event
+    mov x5, xzr
+    bl rmi4_decode_f12_rec
+    cbz w0, touch_idle
+    ADR_ABS x0, g_mt6795_touch_event
+    bl input_push_event
+    b touch_return
 
-    // For this implementation, we check a simulated register
-    // In real implementation: check DSI touch FIFO not empty
-
-    // Simulate: no touch data available most of the time
-    mov w1, #0                          // status = no data
-    // TODO: ldr w1, [x0, #DSI_TOUCH_STATUS_REG]
-
-    cbz w1, 2f                          // if no data, return EAGAIN
-
-    // Decode touch record(s) using rmi4_decode_f12_rec
-    // TODO: Read 8-byte record from DSI IPU FIFO
-    // adr x2, touch_record
-    // mov w2, #MAX_TOUCH_X              // max_w
-    // mov w3, #MAX_TOUCH_Y              // max_h
-    // bl rmi4_decode_f12_rec
-    // cbz w0, 2f                          // no transition = loop
-
-    // Push decoded event to kernel input ring
-    // TODO: input_push_event(x0, x1)
-
-2:
-    mov w0, #EAGAIN                      // no touch data available
-
-    ldp x21, x22, [sp], #16
+touch_no_device:
+    mov w0, #ENODEV
+    b touch_return
+touch_idle:
+    mov w0, #EAGAIN
+touch_return:
     ldp x19, x20, [sp], #16
     ldp x29, x30, [sp], #16
     ret
 FUNC_END mt6795_touch_poll
-
-// Convenience: max touch dimensions for MT6795 display
-.equ MAX_TOUCH_X, 1920
-.equ MAX_TOUCH_Y, 1080
 
 .end

@@ -1,5 +1,5 @@
-// tests/harnesses/test_phase10.S — Tests rmi4_decode_f12_rec (real BLU Pure XL
-// 8-byte record format), llm_format_chat_prompt (gemma3/qwen2/llama), and card widget.
+// tests/harnesses/test_phase10.S — Tests the RMI4 F12 8-byte record decoder,
+// llm_format_chat_prompt (gemma3/qwen2/llama), and card widget.
 
 .include "include/asm_macros.inc"
 .include "include/errno.inc"
