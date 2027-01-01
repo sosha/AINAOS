@@ -1,7 +1,7 @@
-// drivers/input/rmi4_decode.S — Pure Synaptics RMI4 F12 record decoder + touch_ops bridge.
+// drivers/input/rmi4_decode.S — Pure Synaptics RMI4 F12 record decoder.
 // Reusable across ANY Synaptics RMI4 phone (zero MT6795 MMIO, zero i2c registers!).
 //
-// Hardware truth (confirmed 2026-12-14 on BLU Pure XL, synaptics_3528_2):
+// F12 record format used by the decoder and QEMU fixtures:
 //   8-byte finger-0 record: [status][x_lo][x_hi][y_lo][y_hi][z][wx][wy]
 //   - status bit 0 is authoritative (finger present).
 //   - coordinates clamped to [0..max_w-1] x [0..max_h-1].

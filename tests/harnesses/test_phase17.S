@@ -4,6 +4,7 @@
 .include "include/asm_macros.inc"
 .include "include/errno.inc"
 .include "include/board_desc.inc"
+.include "include/input_abi.inc"
 
 .equ PL011_BASE, 0x09000000
 
@@ -19,9 +20,14 @@ g_arena_base:
     .zero 8
 g_arena_size:
     .zero 8
+g_touch_record_pending:
+    .zero 4
+g_touch_event:
+    .zero EV_SIZE
 
 .section .rodata
 .balign 4
+g_touch_record: .byte 1, 0xD0, 0x02, 0x00, 0x05, 5, 0, 0
 msg_pass: .asciz "PHASE17_TEST: PASS\r\n"
 msg_fail: .asciz "PHASE17_TEST: FAIL\r\n"
 
@@ -30,6 +36,9 @@ msg_fail: .asciz "PHASE17_TEST: FAIL\r\n"
 _start:
     ADR_ABS x0, stack_top
     mov sp, x0
+    ADR_ABS x9, g_touch_record_pending
+    mov w10, #1
+    str w10, [x9]
 
     // 1. Unbound DSI send returns ENODEV
     mov w0, #0x29
@@ -118,6 +127,29 @@ _start:
     cmp x2, x3
     b.ne fail
 
+    // 10. RMI4 source -> MT6795 touch_ops -> input_core queue.
+    bl input_core_init
+    cbnz w0, fail
+    bl mt6795_touch_init
+    cmp w0, #ENODEV
+    b.ne fail
+    ADR_ABS x0, test_touch_read_record
+    bl mt6795_touch_bind_reader
+    bl mt6795_touch_init
+    cbnz w0, fail
+    bl mt6795_touch_poll
+    cbnz w0, fail
+    ADR_ABS x0, g_touch_event
+    bl input_pop_event
+    cbnz w0, fail
+    ADR_ABS x9, g_touch_event
+    ldr w1, [x9, #EV_OFF_TYPE_U32]
+    cmp w1, #INPUT_EV_TOUCH_DOWN
+    b.ne fail
+    ldr w1, [x9, #EV_OFF_X_I32]
+    cmp w1, #720
+    b.ne fail
+
     ADR_ABS x0, msg_pass
     bl puts
     b halt
@@ -137,4 +169,19 @@ puts:
     str w10, [x9]
     b 1b
 2:
+    ret
+
+// One-shot test transport source returning the documented eight-byte record.
+test_touch_read_record:
+    ADR_ABS x9, g_touch_record_pending
+    ldr w10, [x9]
+    cbz w10, 1f
+    str wzr, [x9]
+    ADR_ABS x9, g_touch_record
+    ldr x10, [x9]
+    str x10, [x0]
+    mov w0, #E_OK
+    ret
+1:
+    mov w0, #EAGAIN
     ret

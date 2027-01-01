@@ -37,9 +37,9 @@ g_board_desc:
     .quad 0                        // BD_OFF_I2C_OPS_U64
     .quad g_mt6795_touch_ops     // BD_OFF_TOUCH_OPS_U64
     .quad 0                        // BD_OFF_FB_OPS_U64
-    .quad 0                        // BD_OFF_PANEL_OPS_U64
+    .quad g_panel_s6e3ha0_ops     // BD_OFF_PANEL_OPS_U64
     .quad 0                        // BD_OFF_BLOCK_OPS_U64
-    .quad 0                        // BD_OFF_POWER_OPS_U64
+    .quad g_psci_power_ops       // BD_OFF_POWER_OPS_U64
 .size g_board_desc, BD_SIZE
 
 .section .text
