@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-dirs="boot kernel drivers fs user platform"
+dirs="boot kernel drivers fs user platform gui lib"
 bad=$(find $dirs -type f \
     \( -name '*.c' -o -name '*.h' -o -name '*.cc' -o -name '*.cpp' \) \
     -not -path './build/*' 2>/dev/null || true)

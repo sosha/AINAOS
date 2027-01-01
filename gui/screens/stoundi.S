@@ -14,6 +14,27 @@
 .equ STOUNDI_HIT_DEL,    200
 .equ STOUNDI_HIT_SPACE,  32
 
+// COL_* tokens from theme.inc: 0xAABBGGRR RGBA8888 little-endian
+// COL_CARD = 0xFF1E1E1E, COL_INK = 0xFF141414, COL_PAPER = 0xFFE8F0F3, COL_ORANGE = 0xFF2B6AFF
+
+.section .rodata
+.align 4
+.global st_ui_prompt_text
+st_ui_prompt_text:
+    .asciz "Stoundi"
+
+.global st_ui_btn_clear
+st_ui_btn_clear:
+    .asciz "Clear"
+
+.global st_ui_btn_ask
+st_ui_btn_ask:
+    .asciz "Ask"
+
+.global st_ui_btn_home
+st_ui_btn_home:
+    .asciz "Home"
+
 .section .bss
 .balign 8
 g_st_ui_state:   .zero 4             // 0=idle, 1=thinking, 2=reply, 3=error
@@ -53,8 +74,146 @@ FUNC_BEGIN stoundi_on_enter
     ret
 FUNC_END stoundi_on_enter
 
+// Render the Stoundi UI: prompt header, reply text area, and input controls
 FUNC_BEGIN stoundi_on_render
-    // Render composition hook (wires into fb_draw / label / card / keyboard)
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, x20, [sp, #-16]!
+    stp x21, x22, [sp, #-16]!
+    stp x23, x24, [sp, #-16]!
+    stp x25, x26, [sp, #-16]!
+
+    // Init fb base / geometry
+    mov x0, #0
+    bl gui_fb_init                   // x0=front, w1=width, w2=height, w3=stride
+    mov x25, x0                      // x25 = frontbuffer base
+    mov x19, x1                      // width
+    mov x20, x2                      // height
+
+    // Clear screen with card background (0xFF1E1E1E)
+    movz w1, #0x1E1E
+    movk w1, #0xFF, lsl #16
+    bl gui_fb_clear
+
+    // Render prompt header band (y=0..84)
+    mov x0, #0
+    mov x1, #82
+    adrp x2, g_ui_fb_width
+    add x2, x2, :lo12:g_ui_fb_width
+    ldr w2, [x2]                     // full width
+    mov x3, #3
+    // COL_CARD = 0xFF1E1E1E
+    movz w4, #0x1E1E
+    movk w4, #0xFF, lsl #16
+    bl gui_fb_draw_rect
+
+    // Stoundi title text
+    mov x0, #34
+    mov x1, #28
+    adr x2, st_ui_prompt_text        // label: "Stoundi"
+    // COL_INK = 0xFF141414
+    movz w3, #0x1414
+    movk w3, #0x14, lsl #16
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    // Render reply text area below header
+    // Check if reply is ready by polling the daemon
+    ADR_ABS x9, g_st_ui_state
+    ldr w10, [x9]
+    cmp w10, #2                      // reply ready?
+    b.ne 1f                           // no, skip reply rendering
+
+    // Render reply rect
+    mov x0, #34
+    mov x1, #112
+    mov x2, #640                      // width for clipping context
+    mov x3, #64                       // height
+    // COL_PAPER = 0xFFE8F0F3
+    movz w4, #0xE8F0
+    movk w4, #0xFF, lsl #16
+    mov w5, #2
+    bl gui_fb_draw_rect
+
+    // Render reply buffer line by line (up to 3 lines)
+    ADR_ABS x9, g_st_ui_reply
+    mov x26, #96                       // reply buffer size
+    mov x27, #0                        // line counter
+    mov x10, #640                      // screen width
+    mov x11, #48                       // start y (after header + some margin)
+
+2:
+    // Extract one line (up to 16 chars from reply buffer)
+    cbz x27, 3f                         // done if at end
+    mov x12, #16                        // max chars per line
+    mul x12, x27, x12                  // offset into reply buffer
+    ADR_ABS x13, g_st_ui_reply
+    add x13, x13, x12
+    ldrb w12, [x13]                    // first byte
+    cbz w12, 3f                         // null terminator, skip
+
+    // Render the line
+    mov x0, #34
+    mov x1, #120
+    // render line at y = 48 + line*24
+    add x11, x11, #24
+    // COL_INK for text
+    movz w3, #0x1414
+    movk w3, #0x14, lsl #16
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    add x27, x27, #1
+    b 2b
+
+3:
+    // Input control bar at bottom
+    mov x0, #34
+    mov x1, #200
+    mov x2, #640
+    mov x3, #48
+    // COL_CARD again
+    movz w4, #0x1E1E
+    movk w4, #0xFF, lsl #16
+    bl gui_fb_draw_rect
+
+    // Clear/Submit/Space buttons (simplified: just render labels)
+    mov x0, #34
+    mov x1, #216
+    adr x2, st_ui_btn_clear          // label
+    // COL_INK
+    movz w3, #0x1414
+    movk w3, #0x14, lsl #16
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    mov x0, #34
+    mov x1, #248
+    adr x2, st_ui_btn_ask            // label
+    movz w3, #0x1414
+    movk w3, #0x14, lsl #16
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    // Home button back
+    mov x0, #34
+    mov x1, #272
+    adr x2, st_ui_btn_home           // label
+    movz w3, #0x1414
+    movk w3, #0x14, lsl #16
+    mov w4, #0
+    mov w5, #3
+    bl gui_fb_draw_text
+
+    ldp x25, x26, [sp], #16
+    ldp x23, x24, [sp], #16
+    ldp x21, x22, [sp], #16
+    ldp x19, x20, [sp], #16
+    ldp x29, x30, [sp], #16
     ret
 FUNC_END stoundi_on_render
 
@@ -77,6 +236,7 @@ FUNC_BEGIN stoundi_on_tap
     // Delegate keyboard hit-testing to reusable widget
     mov w0, w19
     mov w1, w20
+    mov w2, #0                       // default QWERTY layout
     bl ainaui_kb_hit_test
     cbz w0, st_ret
 

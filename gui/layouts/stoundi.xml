@@ -1,0 +1,12 @@
+<screen id="stoundi" screen_id="12" width="1440" height="2560">
+  <stack dir="column" gap="24" pad="32">
+    <button id="header" w="100%" h="5%" hit="203" text="HOME   Stoundi" theme="AINAUI_C_CARD" />
+    <card id="prompt_card" w="100%" h="10%" theme="AINAUI_C_CARD">
+      <label id="prompt_label" w="100%" h="30%" text="Ask Stoundi" theme="AINAUI_C_PAPER" />
+    </card>
+    <card id="reply_card" w="100%" h="25%" theme="AINAUI_C_CARD">
+      <label id="reply_label" w="100%" h="90%" bind="reply" theme="AINAUI_C_PAPER" />
+    </card>
+    <card id="keyboard" w="100%" h="45%" theme="AINAUI_C_CARD" />
+  </stack>
+</screen>

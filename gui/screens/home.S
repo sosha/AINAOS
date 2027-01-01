@@ -7,6 +7,11 @@
 
 .include "include/asm_macros.inc"
 
+// Older standalone UI harnesses link Home without kernel/cap.S. In a full
+// system these weak hooks resolve to the live APP.STOUNDI capability entry.
+.weak cap_id_stoundi
+.weak cap_invoke
+
 .equ HOME_SCREEN_ID,      6
 .equ DIAG_SCREEN_ID,      0
 .equ SETTINGS_SCREEN_ID,  11
@@ -90,6 +95,12 @@ FUNC_BEGIN home_on_tap
     b 9f
 
 1:
+    ADR_ABS x0, cap_id_stoundi
+    cbz x0, 5f
+    mov x1, #2                       // GUI tap caller class
+    bl cap_invoke
+    cbnz x0, 4f
+5:
     mov w0, #STOUNDI_SCREEN_ID
     bl ainaui_screen_set
     mov w0, #HOME_HIT_STOUNDI

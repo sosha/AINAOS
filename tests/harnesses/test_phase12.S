@@ -30,6 +30,28 @@ msg_reply:   .asciz "Stoundi real reply!"
 msg_pass:    .asciz "PHASE12_TEST: PASS\r\n"
 msg_fail:    .asciz "PHASE12_TEST: FAIL\r\n"
 
+// The interaction harness does not render a framebuffer. Supply no-op drawing
+// hooks so the production Stoundi screen can keep its real renderer linked.
+.section .bss
+.balign 4
+.global g_ui_fb_width
+g_ui_fb_width: .zero 4
+
+.section .text
+.global gui_fb_init
+gui_fb_init:
+    mov x0, #0
+    mov x1, #1440
+    mov x2, #2560
+    mov x3, #5760
+    ret
+.global gui_fb_clear
+gui_fb_clear: ret
+.global gui_fb_draw_rect
+gui_fb_draw_rect: ret
+.global gui_fb_draw_text
+gui_fb_draw_text: ret
+
 .section .text.boot, "ax"
 .global _start
 _start:
