@@ -13,7 +13,8 @@ aarch64-linux-gnu-gcc -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=non
     tests/harnesses/test_phase14.S \
     platform/qemu/board.S \
     kernel/boot_main.S kernel/runtime.S kernel/diag.S kernel/power.S \
-    kernel/input/input_core.S kernel/sched/yield_safe.S \
+    drivers/power/psci.S \
+    kernel/input/input_core kernel/sched/yield_safe.S \
     drivers/input/input_fake.S drivers/display/panel_null.S \
     gui/core/screen_mgr.S gui/core/input_router.S \
     gui/widgets/slider.S gui/screens/settings.S \

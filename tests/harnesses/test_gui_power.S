@@ -1,7 +1,6 @@
-// tests/harnesses/test_gui_power.S — Verifies āinaUI screen_mgr (frame-safe blr),
+// tests/harnesses/test_gui_power.S - Verifies ainaUI screen_mgr (frame-safe blr),
 // input_router, stoundi_client SHM ABI, panel_s6e3ha0 DSI command sequence, and
 // kernel/power.S ordered shutdown sequence.
-
 .include "include/asm_macros.inc"
 .include "include/errno.inc"
 .include "include/input_abi.inc"
@@ -9,6 +8,8 @@
 .include "include/ops.inc"
 
 .equ PL011_BASE, 0x09000000
+.equ SHUTDOWN_POWEROFF, 0
+.equ SHUTDOWN_REBOOT, 1
 
 .section .bss
 .balign 8
@@ -27,7 +28,11 @@ g_flush_seq:
     .zero 4
 g_park_seq:
     .zero 4
+g_panel_sleep_seq:
+    .zero 4
 g_pwr_seq:
+    .zero 4
+g_pwr_action:
     .zero 4
 g_seq_ctr:
     .zero 4
@@ -49,8 +54,16 @@ home_scr_desc:
 
 fake_pwr_ops:
     .quad fake_poweroff
+    .quad fake_reboot
     .quad 0
     .quad 0
+
+fake_panel_ops:
+    .quad 0
+    .quad 0
+    .quad 0
+    .quad 0
+    .quad fake_panel_sleep
     .quad 0
 
 .section .rodata
@@ -122,7 +135,7 @@ _start:
     bl lib_str_copy
     ADR_ABS x0, fake_shm
     mov w1, #1
-    str w1, [x0, #ST_OFF_ACK_SEQ_U32]
+    str w1, [x0, #ST_OFF_ACK_U32]
     mov w0, #1
     ADR_ABS x1, reply_buf
     mov x2, #96
@@ -144,28 +157,36 @@ _start:
     bl s6e3ha0_set_brightness
     cbnz w0, fail
 
-    // 4. kernel/power.S ordered shutdown: flush(1) -> panel_sleep(2,3) -> park(4) -> poweroff(5)
+    // 4. Full ordered poweroff path: flush(1) -> panel sleep(2) -> park(3) -> poweroff(4).
     ADR_ABS x0, fake_flush
-    ADR_ABS x1, g_panel_s6e3ha0_ops
+    ADR_ABS x1, fake_panel_ops
     ADR_ABS x2, fake_park
     ADR_ABS x3, fake_pwr_ops
     bl power_init
     mov w0, #0                       // SHUTDOWN_POWEROFF
     bl sys_shutdown
-    // Verify order: flush < park < poweroff
+    // Verify every hook ran in the required order.
     ADR_ABS x9, g_flush_seq
     ldr w1, [x9]
-    ADR_ABS x9, g_park_seq
+    ADR_ABS x9, g_panel_sleep_seq
     ldr w2, [x9]
-    ADR_ABS x9, g_pwr_seq
+    ADR_ABS x9, g_park_seq
     ldr w3, [x9]
+    ADR_ABS x9, g_pwr_seq
+    ldr w4, [x9]
     cmp w1, #1
     b.ne fail
     cmp w2, #2
     b.ne fail
     cmp w3, #3
     b.ne fail
-    // Verify 4 DCS commands recorded: 0x53, 0x51, 0x28, 0x10
+    cmp w4, #4
+    b.ne fail
+    ADR_ABS x9, g_pwr_action
+    ldr w1, [x9]
+    cmp w1, #SHUTDOWN_POWEROFF
+    b.ne fail
+    // The real S6E3HA0 sleep callback emitted DISPOFF and SLPIN.
     ADR_ABS x9, g_dsi_cnt
     ldr w10, [x9]
     cmp w10, #4
@@ -182,6 +203,35 @@ _start:
     b.ne fail
     ldr w10, [x9, #24]
     cmp w10, #0x10
+    b.ne fail
+
+    // 5. Reboot follows the same order and selects POWER_OPS_REBOOT.
+    ADR_ABS x0, fake_flush
+    ADR_ABS x1, fake_panel_ops
+    ADR_ABS x2, fake_park
+    ADR_ABS x3, fake_pwr_ops
+    bl power_init
+    mov w0, #1                       // SHUTDOWN_REBOOT
+    bl sys_shutdown
+    ADR_ABS x9, g_flush_seq
+    ldr w1, [x9]
+    ADR_ABS x9, g_panel_sleep_seq
+    ldr w2, [x9]
+    ADR_ABS x9, g_park_seq
+    ldr w3, [x9]
+    ADR_ABS x9, g_pwr_seq
+    ldr w4, [x9]
+    cmp w1, #5
+    b.ne fail
+    cmp w2, #6
+    b.ne fail
+    cmp w3, #7
+    b.ne fail
+    cmp w4, #8
+    b.ne fail
+    ADR_ABS x9, g_pwr_action
+    ldr w1, [x9]
+    cmp w1, #SHUTDOWN_REBOOT
     b.ne fail
 
     ADR_ABS x0, msg_pass
@@ -241,11 +291,32 @@ fake_park:
     ldp x29, x30, [sp], #16
     ret
 
+fake_panel_sleep:
+    stp x29, x30, [sp, #-16]!
+    bl next_seq
+    ADR_ABS x9, g_panel_sleep_seq
+    str w0, [x9]
+    ldp x29, x30, [sp], #16
+    ret
+
 fake_poweroff:
     stp x29, x30, [sp, #-16]!
     bl next_seq
     ADR_ABS x9, g_pwr_seq
     str w0, [x9]
+    ADR_ABS x9, g_pwr_action
+    str wzr, [x9]
+    ldp x29, x30, [sp], #16
+    ret
+
+fake_reboot:
+    stp x29, x30, [sp, #-16]!
+    bl next_seq
+    ADR_ABS x9, g_pwr_seq
+    str w0, [x9]
+    ADR_ABS x9, g_pwr_action
+    mov w10, #1
+    str w10, [x9]
     ldp x29, x30, [sp], #16
     ret
 
@@ -258,3 +329,6 @@ put_str:
     b 1b
 2:
     ret
+// tests/harnesses/test_phase14.S - Full end-to-end modular runtime loop test:
+//   input_fake -> runtime_step -> input_core SPSC ring -> input_router ->
+//   screen_mgr -> gui/screens/settings.S -> slider -> panel_null -> sys_shutdown!

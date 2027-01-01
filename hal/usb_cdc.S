@@ -34,6 +34,20 @@
 .equ INTRUSB_RESET,      0x04
 .equ INTRUSB_DISCONNECT, 0x20
 
+// Fastboot vendor command opcodes
+.equ FASTBOOT_CMD_RESET,       0x00
+.equ FASTBOOT_CMD_FLASH_CACHE, 0x01
+.equ FASTBOOT_CMD_REBOOT,    0x02
+
+// EP indices for bulk endpoints
+.equ EP2_BULK_OUT,           0x02   // bulk OUT endpoint (data received from host)
+.equ EP3_BULK_IN,            0x83   // bulk IN endpoint (data sent to host, bit 7 set)
+
+// USB request types for fastboot vendor protocol
+.equ FASTBOOT_VENDOR_REQUEST,       0x21   // host-to-device class request
+.equ FASTBOOT_VALUE_INDEX,    0x0000
+.equ FASTBOOT_VALUE_LENGTH,   0x0000
+
 .section .bss
 .balign 8
 .global g_usb_cdc_enabled
