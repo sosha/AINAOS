@@ -605,7 +605,7 @@ lumen_tiles:
     TILE 0, 4, 2, 2, -1, 0, lumen_lbl_xbox
     TILE 2, 4, 1, 1, -1, 0, lumen_lbl_bing
     TILE 2, 5, 1, 1, -1, 0, lumen_lbl_weather
-    TILE 0, 6, 2, 1, -1, 0, lumen_lbl_llm
+    TILE 0, 6, 2, 1, 11, 0, lumen_lbl_llm
     TILE 2, 6, 1, 1, -1, 0, lumen_lbl_appdemo
 lumen_lbl_phone:   .asciz "Phone"
 lumen_lbl_camera:  .asciz "Camera"

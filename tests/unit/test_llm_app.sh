@@ -96,6 +96,7 @@ fi
 
 # ---- Boot default is āinaUI HOME (screen 6); LLM tile row 6 left (2x1). ----
 send "$(peek_at 720 110)"   || true     # black HOME canvas gap
+send "$(peek_at 432 2320)"  || true     # white terminal glyph on the Stoundi tile
 send "tap 484 2370"         || true     # Stoundi tile center -> hit 47
 wait_for 'tap: hit=47' 100 || true
 send "peek 0x$ui_screen_addr" || true   # screen 12 active
@@ -208,6 +209,7 @@ expect_count() {
 
 expect "AISVC: aiinfer pid="                              "supervisor spawned resident LLM daemon"
 expect "tap: hit=47"                                      "HOME Stoundi tile launches app (hit 47)"
+expect "= 0xFFFFFFFF"                                     "Stoundi launcher tile renders its terminal icon"
 expect_re '= 0x[0-9A-Fa-f]{8}0000000C'                    "screen 12 active after tile tap"
 expect "0xFF1E1E1EFF1E1E1E"                               "chat header card rendered"
 expect "0xFFE8F0F3FFE8F0F3"                               "on-screen keyboard key rendered"
