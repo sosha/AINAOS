@@ -31,6 +31,7 @@ _start:
     // 1. keyboard hit-tests
     mov w0, #50                      // row0 col0 -> 'q'
     mov w1, #1350
+    mov w2, #0
     bl ainaui_kb_hit_test
     mov w21, #1
     cmp w0, #'q'
@@ -38,6 +39,7 @@ _start:
 
     mov w0, #1300                    // row0 col9 -> 'p' (26 + 9*140 = 1286..1414)
     mov w1, #1350
+    mov w2, #0
     bl ainaui_kb_hit_test
     mov w21, #2
     cmp w0, #'p'
@@ -45,6 +47,7 @@ _start:
 
     mov w0, #1200                    // DEL
     mov w1, #1820
+    mov w2, #0
     bl ainaui_kb_hit_test
     mov w21, #3
     cmp w0, #200
@@ -52,6 +55,7 @@ _start:
 
     mov w0, #500                     // SPACE
     mov w1, #2060
+    mov w2, #0
     bl ainaui_kb_hit_test
     mov w21, #4
     cmp w0, #32
@@ -59,16 +63,57 @@ _start:
 
     mov w0, #1100                    // ASK
     mov w1, #2060
+    mov w2, #0
     bl ainaui_kb_hit_test
     mov w21, #5
     cmp w0, #202
     b.ne fail
 
-    mov w0, #100                     // CLEAR
+    mov w0, #850                     // CLEAR
     mov w1, #2060
+    mov w2, #0
     bl ainaui_kb_hit_test
     mov w21, #6
     cmp w0, #201
+    b.ne fail
+
+    mov w0, #50                      // SHIFT layout -> 'Q'
+    mov w1, #1350
+    mov w2, #1
+    bl ainaui_kb_hit_test
+    mov w21, #7
+    cmp w0, #'Q'
+    b.ne fail
+
+    mov w0, #50                      // SYMBOLS layout -> '1'
+    mov w1, #1350
+    mov w2, #2
+    bl ainaui_kb_hit_test
+    mov w21, #8
+    cmp w0, #'1'
+    b.ne fail
+
+    mov w0, #1300                    // NUMBERS layout last key -> '0'
+    mov w1, #1350
+    mov w2, #3
+    bl ainaui_kb_hit_test
+    mov w21, #9
+    cmp w0, #'0'
+    b.ne fail
+
+    mov w0, #80                      // shift and layout controls
+    mov w1, #1820
+    mov w2, #0
+    bl ainaui_kb_hit_test
+    mov w21, #10
+    cmp w0, #204
+    b.ne fail
+    mov w0, #80
+    mov w1, #2060
+    mov w2, #0
+    bl ainaui_kb_hit_test
+    mov w21, #11
+    cmp w0, #205
     b.ne fail
 
     // 2. slider value mapping & clamping

@@ -967,6 +967,11 @@ check: check-no-c check-no-blobs
 check-no-c:
 	bash tools/check_no_c.sh
 
+.PHONY: check-ui-layouts
+check-ui-layouts:
+	python3 tools/gen_ui_layout.py --check gui/layouts/settings.xml gui/layouts/stoundi.xml
+	python3 tests/unit/test_ui_layout.py
+
 check-no-blobs:
 	bash tools/check_no_blobs.sh
 

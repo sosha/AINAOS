@@ -69,6 +69,8 @@ jobs:
       # Beta modular-refactor standalone QEMU suite (hard gate: 19/19 PASS).
       - name: "Beta modular test suite (test_beta_all.sh)"
         run: bash tests/unit/test_beta_all.sh
+      - name: "Declarative UI layout freshness and tests"
+        run: make check-ui-layouts
 
       # Legacy `make test` includes tests/unit/test_boot_prompt.sh, which boots the
       # QEMU image and asserts the "AINAOS> " prompt appears within 5 s.
