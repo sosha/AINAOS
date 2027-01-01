@@ -28,6 +28,7 @@ TESTS=(
     test_phase21_entry
     test_gui_dirty_subjects
     test_ui_layout
+    test_llm_app
 )
 
 pass=0
