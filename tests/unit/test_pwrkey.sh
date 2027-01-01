@@ -98,10 +98,13 @@ send "pwrkey inject"
 send "pwrkey release"
 send "pwrkey"
 send "peek $con1"
-# Long press: inject (edge toggles blank in the idle poll), hold
-# past 2 s with no input, then any command triggers the request.
+# Long press: inject (edge toggles blank in the idle poll), then hold
+# past the soft and hard thresholds without sending any more input.
 send "pwrkey inject"
 sleep 3
+grep -qF "poweroff: long-press (PWRKEY)" "$log" \
+    && ok "long-press starts shutdown without more input" \
+    || bad "long-press waited for more input before shutdown"
 send "echo alive"
 
 exec 4>&- 2>/dev/null || true

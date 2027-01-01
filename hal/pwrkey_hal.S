@@ -30,6 +30,7 @@ g_pwrkey_poweroff_req: .skip 8       // shell_execute consumes + clears
 .text
 
 .equ PWRKEY_LONG_MS, 2000
+.equ PWRKEY_HARD_MS, 3000
 
 // pwrkey_rd16(x0 = pmic adr) -> x0 = data or -1. Internal wrapper:
 // test fakes for 0x017E (status) and 0x011E (deb bit), else the real
@@ -185,8 +186,11 @@ pmic_pwrkey_release:
     ret
 
 // pmic_pwrkey_poll_service() — called from the shell idle loop.
-// Edge: toggle backlight blank, stamp press time. Held >= 2000 ms:
-// set g_pwrkey_poweroff_req once. Release clears the timer.
+// Edge: toggle backlight blank, stamp press time.
+// Short press (< 2000 ms): toggle screen blank/unblank.
+// Held >= 2000 ms: ask the shell to run its normal poweroff path.
+// If that returns, force the PMIC fallback after 3000 ms held.
+// Release clears the timer.
 // Returns x0 = 1 when an edge toggle happened.
 .global pmic_pwrkey_poll_service
 .type pmic_pwrkey_poll_service, @function
@@ -213,14 +217,22 @@ pmic_pwrkey_poll_service:
     sub x0, x0, x9
     cmp x0, #PWRKEY_LONG_MS
     b.lo pkey_none
-    // Long press: request poweroff once (shell_execute consumes).
+    // Long press: ask the shell to run the normal shutdown path. Keep
+    // tracking this hold so a returned/failed soft shutdown can be forced.
     adrp x9, g_pwrkey_poweroff_req
     add x9, x9, :lo12:g_pwrkey_poweroff_req
     mov x10, #1
     str x10, [x9]
+    cmp x0, #PWRKEY_HARD_MS
+    b.hs pkey_hard_check
+    b pkey_none
+pkey_hard_check:
+    // The orderly path did not power the board off. Fall back to the
+    // platform's PMIC poweroff sequence while the key remains held.
     adrp x9, g_pwrkey_active
     add x9, x9, :lo12:g_pwrkey_active
     str xzr, [x9]
+    bl platform_poweroff_fallback
     b pkey_none
 pkey_released:
     adrp x9, g_pwrkey_active

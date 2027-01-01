@@ -362,6 +362,16 @@ tp_idle_done:                           // fall through to the wfi wait below
                                         // (no-op until usb_boot_init enables it)
 #if defined(UART_MT6795) || defined(PWRKEY_HAL_TEST)
     bl pmic_pwrkey_poll_service          // #46/#47: blank toggle + long-press
+    // A physical long-press has no UART newline to release shell_readline.
+    // Turn the pending request into an empty command immediately so
+    // shell_execute runs the regular poweroff path without more user input.
+    adrp x9, g_pwrkey_poweroff_req
+    add x9, x9, :lo12:g_pwrkey_poweroff_req
+    ldrb w9, [x9]
+    cbz w9, 1f
+    mov x20, #0
+    b rl_eol
+1:
 #endif
     bl win_poll                         // reap an exited windowed app (#56)
     bl task_yield                       // let EL0 tasks run while idle; falls
