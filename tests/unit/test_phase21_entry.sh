@@ -10,11 +10,13 @@ aarch64-linux-gnu-gcc -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=non
     tests/harnesses/test_entry.S \
     boot/entry.S \
     kernel/boot_main.S \
+    kernel/power.S \
     kernel/diag.S \
     kernel/input/input_core.S \
     lib/ring.S \
     gui/core/screen_mgr.S \
-    platform/qemu/board.S
+    platform/qemu/board.S \
+    drivers/power/psci.S
 
 LOG=build/test_phase21_entry.log
 rm -f "$LOG"

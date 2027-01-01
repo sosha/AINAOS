@@ -1,4 +1,4 @@
-// drivers/power/psci.S — Portable ARM PSCI power_ops backend (HVC conduit).
+// drivers/power/psci.S — Portable ARM PSCI power_ops backend.
 // Calls an optional platform fallback callback if PSCI returns (firmware refuses).
 // ZERO PLATFORM_* #ifdefs!
 
@@ -45,7 +45,11 @@ FUNC_BEGIN psci_poweroff
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     LOAD32 x0, PSCI_SYSTEM_OFF
+#ifdef UART_MT6795
+    smc #0
+#else
     hvc #0
+#endif
     // Only reached if firmware refused PSCI SYSTEM_OFF
     ADR_ABS x9, g_psci_fb_poweroff
     ldr x10, [x9]
@@ -61,7 +65,11 @@ FUNC_BEGIN psci_reboot
     stp x29, x30, [sp, #-16]!
     mov x29, sp
     LOAD32 x0, PSCI_SYSTEM_RESET
+#ifdef UART_MT6795
+    smc #0
+#else
     hvc #0
+#endif
     ADR_ABS x9, g_psci_fb_reboot
     ldr x10, [x9]
     cbz x10, 1f

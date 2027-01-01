@@ -12,10 +12,11 @@ aarch64-linux-gnu-gcc -nostdlib -nostartfiles -static -no-pie -Wl,--build-id=non
     -march=armv8-a -I. -T boot/linker.ld -o "$ELF" \
     tests/harnesses/test_boot_main.S \
     platform/qemu/board.S \
-    kernel/boot_main.S kernel/diag.S kernel/input/input_core.S \
+    kernel/boot_main.S kernel/power.S kernel/diag.S kernel/input/input_core.S \
     gui/core/screen_mgr.S \
     drivers/uart/pl011.S drivers/irq/gicv2.S drivers/timer/arm_arch_timer.S \
     drivers/input/input_fake.S drivers/display/panel_null.S drivers/storage/ram_block.S \
+    drivers/power/psci.S \
     lib/mem.S lib/ring.S
 
 LOG=build/test_boot_main.log

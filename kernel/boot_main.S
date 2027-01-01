@@ -84,7 +84,15 @@ FUNC_BEGIN kernel_boot_main
     cbz x10, 6f
     blr x10
 6:
-    // 10. āinaUI screen manager
+    // Shutdown coordinator uses the same board-published panel and power
+    // backends. Flush/CPU-parking hooks are supplied by the platform runtime.
+    mov x0, xzr
+    ldr x1, [x19, #BD_OFF_PANEL_OPS_U64]
+    mov x2, xzr
+    ldr x3, [x19, #BD_OFF_POWER_OPS_U64]
+    bl power_init
+
+    // 10. ainaUI screen manager
     bl ainaui_screen_mgr_init
 
     mov w0, #E_OK
