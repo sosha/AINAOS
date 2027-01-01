@@ -66,6 +66,8 @@ g_notes_persist_buf:
 g_settings_bright:   .quad 8         // brightness level index 0..8 (8 = LK default, untouched)
 .global g_settings_volume
 g_settings_volume:   .quad 8         // volume 0..15 (stored; applied by audio driver when it lands)
+.global g_settings_screen_off
+g_settings_screen_off: .quad 0       // 0=on, 1=off; saved with Settings in notes block
 .section .bss
 
 .equ HIST_MAX, 8
@@ -248,10 +250,16 @@ shell_run:
     add x9, x9, :lo12:g_settings_bright
     ldr x9, [x9]
     cmp x9, #8
-    b.hs apply_bright_done
+    b.hs apply_bright_loaded
     adr x10, pwm_bright_levels
     ldr w0, [x10, x9, lsl #2]
     bl pwm_set_level
+apply_bright_loaded:
+    adrp x9, g_settings_screen_off
+    add x9, x9, :lo12:g_settings_screen_off
+    ldr w9, [x9]
+    cbz w9, apply_bright_done
+    bl screen_power_hw_off
 apply_bright_done:
     bl fb_ui_render
 #ifdef SHELL_MARKERS
@@ -362,6 +370,9 @@ tp_idle_done:                           // fall through to the wfi wait below
                                         // (no-op until usb_boot_init enables it)
 #if defined(UART_MT6795) || defined(PWRKEY_HAL_TEST)
     bl pmic_pwrkey_poll_service          // #46/#47: blank toggle + long-press
+    cbz x0, 1f
+    bl screen_power_sync                 // persist only power-key toggles
+1:
 #endif
     bl win_poll                         // reap an exited windowed app (#56)
     bl task_yield                       // let EL0 tasks run while idle; falls
@@ -3405,6 +3416,14 @@ do_screen:
 2:
     str wzr, [x0]               // overwrite CR/LF/NUL with NUL (idempotent)
     mov x0, x20
+    adr x1, arg_off
+    bl str_eq
+    cbnz w0, do_screen_off
+    mov x0, x20
+    adr x1, arg_on
+    bl str_eq
+    cbnz w0, do_screen_on
+    mov x0, x20
     adr x1, arg_home
     bl str_eq
     mov w21, #6                      // Phase 3: home = āinaUI HOME (diagnostics = 0)
@@ -3474,6 +3493,72 @@ do_screen:
     adr x0, msg_crlf
     bl uart_puts
     b exec_done
+
+do_screen_off:
+    bl screen_power_hw_off
+    adrp x9, g_settings_screen_off
+    add x9, x9, :lo12:g_settings_screen_off
+    mov w10, #1
+    str w10, [x9]
+    bl notes_save
+    adr x0, msg_screen_off
+    bl uart_puts
+    b exec_done
+
+do_screen_on:
+    bl screen_power_hw_on
+    adrp x9, g_settings_screen_off
+    add x9, x9, :lo12:g_settings_screen_off
+    str wzr, [x9]
+    bl notes_save
+    adr x0, msg_screen_on
+    bl uart_puts
+    b exec_done
+
+// Hardware helpers used by the screen command and persisted-state restore.
+screen_power_hw_off:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+#ifdef UART_MT6795
+    bl s6e3ha0_sleep
+#endif
+    bl pwm_blank
+    ldp x29, x30, [sp], #16
+    ret
+
+screen_power_hw_on:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+#ifdef UART_MT6795
+    bl s6e3ha0_wake
+#endif
+    adrp x9, g_settings_bright
+    add x9, x9, :lo12:g_settings_bright
+    ldr x9, [x9]
+    adr x10, pwm_bright_levels
+    ldr w0, [x10, x9, lsl #2]
+    bl pwm_set_level
+    ldp x29, x30, [sp], #16
+    ret
+
+// Sync button-driven PWM toggles into the same persisted state as screen on/off.
+screen_power_sync:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    stp x19, xzr, [sp, #-16]!
+    bl pwm_is_blank
+    mov w19, w0
+    adrp x9, g_settings_screen_off
+    add x9, x9, :lo12:g_settings_screen_off
+    ldr w10, [x9]
+    cmp w10, w19
+    b.eq 1f
+    str w19, [x9]
+    bl notes_save
+1:
+    ldp x19, xzr, [sp], #16
+    ldp x29, x30, [sp], #16
+    ret
 
 // ---- Notes persistence (#49) ---------------------------------------------
 // Block layout (512B at expdb partition block 0, before the log ring):
@@ -3549,6 +3634,10 @@ notes_save:
     add x9, x9, :lo12:g_settings_volume
     ldr x9, [x9]
     str w9, [x20, #148]
+    adrp x9, g_settings_screen_off
+    add x9, x9, :lo12:g_settings_screen_off
+    ldr w9, [x9]
+    str w9, [x20, #152]
     add x0, x20, #16
     mov x1, #144
     bl notes_crc32
@@ -3625,6 +3714,12 @@ notes_load:
     adrp x10, g_settings_volume
     add x10, x10, :lo12:g_settings_volume
     str x9, [x10]
+    ldr w9, [x20, #152]
+    cmp w9, #1
+    csel w9, w9, wzr, eq
+    adrp x10, g_settings_screen_off
+    add x10, x10, :lo12:g_settings_screen_off
+    str w9, [x10]
     b notes_load_done
 
 notes_load_defaults:
@@ -3642,6 +3737,9 @@ notes_load_defaults:
     adrp x9, g_settings_volume
     add x9, x9, :lo12:g_settings_volume
     str x10, [x9]
+    adrp x9, g_settings_screen_off
+    add x9, x9, :lo12:g_settings_screen_off
+    str wzr, [x9]
     bl notes_save
 
 notes_load_done:
@@ -4621,7 +4719,7 @@ msg_help:
            "  llm stats         LLM telemetry (tok/s, queue depth, KV cache)\r\n" \
            "  cap [id]          list or invoke capability registry\r\n" \
            "  tap <x> <y>       simulate touch hit-test on UI\r\n" \
-           "  screen <mode>     home | start | diagnostics | lock | harness | console | demo\r\n" \
+           "  screen <mode>     home | start | diagnostics | lock | harness | console | demo | off | on\r\n" \
            "  harness           jump to Diagnostics dashboard (screen 0)\r\n" \
            "  drawer <tab>      core | capture | tools | system\r\n" \
            "  focus <0..11>     move āinaUI tile focus ring\r\n" \
@@ -4955,6 +5053,8 @@ msg_cap_unk:  .asciz "cap: unknown id\r\n"
 msg_tap_hit:  .asciz "tap: hit="
 msg_none:     .asciz "none\r\n"
 msg_screen_ok: .asciz "screen: "
+msg_screen_off: .asciz "screen: off\r\n"
+msg_screen_on:  .asciz "screen: on\r\n"
 msg_note_ok:   .asciz "note OK "
 msg_note_bad:  .asciz "usage: note <0-3> <text>\r\n"
 msg_drawer_ok: .asciz "drawer: "

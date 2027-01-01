@@ -22,6 +22,8 @@ g_panel_null_ops:
     .quad panel_null_unblank
     .quad panel_null_sleep
     .quad panel_null_wake
+    .quad panel_null_get_power_state
+    .quad panel_null_set_power_state
 .size g_panel_null_ops, PANEL_OPS_SIZE
 
 .section .text
@@ -99,3 +101,20 @@ FUNC_BEGIN panel_null_wake
     mov w0, #E_OK
     ret
 FUNC_END panel_null_wake
+
+FUNC_BEGIN panel_null_get_power_state
+    ADR_ABS x9, g_panel_null_state
+    ldr w0, [x9]
+    ret
+FUNC_END panel_null_get_power_state
+
+FUNC_BEGIN panel_null_set_power_state
+    cmp w0, #2
+    b.eq panel_null_wake
+    cmp w0, #1
+    b.eq panel_null_blank
+    cmp w0, #0
+    b.eq panel_null_sleep
+    mov w0, #EINVAL
+    ret
+FUNC_END panel_null_set_power_state

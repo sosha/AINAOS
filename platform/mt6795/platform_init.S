@@ -160,6 +160,16 @@ platform_init:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
 
+    // LK already brought up DSI0 and the panel. Bind the DCS command
+    // transport so screen/backlight commands can reuse that live link.
+    movz x0, #0xB000
+    movk x0, #0x1401, lsl #16       // DSI0 base = 0x1401B000
+    bl mtk_dsi_cmdq_bind
+    adrp x0, mtk_dsi_cmdq_send
+    add x0, x0, :lo12:mtk_dsi_cmdq_send
+    bl s6e3ha0_bind_dsi
+    bl s6e3ha0_init
+
     bl board_mm_init
     bl board_irq_init                // x0 = 123 (ignored; start.S re-reads it)
 

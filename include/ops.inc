@@ -51,7 +51,9 @@
 .equ PANEL_OPS_UNBLANK,        0x18
 .equ PANEL_OPS_SLEEP,          0x20
 .equ PANEL_OPS_WAKE,           0x28
-.equ PANEL_OPS_SIZE,           48
+.equ PANEL_OPS_GET_POWER_STATE, 0x30
+.equ PANEL_OPS_SET_POWER_STATE, 0x38
+.equ PANEL_OPS_SIZE,           64
 
 // block_ops (eMMC / RAM disk / future UFS/NVMe)
 .equ BLOCK_OPS_INIT,         0x00
